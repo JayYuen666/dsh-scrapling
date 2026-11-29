@@ -3,16 +3,16 @@
 本包自身编写的代码以 MIT 发布，见 [`LICENSE`](./LICENSE)。本文件记录**与第三方的边界**：
 哪一部分来自第三方、在什么意义上「来自」，以及本包自身代码与第三方代码的分界在哪里。
 
-## 结论：随包分发的第三方内容有两处
+## 结论：随包分发的第三方内容有三处
 
 `py/`、`lib/`、`host.ts`、`src/` 下全部是本仓原创代码，不含任何第三方源码、词表或文案。
 Scrapling 及浏览器引擎都是**运行期依赖**——本包调用它们暴露的接口，其中反注入清洗用的
 `Convertor._strip_noise_tags` 与 `Convertor._sanitize_for_ai` 是上游的私有下划线方法，不在上游文档
 里（见「机制与接口来源」）。它们不由本包分发，许可文本也随各自的包走，本文件不重复。
 
-随包分发的第三方内容有两处：**图标**（`icon.svg`，Scrapling 官方标记，BSD 3-Clause）与
-**CLI 单文件产物内联的 zod**（`bin/dsh-scrapling.mjs`，MIT）。本包在下方保留各自的版权与
-许可声明。
+随包分发的第三方内容有三处：**图标**（`icon.svg`，Scrapling 官方标记，BSD 3-Clause）、
+**CLI 单文件产物内联的 zod**（`bin/dsh-scrapling.mjs`，MIT）与**同一产物内联的
+`ipaddr.js`**（MIT）。本包在下方保留各自的版权与许可声明。
 
 ## 图标：Scrapling 官方标记
 
@@ -69,9 +69,42 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - 上游许可：MIT，Copyright (c) 2020 Colin McDonnell
 - 版本：伞根 catalog 4.6.7（`package.json` 写作 `catalog:`）
 
-`bin/dsh-scrapling.mjs` 由 `build-cli.ts` 用 rolldown 打成单文件、只外置 `node:` 内置模块，
+`bin/dsh-scrapling.mjs` 由 `build-cli.mjs` 用 rolldown 打成单文件、只外置 `node:` 内置模块，
 因此 zod 的实现被内联进该产物；host 侧的 `client.js` 按宿主 `PLATFORM_MODULES` 外置 zod。
 所以 zod 既是运行期依赖，也是 CLI 产物里的一份第三方代码，此处保留其版权与许可声明。
+
+## CLI 单文件产物内联的 ipaddr.js
+
+- 上游项目：`ipaddr.js`
+- 上游仓库：https://github.com/whitequark/ipaddr.js
+- 上游许可：MIT，Copyright (C) 2011-2017 whitequark <whitequark@whitequark.org>
+- 版本：2.5.0（`package.json` 精确钉版）
+
+`lib/installer.ts` 通过 `lib/url-policy.ts` 的 `redactUrlSecrets` 间接引用本包，而 CLI 的单文件
+产物同样只外置 `node:` 内置模块，因此 `ipaddr.js` 的实现也被内联进 `bin/dsh-scrapling.mjs`。
+host 侧的 `host.js` / `client.js` 仍把它当普通运行期依赖，不重复打包。
+
+```text
+Copyright (C) 2011-2017 whitequark <whitequark@whitequark.org>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
 
 ## 机制与接口来源：Scrapling
 
@@ -96,16 +129,16 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 | 依赖 | 版本 | 许可 | 引入方 |
 | --- | --- | --- | --- |
-| `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.2.13） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
-| `scrapling` | 0.5 | BSD-3-Clause | Python sidecar |
-| `pypdf` | 7.1.1 | BSD-3-Clause | 可选 `documents` 能力包的 PDF 文本读取 |
+| `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.3.1） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
+| `scrapling` | 0.5.1 | BSD-3-Clause | Python sidecar |
+| `pypdf` | 7.2.0 | BSD-3-Clause | 可选 `documents` 能力包的 PDF 文本读取 |
 | `browserforge` | 1.2.4 | MIT | Scrapling 静态抓取的浏览器头生成 |
 | `apify-fingerprint-datapoints` | 0.15.0 | Apache-2.0 | browserforge 的指纹数据 |
 | `playwright` | 1.64.1 | Apache-2.0（Microsoft） | 网络守卫 |
 | `patchright` | 1.64.2 | Apache-2.0（Microsoft，patch 由 Kaliiiiiiiiii-Vinyzu 提供） | 浏览器渲染与网络守卫 |
 | `@modelcontextprotocol/sdk` | 1.32.2 | MIT | `lib/mcp-server.ts` 的 MCP server 实现 |
-| `ipaddr.js` | 2.5.0 | MIT | Host 侧 URL 策略的地址分类 |
-| `fs-native-extensions` | 1.5.3 | Apache-2.0 | `lib/installer.ts` 的安装锁：OS 级 `flock`/`LockFileEx` 互斥，进程退出自动释放 |
+| `ipaddr.js` | 2.5.0 | MIT | Host 侧 URL 策略的地址分类；CLI 单文件产物也内联了它 |
+| `fs-native-extensions` | 1.5.4 | Apache-2.0 | `lib/installer.ts` 的安装锁：OS 级 `flock`/`LockFileEx` 互斥，进程退出自动释放 |
 | `zod` | catalog（伞根 4.6.7） | MIT | Host 侧 `lib/runtime.ts` / `lib/sidecar.ts` 的形状校验走本包 dependencies 里的 zod；设置卡 `src/runtime-reader.ts`、`src/settings-card.ts` 的 strict codec 由宿主 `PLATFORM_MODULES` 提供；CLI 单文件产物内联 |
 
 其余随 venv 安装的固定版本（含 `click`、`protego`、`curl_cffi`、`lxml` 等）见
@@ -130,8 +163,12 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `patchright` 是 Playwright 的补丁分支，与 `playwright` 并存安装：两者是不同的 Python 包，
 本包按能力探测判断浏览器抓取能不能用。
 
-dsh 宿主族包里本仓声明为 peer 的只有 `@deepseek-ai/dsh`、`@deepseek-ai/dsh-output-retention`、
-`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-typert-protocol`、`@deepseek-ai/dsh-web` 与
-`@deepseek-ai/schemastery`，由宿主提供、不随本包分发。产物里运行期 import 到的是除
-`@deepseek-ai/dsh` 之外的那五个（`host.js`），`client.js` 只外置 `react` 与 `zod`。其余
-`@deepseek-ai/*` 是本仓 devDependencies，只用于类型检查与客户端构建，产物里没有对它们的运行期 import。
+dsh 宿主族包里本仓声明为 peer 的有 `@deepseek-ai/dsh`、`@deepseek-ai/dsh-error`、
+`@deepseek-ai/dsh-fs-patch`、`@deepseek-ai/dsh-output-retention`、`@deepseek-ai/dsh-tools`、
+`@deepseek-ai/dsh-typert-protocol`、`@deepseek-ai/dsh-web` 与 `@deepseek-ai/schemastery`，
+由宿主提供、不随本包分发。产物里 `host.js` 运行期按值 import 的是六枚：
+`@deepseek-ai/dsh-error`、`@deepseek-ai/dsh-output-retention`、`@deepseek-ai/dsh-tools`、
+`@deepseek-ai/dsh-typert-protocol`、`@deepseek-ai/dsh-web` 与 `@deepseek-ai/schemastery`；
+`@deepseek-ai/dsh` 与 `@deepseek-ai/dsh-fs-patch` 只用于类型与装载契约，`client.js` 只外置
+`react` 与 `zod`。其余 `@deepseek-ai/*` 是本仓 devDependencies，只用于类型检查与客户端构建，
+产物里没有对它们的运行期 import。

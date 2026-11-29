@@ -1336,7 +1336,7 @@ def run_browser_params() -> None:
         repr(fetch_params)[:300],
     )
 
-    # 报告 §2.1：这两个键不能预置默认值。它们也在 FETCH_LEVEL_KEYS 里，预置了就等于每次
+    # 这两个键不能预置默认值。它们也在 FETCH_LEVEL_KEYS 里，预置了就等于每次
     # session.fetch 都向引擎显式发一份「关」，上游只看键在不在、按 override 处理 ——
     # session.open 时设下的拦截规则会在第一次 fetch 上被静默清掉。
     bare_fetch = adapters._browser_params({}, "https://a.test/", level="fetch")
@@ -3183,7 +3183,7 @@ def run_media_units() -> None:
         check("上限之内的下载照常读出", media._body_from_download(oversized, 32) == b"x" * 32, "")
         expect_error("DOWNLOAD_FAILED", lambda: media._body_from_download(None, 10))
 
-        # 报告 §2.2：浏览器下载路径必须与 adapters.render 一样带上 page_setup（网络守卫）
+        # 浏览器下载路径必须与 adapters.render 一样带上 page_setup（网络守卫）
         # 与 proxy（部署代理）。此前两者都缺：重定向/子资源不过 url_allowed，代理被绕过。
         import scrapling.fetchers as fetchers
 
@@ -3470,7 +3470,7 @@ def run_payload_metadata() -> None:
     check("json 正文", payload["content"] == '{"a": 1}', repr(payload))
     check("json 截断标记为假", payload["truncated"] is False, repr(payload))
 
-    # spec:363 —— JSON 序列化之后也要过与正文同一条剥内联图/封顶的路径：内联 base64 对模型
+    # JSON 序列化之后也要过与正文同一条剥内联图/封顶的路径：内联 base64 对模型
     # 是纯 token 噪音，留在 JSON 里只会白吃 maxContentChars 的额度。
     rich = FakeResponse()
     rich.html_content = json.dumps({"hero": "![logo](data:image/png;base64,AAAAAAAA)", "note": "keep me", "n": 1})
@@ -3645,7 +3645,7 @@ def run_search_discovery(base: str) -> None:
         bing["hits"][0]["title"] == "A" and bing["hits"][0]["snippet"] == "SA",
         repr(bing),
     )
-    # spec §6.2/§6.3：auto 无 key 时不擅自走公共 Bing —— 默认必须报 SEARCH_BACKEND_MISSING，
+    # auto 无 key 时不擅自走公共 Bing —— 默认必须报 SEARCH_BACKEND_MISSING，
     # 只有部署显式打开 publicFallback 才允许退到公共引擎（那是明确的部署选择）。
     expect_error(
         "SEARCH_BACKEND_MISSING",
@@ -3736,7 +3736,7 @@ def _no_search_retries() -> Iterator[None]:
 
 
 def run_search_shapes(base: str) -> None:
-    """检索层的错误形状：参数收口、状态翻译、坏回包、超时与被拒的连接。"""
+    """检索层的错误形状：参数校验、状态翻译、坏回包、超时与被拒的连接。"""
     sys.path.insert(0, str(PY_DIR))
     try:
         import adapters
@@ -4064,11 +4064,11 @@ def run_select_extended() -> None:
             }
         )
         check("adaptiveRelocate 返回一条", relocated["count"] == 1, repr(relocated))
-        # V4 已复现的已知限制：相似元素场景会选到兄弟节点；这里把限制钉住，
+        # 已知限制：相似元素场景会选到兄弟节点；这里把限制钉住，
         # 上游若改进导致该断言变化，必须重新评审工具描述与 README。
         check("adaptive 误匹配限制被记录", relocated["rows"][0].get("name") == "P2", repr(relocated))
 
-        # spec §7.2 / §12.2：指纹库打不开不该让抽取失败 —— 降级成不带 adaptive 的普通
+        # 指纹库打不开不该让抽取失败 —— 降级成不带 adaptive 的普通
         # Selector 再抽一次，正文照常返回，notice 点名 ADAPTIVE_STORAGE_FAILED。
         # 让真实 SQLiteStorageSystem 在「建表」这一步失败：此时 connection/cursor 已经就位，
         # 半构造对象离开作用域时 __del__ 能正常关连接，不会像 db_connect 失败那样在 stderr
@@ -4534,7 +4534,7 @@ def run_template_probe() -> None:
     """P4 门禁：本地夹具证明 Sitemap / XML feed / CSV feed 模板能真的跑出条目。
 
     只读上游文档不算通过；这里起一个本地服务，用 0.5 的模板类各跑一次 ``start()``，
-    把条目数钉死。Shopify 没有用户测试店，打印 SKIP 并让 B11 保持阻塞。
+    把条目数钉死。Shopify 没有用户测试店，打印 SKIP。
 
     :returns: 无
     """
@@ -4625,7 +4625,7 @@ def run_template_probe() -> None:
     finally:
         server.shutdown()
 
-    print("  SKIP  Shopify: no user-provided test store; B11 remains blocked")
+    print("  SKIP  Shopify: no user-provided test store")
 
 
 def run_crawl_guards() -> None:
@@ -5150,7 +5150,7 @@ def _run_crawl_happy_path(crawl: Any) -> None:
         check("压行只动最长那一串", shrunk_rows[0]["title"] == "T", repr(shrunk_rows[0]["title"]))
         check("原行不被就地改动", len(huge_row["body"]) == len(oversized), str(len(huge_row["body"])))
 
-        # 报告 §2.7：单页超预算时不能把已经收下的前几页一起丢掉。调用方按回包条数推进
+        # 单页超预算时不能把已经收下的前几页一起丢掉。调用方按回包条数推进
         # since，丢页会让那些页下一轮重发、更后面的页永远轮不到（more=false 时直接跳过）。
         marker_pages = [
             {"url": "http://x/a", "title": "A", "markdown": "A" * 10},
@@ -5463,10 +5463,10 @@ def run_crawl_policy() -> None:
 def run_crawl_targets() -> None:
     """爬虫「真正会请求的那几个地址」的复核，以及行收集的截止。
 
-    报告 §2.8：shopify 的 sitemapUrl 决定了 spider 打哪台主机（target_website 由它的
+    shopify 的 sitemapUrl 决定了 spider 打哪台主机（target_website 由它的
     netloc 拼出来），却只复核了起点的 url —— 必须补 url_allowed，且站内判定
     （allowed_domains）要跟真正要打的主机一致，否则 spider 的每个请求都被判站外。
-    报告 §2.13：_collect_row 到点只置 expired、不 pause，feed / shopify 的 maxDurationMs
+    _collect_row 到点只置 expired、不 pause，feed / shopify 的 maxDurationMs
     等于没生效。
     """
     sys.path.insert(0, str(PY_DIR))
@@ -6124,7 +6124,7 @@ def run_proxy() -> None:
         )
 
         # 不可用地址会进日志（宿主日志）。无 scheme 的 user:pass@ 是最容易漏的形态：
-        # 报告 §2.10 的触发点就是这里。
+        # 这个形态就是那次漏判的触发点。
         unusable_log = io.StringIO()
         with contextlib.redirect_stderr(unusable_log):
             load(**{guard.PROXY_ENV: "user:secret@127.0.0.1:8080"})
@@ -6742,7 +6742,7 @@ def run_network_summary() -> None:
         redacted("https://user:secret@a.test/api?x=1") == "https://a.test/api?x=1",
         repr(redacted("https://user:secret@a.test/api?x=1")),
     )
-    # 报告 §2.10：没有 scheme 的 user:pass@host:8080 会被 urlsplit 读成 scheme=user、
+    # 没有 scheme 的 user:pass@host:8080 会被 urlsplit 读成 scheme=user、
     # path=pass@host:8080，netloc 为空 —— 按 netloc 摘 userinfo 那一步对它什么都不做，
     # 于是整条代理口令原样进日志（PROXY_URL 不可用那条日志正是这个形状）。
     check(
@@ -7198,8 +7198,8 @@ def run_session_state(sidecar: Sidecar) -> None:
     check("saved 为真", saved_result.get("saved") is True, repr(saved_result)[:200])
     check("状态文件真的落了盘", (Path(state_dir) / "login.json").exists(), "")
     if os.name != "nt":
-        # spec §11.6：登录态文件是凭据一类的东西，写到磁盘后收到 0600。Windows 的 chmod 只动只读位，
-        # 那条路径由实现里的 OSError 抑制兜住，不在断言里假装它成立。
+        # 登录态文件是凭据一类的东西，写到磁盘后收到 0600。Windows 的 chmod 只动只读位，
+        # 那条路径由实现里的 OSError 抑制覆盖，不在断言里假装它成立。
         state_mode = os.stat(Path(state_dir) / "login.json").st_mode & 0o777
         check("状态文件权限收到 0600", state_mode == 0o600, oct(state_mode))
 
@@ -7680,7 +7680,7 @@ def run_redis_storage() -> None:
     storage.close()
     check("close 关掉客户端", fake.closed is True, "")
 
-    # 报告 §2.12：timeout_seconds 早先只落成属性、全文件没有使用点。它必须真的传到
+    # timeout_seconds 必须真的传到
     # 客户端工厂（socket 超时），否则连接卡住时表现为整场抓取挂死。
     seen_timeout: dict[str, Any] = {}
 
@@ -7737,7 +7737,7 @@ def run_redis_storage() -> None:
         redis_storage.redacted_redis_url("redis://:secret@h.test:6379/0"),
     )
 
-    # 报告 §2.12：redacted_redis_url 只在构造异常消息时被调用，它自己抛错就顶替了该给的可读文本。
+    # redacted_redis_url 只在构造异常消息时被调用，它自己抛错就顶替了该给的可读文本。
     # urlsplit 对非法端口不报错，ValueError 来自惰性解析的 .port，所以解端口必须也在 try 里。
     check(
         "非法端口不抛错：点名 <invalid-port> 且主机仍可见",
@@ -7750,7 +7750,7 @@ def run_redis_storage() -> None:
         redis_storage.redacted_redis_url("redis://[::1]:6379/0"),
     )
 
-    # 报告 §2.12：lru_cache(1) 会把 close 过的实例继续发给下一次同参构造 —— 那一档存储永久坏死。
+    # lru_cache(1) 会把 close 过的实例继续发给下一次同参构造 —— 那一档存储永久坏死。
     reopened: list[Any] = []
 
     def _fresh_factory(_url: str, **_kwargs: Any) -> Any:
@@ -7773,7 +7773,7 @@ def run_redis_storage() -> None:
     )
     fresh_after_close.close()
 
-    # 报告 §2.12：连接池要按连接串复用 —— 否则每抓一个新 URL 就新开一池，旧池被挤出缓存时没人关。
+    # 连接池要按连接串复用 —— 否则每抓一个新 URL 就新开一池，旧池被挤出缓存时没人关。
     made_clients: list[Any] = []
 
     class _RecordingRedis:
@@ -7859,7 +7859,7 @@ def run_redis_storage() -> None:
     except redis_storage.RedisUnavailable as error:
         check("连不上时点名主机与端口（替身工厂）", "127.0.0.1:9" in str(error), str(error))
 
-    # 报告 §2.12：工厂抛的不一定是「谁也没连上」。签名不匹配是代码问题，非法连接串是配置问题，
+    # 工厂抛的不一定是「谁也没连上」。签名不匹配是代码问题，非法连接串是配置问题，
     # 早先一律翻成 not reachable，排障会被引去查网络。
     def _old_signature(_url: str) -> Any:
         """不接受 timeout_seconds 的旧工厂。"""
@@ -7995,7 +7995,7 @@ def run_inprocess_adapters() -> None:
     import adapters
     import guard
 
-    print("\n== 进程内：adapters 参数收口与工具函数 ==")
+    print("\n== 进程内：adapters 参数校验与工具函数 ==")
 
     try:
         adapters._require(None)

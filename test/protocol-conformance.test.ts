@@ -327,8 +327,7 @@ async function driveAllTools(): Promise<Record<string, ToolObservation>> {
       const definition = spec.build({
         sidecar: client,
         settings: SETTINGS,
-        startCrawlJob: async (label: string, run: CrawlJobRunner): Promise<string> => {
-          void label;
+        startCrawlJob: async (_label: string, run: CrawlJobRunner): Promise<string> => {
           await run({ append: noop, progress: noop, signal: new AbortController().signal });
           return "job-1";
         },
@@ -354,7 +353,7 @@ async function driveAllTools(): Promise<Record<string, ToolObservation>> {
         args[name] = sampleValue(name, item);
       }
       // 满参数表要给每枚参数各塞一个值，但 `scrapling_fetch` 的 GET + body/form/json 是
-      // **非法组合**（J6 守卫在发帧前就回 BAD_ARGS），那样一帧都观测不到，这个工具的全部
+      // **非法组合**（守卫在发帧前就回 BAD_ARGS），那样一帧都观测不到，这个工具的全部
       // 参数都会被误报成「线上没有它」。写体在场时把方法换成 POST —— 合法形态下发帧，
       // 该有的键一个不少。
       if (
@@ -588,7 +587,7 @@ function deadReads(
     for (const key of read) {
       // 两条判定的规则**故意**不同，这里把理由写死而不是留给下一个人猜：
       // - unreachable 问「全网线上有没有任何一个调用点发过它」。把这一半也改成按方法判
-      //   （本轮实测过）会一次点出 37 项，其中绝大多数是会话构造期的旋钮 —— Python 侧
+      //   （实测过）会一次点出 37 项，其中绝大多数是会话构造期的旋钮 —— Python 侧
       //   一个构造函数被多个方法共用，于是 render / capture / session.fetch 都「读」
       //   locale、allowWebgl、waitSelector 这类键，而它们按设计只在 session.open 那一帧
       //   发；另有 locate 读 useXpath 这种「上游接受一个本调用点不发的可选入参」。

@@ -1,8 +1,8 @@
 // 发布形态探针：npm pack → 干净目录安装 → host/client 载入 → CLI --status。
 //
 // 为什么不是 vitest 用例：它要跑 npm pack（prepack 会重建产物）、再装一次 tarball，
-// 放进默认测试套会把单测变成分钟级。Task 1 的门禁只钉 files/bin；这里钉的是**装出去之后**
-// 那一段，由 P7 的 Task 2/4 手动或 CI 跑。
+// 放进默认测试套会把单测变成分钟级。files/bin 那一面的门禁由 vitest 套件钉住；这里钉的
+// 是**装出去之后**那一段，手动或在 CI 里跑。
 //
 // host.js 的 import 需要宿主提供的 peer。tarball 的必装 peer 由 npm 自动装上；可选 peer
 // `@deepseek-ai/dsh-tools` 不会，所以探针显式装它来模拟宿主。client.js 是浏览器 bundle，
@@ -222,7 +222,7 @@ async function main() {
       }
     }
     // 装载断言判的是「插件入口在不在」，不是「导出有几枚」：原来的 `HOST <数字>` 对 0 枚导出
-    // 同样打绿，产物被裁空、导出名改动都看不出来。三件入口在被载进程里判掉，错误文本经
+    // 照样通过，产物被裁空、导出名改动都看不出来。三件入口在被载进程里判掉，错误文本经
     // 子进程的非零退出原路抛回（那个循环只在报错点名缺包时才补装，其余照常抛）。
     assert.match(host.stdout, /HOST_OK/u);
 

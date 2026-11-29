@@ -19,9 +19,9 @@
 # 与仓库里中文注释的既成行宽对齐：TS 侧的 oxfmt 默认不重排注释，注释行普遍到 120。
 # 收到更窄的行宽会逼着把全部中文注释重折，那与「检查有没有缺陷」无关。
 line-length = 120
-# 解释器下限是 Python 3.14+：README 双语承诺、[tool.mypy] 的 python_version 与 py/bridge.py 的运行时硬闸
-# 说的是同一件事。抬上来之后 ruff format 会按 PEP 758 去掉 except 元组的括号，那只有 3.14 解析得
-# 了——所以改这一行必须同时跑一次 ruff format py/ 并把产物一并提交，否则 fmt:py 立刻红。
+# 解释器下限是 Python 3.14+：两份 README、本节的 target-version、[tool.mypy] 的 python_version 与
+# py/bridge.py 的运行时硬闸说的是同一件事。抬上来之后 ruff format 会按 PEP 758 去掉 except 元组的括号，
+# 那只有 3.14 解析得了——所以改这一行必须同时跑一次 ruff format py/ 并把产物一并提交，否则 fmt:py 立刻红。
 target-version = "py314"
 
 [tool.ruff.lint]

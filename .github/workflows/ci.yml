@@ -91,7 +91,6 @@ jobs:
         shell: bash
         run: |
           python -m venv _env/.venv
-          node py-launcher.mjs -m pip install --upgrade pip
           node py-launcher.mjs -m pip install "scrapling[rag]>=0.5,<0.6"
           node py-launcher.mjs -c "import scrapling; print('scrapling', scrapling.__version__)"
       # 版本在 py/requirements-dev.txt 里精确钉：规则集随版本漂移，不钉的话「升级 ruff」与
@@ -180,7 +179,7 @@ jobs:
       # 判的是门禁有没有回头改写**被跟踪文件**：为零说明这一趟没有动到仓库内容。
       # 必须带 always()：`pnpm run check` 中途红掉时，改写了文件的那一步照样可能已经跑过，
       # 跳过它就会把「门禁改了仓库」和「门禁没跑完」混成同一件事。
-      # 改写入几乎全部落在 .gitignore 里（host.js / client.js / coverage/ / __pycache__），
+      # 改写入几乎全部落在 .gitignore 里（host.js / client.js / bin/ / coverage/ / __pycache__），
       # 所以这一步在现状下极少失败；它留着的理由是覆盖「产物被误提交成跟踪文件」那一档。
       - name: 校验门禁没有改写被跟踪文件
         if: always()
@@ -395,7 +394,6 @@ jobs:
         run: |
           set -euo pipefail
           python -m venv /tmp/closure-venv
-          /tmp/closure-venv/bin/python -m pip install --upgrade pip
           /tmp/closure-venv/bin/python -m pip install --require-hashes -r py/runtime-requirements.txt
           /tmp/closure-venv/bin/python -m pip check
       - name: 闭包里的关键导入面
@@ -435,8 +433,11 @@ jobs:
 
   # 依赖审查：只在 PR 上跑。它比的是「这个 PR 引入的依赖」与 GitHub Advisory Database，
   # 拦的是「今天能装、明天被披露有洞」那一类。push 上没有「引入」这个概念，所以不跑。
+  # Dependabot 的 PR 要跳过：它以受限 token 运行，依赖审查 API 对这类 PR head 一律回
+  # Forbidden（实测 run 46184481727 的唯一红步），而 Dependabot 改的只是 workflow 钉版、
+  # 没有第三方依赖 diff 可审——跳过不损失这条门的覆盖面。
   dependency-review:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -448,7 +449,7 @@ jobs:
           # 后续步骤会跑仓库自己的 install/构建/测试脚本，也就跑得到依赖里的脚本。
           persist-credentials: false
       - name: 依赖审查
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           # 高危即拦；低危只记录，否则一次上游披露会把所有仓的门都堵上。
           fail-on-severity: high

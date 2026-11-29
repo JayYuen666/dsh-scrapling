@@ -1,14 +1,14 @@
 // lib/mcp-server.ts —— 把本插件的工具表原样端成一套 MCP server。
 //
 // 参数表与执行上下文都取自 native 那一份 `ToolDefinition`：这里不重写任何 schema 或映射，
-// 否则两套定义必然漂移（spec §9.1「不允许两套参数表漂移」）。SDK 只在 `mcp` 模式真的
+// 否则两套定义必然漂移。SDK 只在 `mcp` 模式真的
 // 起服务时才动态载入，native 模式下这些依赖一行都不执行。
 
 import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
 import { HarnessError } from "@deepseek-ai/dsh-error";
-import { fieldOf, isRecord } from "@jayyuen66/dsh-plugin-shared/lib/record";
+import { fieldOf, isRecord, asText } from "@jayyuen66/dsh-plugin-shared/tool";
 import {
   MCP_LISTEN_HOST,
   MCP_PATH,
@@ -92,7 +92,7 @@ export interface McpServerHandle {
 }
 
 /** MCP server 自述的版本；由 test/publish-manifest.test.ts 钉成 package.json 同值。 */
-export const MCP_SERVER_VERSION = "0.1.17";
+export const MCP_SERVER_VERSION = "0.2.0";
 
 const RAW_PREFIX = "scrapling_";
 
@@ -100,7 +100,7 @@ const RAW_PREFIX = "scrapling_";
  * MCP 不端出去的工具。
  *
  * `scrapling_answer` 让模型对页面正文再跑一次回答，而它读的是宿主会话的模型路由；
- * 外部 MCP 客户端没有那层路由，spec §4.2.2 于是把它排除在 server 面之外。
+ * 外部 MCP 客户端没有那层路由，所以把它排除在 server 面之外。
  */
 const HIDDEN_TOOLS = new Set(["scrapling_answer"]);
 
@@ -147,17 +147,17 @@ export function mcpToolEntries(
   return entries;
 }
 
+/** 截图字节最多留几份：正常路径 take 即删，上限防的是 take 之前抛错导致的泄漏。 */
+const MAX_STORED_IMAGES = 16;
+/** 未被取走的截图最多留这么久。 */
+const IMAGE_TTL_MS = 60_000;
+
 /**
  * 一个把图片字节留在内存里的 attachment 替身。
  *
  * 截图工具的产物形状要求它调 attachment 服务；MCP 客户端要的是 base64 image content，
  * 所以这里存字节、只回一个 id，投内容那一步按 id 取回并即时删除。
  */
-/** 截图字节最多留几份：正常路径 take 即删，这里兜的是 take 之前抛错的泄漏。 */
-const MAX_STORED_IMAGES = 16;
-/** 未被取走的截图最多留这么久。 */
-const IMAGE_TTL_MS = 60_000;
-
 export function createMcpImageSink(): McpImageSink {
   const stored = new Map<string, { data: string; mimeType: string; savedAt: number }>();
   let seq = 0;
@@ -268,10 +268,6 @@ const SEARCH_OUTPUT_SCHEMA = {
   },
 } as const;
 
-function textOf(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
 /** `search` 工具的规范输出。 */
 interface SearchValue {
   readonly query: string;
@@ -295,8 +291,8 @@ function normalizeSearch(query: string, raw: unknown): SearchValue {
     count: sources.length,
     truncated: isRecord(raw) ? raw["truncated"] === true : false,
     sources: sources.map((item) => {
-      const summary = textOf(fieldOf(item, "summary"));
-      const publishedAt = textOf(fieldOf(item, "publishedAt"));
+      const summary = asText(fieldOf(item, "summary"));
+      const publishedAt = asText(fieldOf(item, "publishedAt"));
       const source: {
         url: string;
         title: string;
@@ -304,9 +300,9 @@ function normalizeSearch(query: string, raw: unknown): SearchValue {
         summary?: string;
         publishedAt?: string;
       } = {
-        url: textOf(fieldOf(item, "url")),
-        title: textOf(fieldOf(item, "title")),
-        snippet: textOf(fieldOf(item, "snippet")),
+        url: asText(fieldOf(item, "url")),
+        title: asText(fieldOf(item, "title")),
+        snippet: asText(fieldOf(item, "snippet")),
       };
       if (summary.length > 0) {
         source.summary = summary;
@@ -316,7 +312,7 @@ function normalizeSearch(query: string, raw: unknown): SearchValue {
       }
       return source;
     }),
-    content: isRecord(raw) ? textOf(raw["content"]) : "",
+    content: isRecord(raw) ? asText(raw["content"]) : "",
   };
 }
 
@@ -345,7 +341,7 @@ function renderSearch(value: SearchValue, messages: ScraplingMessages): string {
  * MCP 独有的 `search` 工具。
  *
  * native 那侧搜索是 ctx.web 的 provider，不占工具位；MCP 客户端没有那层接入，所以把
- * 同一个发现层端成一枚工具（spec §5.4）。来源已经过同一道 URL 闸门，被拦下的不会成为
+ * 同一个发现层端成一枚工具。来源已经过同一道 URL 闸门，被拦下的不会成为
  * 可引用的来源。
  */
 export function mcpSearchTool(
@@ -706,8 +702,8 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
       return;
     }
     // handle 的 try/catch 是总的：它的 catch 只调 refused()，而 refused() 在响应已经写过时
-    // 直接返回（见 headerWritable），不会再往一个已写完的响应上抛第二次状态行。所以这里不需要
-    // 第二层兜底 —— 早前那层在自己的兜底再抛时同样兜不住，只会把同一颗抛出走第二遍。
+    // 直接返回（见 headerWritable），不会再往一个已写完的响应上抛第二次状态行。所以这里
+    // 不需要再包一层防护。
     void handle(request, response);
   }
 

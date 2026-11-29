@@ -588,8 +588,8 @@ export const SETTINGS_GROUPS: readonly GroupSpec[] = [
         options: [...SEARCH_BACKENDS],
         label: { zh: "搜索发现后端", en: "Search discovery backend" },
         hint: {
-          zh: "auto 有 Tavily key 走 Tavily、配了 SearXNG 走 SearXNG；两者都没有时，只有打开「允许公共搜索回退」才走公共 Bing —— auto 不会挑 DuckDuckGo，那档只能显式选。只有 Tavily 与 Bing 打过真实端点；其余四条按文档形状实现，真实 key 未验。",
-          en: 'auto uses Tavily when a key is set and SearXNG when an instance is configured; with neither, only "Allow public search fallback" routes to public Bing — auto never picks DuckDuckGo, that backend has to be selected explicitly. Only Tavily and Bing have been run against the real endpoints; the other four follow their documented shapes and are unverified with real keys.',
+          zh: "auto 有 Tavily key 走 Tavily、配了 SearXNG 走 SearXNG；两者都没有时，只有打开「允许公共搜索回退」才走公共 Bing —— auto 不会挑 DuckDuckGo，那档只能显式选。只有 Tavily 与 Bing 打过真实端点；Brave、Serper、DuckDuckGo、SearXNG、DeepSeek 按文档形状实现，未在真实端点验证。",
+          en: 'auto uses Tavily when a key is set and SearXNG when an instance is configured; with neither, only "Allow public search fallback" routes to public Bing — auto never picks DuckDuckGo, that backend has to be selected explicitly. Only Tavily and Bing have been run against the real endpoints; Brave, Serper, DuckDuckGo, SearXNG and DeepSeek follow their documented shapes and are unverified against real endpoints.',
         },
         fallback: "auto",
       },

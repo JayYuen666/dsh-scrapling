@@ -218,7 +218,7 @@ def _network_summary_with_count(
                 "status": item.status,
                 "bytes": len(body) if body else 0,
                 # 上游把方法记在 Response.method 上；从 meta / request_headers 读会退化成 GET，
-                # POST 的 XHR 在摘要里一律显示成 GET（V5 已复现）。
+                # POST 的 XHR 在摘要里一律显示成 GET。
                 "method": str(getattr(item, "method", "GET")),
                 "resourceType": str(meta.get("resource_type") or ""),
             }
@@ -444,7 +444,7 @@ def to_payload(
 
     ``json`` 是数据而不是正文：直接解析并序列化，不过 markdown 反注入清洗；但序列化后的
     文本照旧剥 data URI（内联图片对模型不可读，还会白吃 ``maxContentChars`` 的额度）并受
-    同一个 ``maxContentChars`` 封顶——与 html/text/markdown 三条路径同一套收口（spec:363）。
+    同一个 ``maxContentChars`` 封顶——与 html/text/markdown 三条路径同一套封顶流程。
     """
     raise_if_cancelled()
     if extraction_type == "json":
@@ -454,7 +454,7 @@ def to_payload(
             raw = getattr(response, "html_content", "") or getattr(response, "text", "")
             raise AdapterError("NOT_JSON", f"response is not JSON: {str(raw)[:200]}") from error
         text = json.dumps(parsed, ensure_ascii=False)
-        # spec:363 —— JSON 文本与正文走同一条剥图/清洗再封顶的路径：序列化之后的 data URI
+        # JSON 文本与正文走同一条剥图/清洗再封顶的路径：序列化之后的 data URI
         # 同样会白吃 maxContentChars 的额度，而且内联图片是模型读不懂的字节。
         if strip_inline_images:
             text = drop_data_uris(text)
@@ -695,7 +695,7 @@ def fetch(args: dict[str, Any]) -> dict[str, Any]:
         params["impersonate"] = impersonate
 
     # Host 侧闸门判过之后到 curl_cffi 真解析、真建连之间隔着一个进程边界（TOCTOU），
-    # 所以这里在发车之前用同一份 guard 复判一次 —— 浏览器路径由 page.route 逐请求兜住，
+    # 所以这里在发车之前用同一份 guard 复判一次 —— 浏览器路径由 page.route 逐请求拦截，
     # 静态路径没有那一层，不在这里补就是「两道防线」只说了一半。判在写方法之后：那一条是
     # 部署表态（非 GET 一律拒），与目标地址无关，不该被一条 URL_BLOCKED 盖掉。
     allowed, reason = guard.url_allowed(url)
@@ -1165,8 +1165,9 @@ def _adaptive_kwargs(args: dict[str, Any], url: str) -> dict[str, Any]:
     """按部署表态给出 adaptive 指纹库的 storage 与 storage_args。
 
     ``deployment.adaptiveStorage`` 只认 ``sqlite``（默认）与 ``redis``；Redis 那一支把连接
-    串与按注册域分桶的 ``url`` 一起交给 ``RedisStorageSystem``，客户端不可达时翻成带码的
-    ``ADAPTIVE_STORAGE_UNAVAILABLE``，而不是让整次抽取以原始异常收场。
+    串与按注册域分桶的 ``url`` 一起交给 ``RedisStorageSystem``。存储层连不上时不让抽取
+    失败：调用方降级为不带 adaptive 的普通抽取，notice 带 ``ADAPTIVE_STORAGE_FAILED``
+    与原因。
     """
     deployment = args.get("deployment")
     settings = deployment if isinstance(deployment, dict) else {}
@@ -1279,7 +1280,7 @@ def select(args: dict[str, Any]) -> dict[str, Any]:
         # 替换而不是补齐，漏了 url 全部指纹都会落进 default 桶。url 为空时也显式传空串，
         # 存储层把它归入 default 桶（StorageSystemMixin 对空值有兜底）。
         #
-        # spec §7.2 / §12.2：存储故障**不使抽取失败** —— 降级为不带 adaptive 的普通
+        # 存储故障**不使抽取失败** —— 降级为不带 adaptive 的普通
         # Selector 再抽一次，正文照常返回，notice 带 ADAPTIVE_STORAGE_FAILED 与原因。
         # sqlite 与 redis 两侧同解：指纹库坏了不该让模型连正文都拿不到。
         try:
@@ -1628,7 +1629,7 @@ class _SessionWorker:
         self._thread.join(timeout=5.0)
 
     def alive(self) -> bool:
-        """属主线程是否还在跑（T10 的 ``alive`` 判据：只读，不改动任何状态）。"""
+        """属主线程是否还在跑（只读判据，不改动任何状态）。"""
         return not self._closed.is_set() and self._thread.is_alive()
 
 
@@ -1829,7 +1830,7 @@ def session_open(args: dict[str, Any]) -> dict[str, Any]:
                 "closer": closer,  # 关它用的对象（static 是 wrapper，浏览器是自身）
                 "type": kind,
                 "created_at": datetime.now(timezone.utc).isoformat(),
-                # T10 的非敏感设置摘要：在开场时把生效值记下来，session.list 不必回头去
+                # 非敏感设置摘要：在开场时把生效值记下来，session.list 不必回头去
                 # 猜（凭据一类的东西永远不进这份摘要）。
                 "settings": _session_settings(kind, args),
                 # 同一把锁：占位时建的那把，盖回来而不是新建 —— 新建会让构造期与使用期各锁各的。
@@ -2092,7 +2093,7 @@ def screenshot(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _session_settings(kind: str, args: dict[str, Any]) -> dict[str, Any]:
-    """会话的非敏感设置摘要（T10）。
+    """会话的非敏感设置摘要。
 
     只收「这次会话是怎么配的」的开关，绝不包含 cookies、代理凭据或任何 key —— 这份
     摘要会被模型读到。静态会话没有浏览器那一组开关，逐项给 null。
@@ -2135,7 +2136,7 @@ def _session_alive(entry: dict[str, Any]) -> bool:
 def _pool_stats(entry: dict[str, Any]) -> dict[str, int] | None:
     """浏览器会话的页池统计；没有这条能力或取不到时给 None（绝不抛）。
 
-    T10 的 ``poolStats`` 是可选字段：一只已经跑完开始收尾的会话也可能在取统计的一瞬
+    ``poolStats`` 是可选字段：一只已经跑完开始收尾的会话也可能在取统计的一瞬
     出错，那不该把整个 session.list 变成一次失败。
 
     :param entry: 登记条目
@@ -2149,7 +2150,7 @@ def _pool_stats(entry: dict[str, Any]) -> dict[str, int] | None:
         return None
     try:
         stats = getter()
-    except Exception:  # noqa: BLE001 —— T10：统计拿不到时省略，不许让 list 整体失败
+    except Exception:  # noqa: BLE001 —— 统计拿不到时省略，不许让 list 整体失败
         return None
     if not isinstance(stats, dict):
         return None
@@ -2336,7 +2337,7 @@ def _session_state(args: dict[str, Any], *, saving: bool) -> dict[str, Any]:
     try:
         if saving:
             worker.run(lambda: session.save_state(target))
-            # spec §11.6：登录态文件是凭据一类的东西（cookie / localStorage / IndexedDB），写到磁盘后
+            # 登录态文件是凭据一类的东西（cookie / localStorage / IndexedDB），写到磁盘后
             # 收到 0600。Windows 上 chmod 只动只读位，失败也不该让存取整体失败。
             with contextlib.suppress(OSError):
                 Path(target).chmod(0o600)

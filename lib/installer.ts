@@ -64,8 +64,8 @@ function installerSupported(): boolean {
   return process.platform === "darwin" && process.arch === "arm64";
 }
 
-// 只认完整 Chromium 的可执行文件。headless shell 不算：V2 实测它的组件不足，
-// StealthyFetcher 起不来（计划里因此禁用 --only-shell）。macOS 的完整版叫
+// 只认完整 Chromium 的可执行文件。headless shell 不算：实测它的组件不足，
+// StealthyFetcher 起不来，所以安装计划禁用 --only-shell。macOS 的完整版叫
 // `Google Chrome for Testing`，Linux / Windows 分别是 chrome / chrome.exe。
 const CHROMIUM_MARKERS: ReadonlySet<string> = new Set([
   "Chromium",
@@ -414,7 +414,7 @@ export async function acquireLock(
 }
 
 /**
- * 建 `dataDir/runtime` 并把目录权限收到 0700（spec §11.6）。
+ * 建 `dataDir/runtime` 并把目录权限收到 0700。
  *
  * 这个目录里放的是安装状态、venv 与浏览器缓存：同机其他用户能读，就能看出装了哪些
  * 能力包、解释器在哪。目录已存在时也重收一次 —— 早期版本按 umask 建出来的目录是
@@ -914,7 +914,7 @@ async function documentsInstalled(dataDir: string): Promise<boolean> {
 /**
  * 安装完整 Chromium 到 dataDir/runtime/browsers。
  *
- * 必须装完整版：`--only-shell` 缺的组件会让 Scrapling 的 StealthyFetcher 起不来（V2）。
+ * 必须装完整版：`--only-shell` 缺的组件会让 Scrapling 的 StealthyFetcher 起不来。
  *
  * @param options - 托管解释器、数据目录与 IO
  * @returns 浏览器目录
@@ -963,7 +963,7 @@ function stateOf(marked: unknown, installed: boolean): PackState {
 }
 
 /**
- * 六个能力包现在处于哪一档。
+ * 七个能力包现在处于哪一档。
  *
  * `search` / `media` / `adaptive-redis` 都以 core 的 Python 环境为载体，因此跟随 core 的
  * 状态；`mcp` 与 core 共用同一 Python 环境，跟随 core 的状态。`installing` 由调用方给出（作业正在跑的那一包），

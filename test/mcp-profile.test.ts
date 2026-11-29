@@ -24,8 +24,8 @@ import {
 } from "../lib/mcp-contract.ts";
 import type { ProfileMode } from "../lib/mcp-profile.ts";
 
-// #378 的原点：写死 /tmp 在 Windows 上拼出一条既不存在也不合平台形态的 command 路径，
-// 而本文件与 CI 的 windows-latest 格都覆盖 CRLF 那一类场景。
+// 不能写死 /tmp：Windows 上会拼出一条既不存在也不合平台形态的 command 路径，
+// DATA_DIR 因此取 os.tmpdir()。
 const DATA_DIR = path.join(os.tmpdir(), "dsh-scrapling-data");
 // 包名、钉版与默认端口的唯一来源在 `lib/mcp-contract.ts`：这里再抄一份，契约换值时这些用例会
 // 把「生成器改了」报成「解析器坏了」。
@@ -469,7 +469,7 @@ describe("readProfileSnapshot", () => {
     expect(missing.clientVersion).toBeUndefined();
 
     // 同名目录占住了 cordis.patch.yml（EISDIR）：这不是「profile 里没写东西」。压成空串
-    // 会让 doctor 在 native 模式下静默打绿、在其他模式下报一条与事实无关的模式不匹配。
+    // 会让 doctor 在 native 模式下静默判为一致、在其他模式下报一条与事实无关的模式不匹配。
     mkdirSync(path.join(dir, "cordis.patch.yml"));
     await expect(readProfileSnapshot(dir)).rejects.toThrow(/读不出/u);
   });

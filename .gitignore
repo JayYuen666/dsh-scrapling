@@ -2,9 +2,16 @@ node_modules/
 # 锚定到仓库根：不写前导 `/` 时 `client.js` 这种模式会匹配任意层级的同名文件，
 # 于是将来 `test/fixtures/` 或 `py/` 下真需要一个叫 client.js / host.js 的文件时，
 # 它会被不做声地忽略 —— `git add` 不报错、文件不在版本里、别人的检出里少一份夹具。
+#
+# 三张构建产物一律不入库：host.js / client.js 由 build-host.mjs / build-client.mjs 生成，
+# bin/dsh-scrapling.mjs 由 build-cli.mjs 生成（prepack 会先跑 `npm run build`，所以发出去的
+# 字节不依赖仓库里那一份）。`bin/` 整目录只有这一个产物，直接忽略整个目录。
 /client.js
 /.toolchain/
 /host.js
+/bin/
+# writeArtifact 的暂存目录：原子写失败/中断时可能留下草稿，那是机器本地状态。
+/.tmp/
 coverage/
 # 覆盖率数据文件：cov:py 的聚合结果，以及 py/ 下子进程留下的那一份。
 # 不忽略的话每次跑完覆盖率都多出几个未跟踪文件，还容易被误提交。

@@ -1,6 +1,6 @@
 // lib/live-view.ts 与「工具设置热处理」的回归测试。
 //
-// 这一组钉的是本轮修掉的那类缺陷：宿主对设置卡的改动**只换 volatile 引用背后的值、
+// 这一组钉的是这类缺陷：宿主对设置卡的改动**只换 volatile 引用背后的值、
 // 不重跑 `apply`**（`cordis-plugin-loader` 的 `_commitVolatile()` → `cosmokit` 的
 // `updateVolatile`），而工具 builder 每个只被调用一次。于是装配期把 `.get()` 收成常量再
 // 传下去，`extractionType` / `headless` / `fetchMaxOutputChars` 这些旋钮改完就永不生效 ——

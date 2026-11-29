@@ -1,6 +1,7 @@
 // 能力包与 MCP 模式 CLI 的参数编排。安装细节仍只定义在 lib/installer.ts，条目文本定义在
 // lib/mcp-profile.ts：这一层只认旗标、落笔与退出码。
 
+import { escapeRegExp } from "@jayyuen66/dsh-plugin-shared/tool";
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -222,7 +223,7 @@ function modeHint(flags: FlagMap): string {
   return choiceHint("mode", MCP_MODES, flags.get("mode"));
 }
 
-/** `--feature` / `--uninstall` 取不到合法值时点名六个能力包（不再静默退 2）。 */
+/** `--feature` / `--uninstall` 取不到合法值时点名七个能力包，而不是静默退 2。 */
 function featureHint(flag: string, flags: FlagMap): string {
   return choiceHint(flag, FEATURES, flags.get(flag));
 }
@@ -242,8 +243,8 @@ function shouldApply(flags: FlagMap): boolean {
  * 干跑时那一句提示（三处写动词共用）。
  *
  * 提示**必须按本次实际给的旗标分叉**：`--apply` 与 `--dry-run` 同时给出时还说
- * 「add --apply」，用户照做之后仍然什么都没写 —— 命令在骗人。原先 setup / install /
- * uninstall 三处各写一遍三分支，其中一处（setup）漏了「压过」这一支。
+ * 「add --apply」，用户照做之后仍然什么都没写 —— 命令在骗人。setup / install /
+ * uninstall 三处写动词共用这一个实现，分支只写一遍。
  *
  * @param flags - 本次旗标
  * @param wording - 两个分支的措辞：`suppressed` 用于真给了 --apply、`missingApply` 用于确实缺 --apply
@@ -374,18 +375,6 @@ async function setupMode(flags: FlagMap, deps: CliDeps): Promise<number> {
   deps.log(`wrote ${target}`);
   deps.log("profile 不会被这条命令改写：把这段并进 <profile>/cordis.patch.yml，再重启宿主。");
   return 0;
-}
-
-/**
- * 把一段字面量转成能安全拼进正则的形式。
- *
- * 只服务 {@link patchScalar}：键名在那里的用法是「整段字面量」，不是模式。
- *
- * @param text - 任意字面量
- * @returns 转义后的字面量
- */
-function escapeRegExp(text: string): string {
-  return text.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
 }
 
 /** 去掉行尾注释与成对引号。`#` 前面必须有空白才算注释（YAML 的规则），`true#x` 是值不是注释。 */
@@ -572,7 +561,7 @@ interface SearchDiagnostics {
 }
 
 /**
- * 搜索侧的 doctor 判据（spec §6.4 / F7 / D9）：
+ * 搜索侧的 doctor 判据：
  * - `searchProvider` 没写 → 内置 web_search 仍走宿主自己在 base 层选的 provider，插件只是备选，提示怎么接管。
  * - auto 后端没有任何发现路径且 `searchPublicFallback=false` → provider 不可用是**预期行为**，只提示不判红。
  * - 显式指定后端却缺凭据 → 每次查询都会 SEARCH_AUTH，按配置错判红。
@@ -758,9 +747,8 @@ async function uninstallPack(flags: FlagMap, deps: CliDeps): Promise<number> {
  * 安装计划的三到四行文案。
  *
  * 体积**只打清单里那一枚**（`sizeBytes`，托管 Python 压缩包），其余一律不给数字：
- * 原先 wheelhouse 与 Chromium 各写了 `~327M` / `~583M`，两个常数没有任何可核对来源、
- * 会随清单版本漂移，而且除 `browser` 之外的每一包（含 `mcp`，它还要多一个官方 server 入口）
- * 都被印成同一句「core wheels」—— 计划文案与实际要下载的东西对不上。
+ * 没有可核对来源的估算会随清单版本漂移，而计划文案要与实际要下载的东西对得上
+ * （除 `browser` 之外的每一包都装整套 wheels，含 `mcp` 还要多一个官方 server 入口）。
  *
  * @param feature - 目标能力包
  * @param deps - 数据目录与包根
@@ -803,8 +791,7 @@ async function applyInstall(
 async function installPack(flags: FlagMap, deps: CliDeps): Promise<number> {
   const value = flags.get("feature");
   if (typeof value !== "string" || !isFeature(value)) {
-    // 不打印任何一行就退 2 的那一代已经走了：`dsh-scrapling setup`（不带旗标）曾静默退出，
-    // 用户看不到任何原因，而 runCli 的注释恰好写着「仅退出 2 会让用户不知道是哪一段写错了」。
+    // 失败必须给 featureHint：只退 2 不打印会让用户不知道是哪一段写错了。
     deps.log(featureHint("feature", flags));
     return 2;
   }
@@ -853,10 +840,10 @@ function reportFailure(error: unknown, deps: CliDeps): number {
  * @returns 退出码：0 成功、1 失败、2 参数错误
  */
 const USAGE =
-  "用法：dsh-scrapling setup [--feature <core|browser|search|media|adaptive-redis|mcp>] " +
+  "用法：dsh-scrapling setup [--feature <core|browser|search|media|documents|adaptive-redis|mcp>] " +
   "[--mode <native|mcp|official-mcp>] [--profile <目录>] [--port <1-65535>] " +
   "[--offline <资产目录>] [--apply] [--dry-run] [--repair] [--status] [--with-auth] " +
-  "[--accept-risk] [--uninstall <core|browser|search|media|adaptive-redis|mcp> [--purge]]；" +
+  "[--accept-risk] [--uninstall <core|browser|search|media|documents|adaptive-redis|mcp> [--purge]]；" +
   "dsh-scrapling doctor --mode <native|mcp|official-mcp> --profile <目录>；" +
   "--apply 才落地，--dry-run（缺省）只打印计划，两者同时给时 --dry-run 胜。";
 

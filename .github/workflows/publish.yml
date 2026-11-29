@@ -100,7 +100,6 @@ jobs:
       - name: 备 sidecar 解释器（Python 门禁的前提）
         run: |
           python -m venv _env/.venv
-          _env/.venv/bin/python -m pip install --upgrade pip
           _env/.venv/bin/python -m pip install "scrapling[rag]>=0.5,<0.6"
           _env/.venv/bin/python -c "import scrapling; print('scrapling', scrapling.__version__)"
       # Python 侧的静态检查。版本在 py/requirements-dev.txt 里精确钉：规则集随版本漂移，
@@ -236,7 +235,7 @@ jobs:
       # 就是 sidecar 端到端，只跑一次），解释器由该仓 `py` 入口的解析规则选定。强度只写在那一条
       # 链里：要放宽或收紧 Python 面就改该仓 `package.json` 的 `check:py`，在 CI 里另起一步就会
       # 出现两套说法互相打脸的形状（一步拦、一步只记录）。
-      # prepack 会重建 host.js / client.js；产物不入库也发得出去。
+      # prepack 会重建 host.js / client.js / bin/dsh-scrapling.mjs 三张产物；都不入库，也发得出去。
       # 凭据优先级是本文件最容易读反的地方：不是「配了 NPM_TOKEN 就用它、没配才 OIDC」，
       # 而是 OIDC 在前、token 在后（pnpm 的 publish_options.rs 原话 "OIDC takes precedence over
       # a configured static token"）。trusted publisher 配好时下面那段 export 等于没有校验作用，

@@ -698,7 +698,7 @@ describe("runCli", () => {
     expect(text).toContain("pythonBin");
   });
 
-  it("能力包与后端都就绪时 doctor 打绿", async () => {
+  it("能力包与后端都就绪时 doctor 退 0 并报一致", async () => {
     const { deps, lines, dataDir } = harness();
     readyCoreData(dataDir);
     const profile = profileDir(

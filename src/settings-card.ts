@@ -54,6 +54,7 @@ import {
   ToggleCell,
   ToggleField,
   ToggleGrid,
+  asDisplayText,
   ensureCardUiCss,
   splitHint,
 } from "@jayyuen66/dsh-plugin-shared/client";
@@ -121,17 +122,6 @@ function loadingSubscribe(): () => void {
   return (): void => undefined;
 }
 
-/** 把任意设置值转成控件能显示的字符串；结构值给空串而不是 `[object Object]`。 */
-function textOf(value: unknown): string {
-  if (typeof value === "string") {
-    return value;
-  }
-  if (typeof value === "number" || typeof value === "boolean") {
-    return String(value);
-  }
-  return "";
-}
-
 /**
  * 控件里显示的字符串。草稿优先，其次未保存的非法原文，再次宿主值，最后字段表里的默认值。
  *
@@ -160,10 +150,10 @@ export function displayValue(
   }
   const edited = draft[field.key];
   if (edited !== undefined) {
-    return textOf(edited);
+    return asDisplayText(edited);
   }
   const current = host?.[field.key];
-  return current === undefined ? String(field.fallback) : textOf(current);
+  return current === undefined ? String(field.fallback) : asDisplayText(current);
 }
 
 /** 一次输入解析的三种结局；分开表示才能不把「非法」误当成「清除」。 */
@@ -540,8 +530,8 @@ function matchesHostDisplay(
   host: Record<string, unknown> | undefined,
 ): boolean {
   const current = host?.[field.key];
-  const currentText = current === undefined ? String(field.fallback) : textOf(current);
-  return textOf(value) === currentText;
+  const currentText = current === undefined ? String(field.fallback) : asDisplayText(current);
+  return asDisplayText(value) === currentText;
 }
 
 /** 用户的未保存改动，以及它们所依据的那一版宿主配置。 */

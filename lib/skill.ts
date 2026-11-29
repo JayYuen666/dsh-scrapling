@@ -7,7 +7,7 @@
 //   · systemPrompt 只留摘要（`messages.guidanceSummary`），逐条对应「不做就会走错路」；
 //   · 全文注册成 skill，模型按名加载（`skill({ name: "scrapling" })`）。
 //
-// **注册动作本身已经收进 shared**：`@jayyuen66/dsh-plugin-shared/lib/skill` 的
+// **注册动作本身已经收进 shared**：`@jayyuen66/dsh-plugin-shared/tool` 的
 // `registerSkill(ctx, spec)` 承担「取可选服务 → 判形状 → 空正文不注册 → register → 回布尔」。
 // 本文件只剩两样本仓自己的东西：skill 名，与把正文收成 spec 的那一层。
 //
@@ -31,8 +31,7 @@
 //
 // 名字用 kebab-case（`isSkillName` 的语法），与工具名区分开：工具是 scrapling_fetch /
 // scrapling_render 这些下划线名，skill 是 scrapling。
-import { registerSkill } from "@jayyuen66/dsh-plugin-shared/lib/skill";
-import type { SkillRegistryContext } from "@jayyuen66/dsh-plugin-shared/lib/skill";
+import { registerSkill, type SkillRegistryContext } from "@jayyuen66/dsh-plugin-shared/tool";
 
 /** skill 名：kebab-case，也是模型用 skill 工具加载时的入参。 */
 export const SKILL_NAME = "scrapling";
@@ -55,7 +54,7 @@ export function registerGuidanceSkill(
   content: string,
   description: string,
 ): boolean {
-  // 兜住 `get` 本身抛错的那一态：本函数的契约是「不抛」。shared 的 `registerSkill` 已经把
+  // 接住 `get` 本身抛错的那一态：本函数的契约是「不抛」。shared 的 `registerSkill` 已经把
   // `register` 与 `effect` 各自包了 try/catch，但**取服务这一步在它之外**——宿主装配期
   // `ctx.get` 打在一个正在卸载的 fiber 上时是会抛的（服务被摘掉与取用同拍）。让它穿出去
   // 的后果不是「少一枚 skill」，而是整条 `apply` 落 failed、插件装不上。

@@ -11,9 +11,8 @@ import type {
   RemoteResult,
   TypertCodec,
 } from "@deepseek-ai/dsh-typert-protocol";
-import { isRecord } from "@jayyuen66/dsh-plugin-shared/client";
-import { isRemoteMounter } from "@jayyuen66/dsh-plugin-shared/lib/typert-client";
-import type { RemoteHost } from "@jayyuen66/dsh-plugin-shared/lib/typert-client";
+import { isRecord, parseOrThrow, remoteMounterOf } from "@jayyuen66/dsh-plugin-shared/client";
+import type { RemoteHost } from "@jayyuen66/dsh-plugin-shared/client";
 import { z } from "zod";
 import {
   JOB_STATUSES,
@@ -31,10 +30,9 @@ import type {
   RuntimeStatusResult,
 } from "../lib/runtime-shape.ts";
 
-// RemoteHost / isMounter 由 shared `./lib/typert-client` 收编（七份逐字副本的正主；
+// RemoteHost / isMounter 由 shared `./client` 收编（七份逐字副本的正主；
 // 本仓此前的 field() 访问器与正主的 record[key] 直读行为等价——输入全为 JSON 记录）。
 // 再导出放在 import 块之后：夹在中间会让后续 import 被判「不在文件顶部」。
-export type { RemoteHost } from "@jayyuen66/dsh-plugin-shared/lib/typert-client";
 
 const PACKAGE_NAME = "@jayyuen66/dsh-scrapling";
 
@@ -45,14 +43,6 @@ const NAMESPACE = RUNTIME_REMOTE_NAMESPACE;
 const SERVICE_KEY = `remote.${NAMESPACE}`;
 
 /** strict codec 的统一出口：失败交给 zod 的 `prettifyError`，读到的是一份带字段路径的说明。 */
-function parseOrThrow<Result>(schema: z.ZodType<Result>, value: unknown): Result {
-  const parsed = schema.safeParse(value);
-  if (!parsed.success) {
-    throw new TypeError(z.prettifyError(parsed.error));
-  }
-  return parsed.data;
-}
-
 const PACK_MESSAGE = "runtime request requires a known pack";
 const PACK_SCHEMA = z.object(
   { pack: z.enum(RUNTIME_PACKS, { error: PACK_MESSAGE }) },
@@ -71,7 +61,7 @@ const PACK_CODEC: TypertCodec<RuntimePackRequest> = {
   typeSymbol: `${PACKAGE_NAME}#runtime-pack-request`,
   create: () => ({
     parse(value: unknown): RuntimePackRequest {
-      return parseOrThrow(PACK_SCHEMA, value);
+      return parseOrThrow(PACK_SCHEMA, value, z.prettifyError);
     },
   }),
 };
@@ -81,7 +71,7 @@ const CANCEL_CODEC: TypertCodec<RuntimeCancelRequest> = {
   typeSymbol: `${PACKAGE_NAME}#runtime-cancel-request`,
   create: () => ({
     parse(value: unknown): RuntimeCancelRequest {
-      return parseOrThrow(CANCEL_SCHEMA, value);
+      return parseOrThrow(CANCEL_SCHEMA, value, z.prettifyError);
     },
   }),
 };
@@ -264,7 +254,7 @@ async function unwrapWire<Value>(
     );
   }
   if (result.ok) {
-    return parseOrThrow(schema, result.value);
+    return parseOrThrow(schema, result.value, z.prettifyError);
   }
   // 失败那一支只把码拼进文案：这张卡的唯一消费者是 `setFailure(String(error))`
   // （src/settings-card.ts 的三处 catch），没有人按码分流，所以不再另立一枚错误类。
@@ -275,8 +265,8 @@ async function unwrapWire<Value>(
 function buildReader(ctx: RemoteHost): RuntimeReader {
   let mounted: Promise<unknown> | undefined;
   const namespaceOf = async (): Promise<RuntimeNamespace> => {
-    const mounter = ctx.get?.("remote");
-    if (!isRemoteMounter(mounter)) {
+    const mounter = remoteMounterOf(ctx, true);
+    if (mounter === undefined) {
       throw new Error("运行环境读面不可用：宿主网关没有提供 remote 服务");
     }
     try {

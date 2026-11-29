@@ -2,7 +2,8 @@
 
 Scrapling 本身不是搜索引擎；这里只负责拿 URL 列表，正文渲染仍由 Host 侧的
 search provider 交给本 sidecar 的 fetch/render。每条后端都按各家**文档里的**
-请求与响应形状实现；真实端点与真实 key 的行为未在本机验证，夹具只钉形状与错误面。
+请求与响应形状实现。Tavily 与 Bing 在本机打过真实端点；其余后端只有文档形状
+与夹具，未在真实端点验证。
 """
 
 from __future__ import annotations
@@ -478,7 +479,7 @@ def discover(args: dict[str, Any]) -> dict[str, Any]:
     key = args.get("apiKey")
     resolved = backend
     if backend == "auto":
-        # spec §6.2/§6.3 + §12.1：auto 只挑「部署真的配好了的」后端。公共引擎回退
+        # auto 只挑「部署真的配好了的」后端。公共引擎回退
         # （Bing）默认关闭，要部署显式打开 searchPublicFallback；否则这里必须报
         # SEARCH_BACKEND_MISSING，而不是擅自把查询发给公共站点。
         searxng_endpoint = args.get("searxngEndpoint")

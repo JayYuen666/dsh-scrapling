@@ -23,7 +23,7 @@ import type {
   WebFetchRequest,
   WebFetchResult,
 } from "@deepseek-ai/dsh-web";
-import { isRecord } from "@jayyuen66/dsh-plugin-shared/lib/record";
+import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import type { Reader } from "./config-reader.ts";
 import { fetchWithStrategy } from "./fetch-strategy.ts";
 import type { WebFetchStrategy } from "./fetch-strategy.ts";
@@ -174,6 +174,11 @@ export function createWebFetchProvider(deps: WebProviderDeps): WebFetchProvider 
   const { sidecar } = deps;
   return {
     id: PROVIDER_ID,
+    title: "Scrapling",
+    description: {
+      en: "Fetch through Scrapling: static-first reading, on-demand browser rendering, and SSRF-guarded outbound URLs.",
+      zh: "经 Scrapling 抓取：静态优先、按需浏览器渲染，出站 URL 全程过 SSRF 闸门。",
+    },
 
     /**
      * 本地可用性判断。契约要求**不得发网络请求**，所以只看 sidecar 是否已握手成功。
@@ -181,6 +186,24 @@ export function createWebFetchProvider(deps: WebProviderDeps): WebFetchProvider 
      * @returns 是否可用
      */
     available(): boolean {
+      return sidecar.alive && sidecar.capabilities?.scrapling === true;
+    },
+
+    /**
+     * 这一轮请求路线发不发得出抓取。
+     *
+     * fetch provider 没有凭据可配，ready 与 available 同解：sidecar 已握手且 scrapling 能力
+     * 在场。宿主拿它给内置 web_fetch 装可见门（`ctx.web.fetchReady` → `addWhenRouteReady`），
+     * sidecar 没起来时该 agent 看不到 web_fetch，而不是调一次才撞一个结构化错误。
+     * 契约同样要求只查配置、不发网络请求。
+     *
+     * @param _llmProvider - 宿主传进来的模型路线 id；抓取没有按路线区分的凭据，忽略它
+     * @returns 当前配置下发得出一次抓取
+     */
+    // 返回 Promise 的函数被要求声明 async，而这一位真的没有可等待的操作：契约明写
+    // ready() 只查配置、不得发网络请求（与 search-provider 的 ready 同一条取舍）。
+    // oxlint-disable-next-line typescript/require-await -- 非 async 写法会撞 promise-function-async，豁免 async 这一侧
+    async ready(_llmProvider: string | undefined): Promise<boolean> {
       return sidecar.alive && sidecar.capabilities?.scrapling === true;
     },
 

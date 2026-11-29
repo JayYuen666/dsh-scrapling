@@ -6,7 +6,7 @@
 
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import { isRecord } from "@jayyuen66/dsh-plugin-shared/lib/record";
+import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import {
   clientInstallCommand,
   MCP_CLIENT_ENTRY_ID,
@@ -23,7 +23,7 @@ import {
 } from "./mcp-contract.ts";
 import type { McpMode, McpToolLoading } from "./mcp-contract.ts";
 
-/** profile 文本的行分隔与 URL 端口（读不出端口时用它兜一次冒号匹配）。 */
+/** profile 文本的行分隔与 URL 端口（读不出端口时用它做一次冒号匹配）。 */
 const LINE_BREAK = /\r\n|\n|\r/u;
 const URL_PORT = /:(?<port>\d+)/u;
 
@@ -87,7 +87,7 @@ const CONFIG_KEY = /^(?<key>[\w-]+):[\t ]+(?<value>\S.*)$/u;
  * （`tools:` 下的 `name:`、`headers:` 下的同名项）比条目本身更深，它不是条目。
  * 列表项短横（`- name:`）永远算新条目 —— `- ` 本身断言的就是「这里是一项」。
  *
- * 原先只凭「这一行匹配到 name:」就无条件开新条目，后果有两个方向：真条目的
+ * 凭「这一行匹配到 name:」就无条件开新条目是错的，后果有两个方向：真条目的
  * `serverName` / `transport` / `url` 被伪条目抢走，端口与模式判据全部落空；伪条目名若
  * 恰好是客户端包名，还会凭空多报一条 `DUPLICATE_SCRAPLING_ENTRY`。
  *
@@ -352,7 +352,7 @@ export interface ProfileSnapshot {
  *
  * 只认 YAML 1.2 的三种布尔真值拼法（`true` / `True` / `TRUE`）：`yes`、`1`、`truthy` 这类
  * 「看着像开」的写法和裸 `false` 一样都按未开启处理。把「未开启」判据放宽到任意非空值，会让宿主
- * 仍按 false 处理时 doctor 打绿——那比方红更贵。
+ * 仍按 false 处理时 doctor 误报为一致——那比报红更贵。
  *
  * **行首允许缩进**：这一位是插件自己的 config 键（`host.ts` 的 schema 里就有
  * `officialMcpEnabled: Schema.boolean()`），profile 里它写在 `- id: scrapling` 的 `config:`
@@ -416,7 +416,7 @@ function isSwitchOn(text: string): boolean {
  * 读一份 profile 文本。
  *
  * 只有 ENOENT 才是「这份文件不存在」；EACCES、EISDIR、EMFILE 这些读不到的原因不能压成
- * 空串——空串在 doctor 眼里就是「profile 里什么都没写」，于是要么静默打绿、要么报一条
+ * 空串——空串在 doctor 眼里就是「profile 里什么都没写」，于是要么静默判为一致、要么报一条
  * 与事实无关的模式不匹配。其余错误原样上抛，由 CLI 的 reportFailure 统一处理成一句可读失败。
  *
  * @param file - 要读的文件
@@ -437,7 +437,7 @@ async function readText(file: string): Promise<string> {
  * 读 `package.json` 里客户端那一条版本，并把「读不懂」与「没有」分开。
  *
  * 「文件不存在 / 空文本」＝没装；**JSON 语法错误或顶层不是对象**＝这份文件坏了（半截写入、
- * 合并冲突标记）。两者原先都折成 `{}`，于是 doctor 在文件坏掉时也说「跑 dsh plugin add 装上它」，
+ * 合并冲突标记）。两者若都折成 `{}`，doctor 在文件坏掉时也会说「跑 dsh plugin add 装上它」，
  * 把用户支去装一个其实已经声明的依赖——真实故障（文件写坏）被这条建议盖住。
  *
  * @param manifestText - `package.json` 的正文（读不到时为空串）

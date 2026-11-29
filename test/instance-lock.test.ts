@@ -1,5 +1,5 @@
 // instance-lock 单元测试（scrapling 侧）：单实例锁的六条判据 + 一条「能力缺席不拦功能」的边界。
-// 模块本体已收进 shared（@jayyuen66/dsh-plugin-shared/lib/instance-lock），本文件钉的是本仓
+// 模块本体已收进 shared（@jayyuen66/dsh-plugin-shared/tool），本文件钉的是本仓
 // 调用侧那一份键名与 shared 的判定表仍然一致。
 //
 // 这里**刻意不测 fiber 生命周期**：那一段由 /tmp 探针在真 cordis 上验过（重复 provide 同步
@@ -7,7 +7,7 @@
 // 钉的是本模块自己的判定表——四个分支每一格都独立写明期望，不从实现派生。
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
-import { claimInstance } from "@jayyuen66/dsh-plugin-shared/lib/instance-lock";
+import { claimInstance } from "@jayyuen66/dsh-plugin-shared/tool";
 
 const KEY = "@jayyuen66/dsh-scrapling/instance";
 

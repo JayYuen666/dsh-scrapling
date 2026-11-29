@@ -21,11 +21,10 @@ export interface RuntimeResolution {
   /**
    * 清单为这台机器写下的「为什么不提供托管 runtime」。
    *
-   * `runtime-manifest.json` 的 `unsupported` 此前**没有任何读取点**：它被 schema 校验、被
-   * 测试断言「值必须是字符串」，然后永远不出现在任何诊断里 —— 读清单的人会以为这条信息
-   * 已经生效。现在它随解析结果一起交回，`--status` 因此能说出「这台机器为什么没走托管档」。
-   * 只有落到 PATH 那一档才可能有值（别的档位都是真选中了某个解释器）；清单没写这台机器时
-   * 是 `undefined`，那是常态。
+   * `runtime-manifest.json` 的 `unsupported` 字段随解析结果一起交回，`--status` 因此能
+   * 说出「这台机器为什么没走托管档」——只被 schema 校验、不进任何诊断的话，读清单的人
+   * 会以为这条信息已经生效。只有落到 PATH 那一档才可能有值（别的档位都是真选中了某个
+   * 解释器）；清单没写这台机器时是 `undefined`，那是常态。
    */
   assetNote?: string | undefined;
 }
@@ -64,8 +63,8 @@ const SHA256_HEX = /^[0-9a-f]{64}$/u;
 const PYTHON_VERSION = /^\d+\.\d+\.\d+$/u;
 
 const RUNTIME_ASSET_SCHEMA = z.object({
-  // 这两枚原先只校验「是个字符串」，而全仓没有任何地方拿它们比对 —— 清单里写
-  // `platform: "linux"` 照样能装。现在收成字面值：darwinArm64 这一格就只认这两个值，
+  // 这两枚收成字面值：写宽了（比如只校验「是个字符串」）的话，清单里写
+  // `platform: "linux"` 照样能装 —— darwinArm64 这一格就只认这两个值，
   // 写错在加载期就炸，而不是把一份 linux 资产装进 macOS 的 runtime 目录。
   platform: z.literal("darwin"),
   arch: z.literal("arm64"),
@@ -122,16 +121,6 @@ export function parseRuntimeManifest(text: string): RuntimeManifest {
 
 let manifestCache: RuntimeManifest | undefined;
 
-/**
- * 读一次清单（结果缓存）。
- *
- * 这里刻意不在模块顶层 `readFileSync`：本模块被 host.js、bin/ 与 lib/ 三处载入，顶层同步抛
- * 会让**整个模块 import 失败** —— 连与清单毫无关系的 `repoPythonPath`、`resolveRuntime` 的
- * configured 档都跟着不可用，现场只剩一句 ENOENT。改成首次访问时读，错误也只发生在真需要
- * 清单的那一刻，并且点明是哪份文件。
- *
- * @returns 校验通过的清单
- */
 /** `pyvenv.cfg` 里的 `version = X.Y.Z` 行；venv 的目录名不带版本号，只能问它自己。 */
 const PYVENV_VERSION = /^version\s*=\s*(?<version>\S+)\s*$/mu;
 
@@ -159,6 +148,16 @@ export function readManifestText(file: string = manifestFile()): string {
   }
 }
 
+/**
+ * 读一次清单（结果缓存）。
+ *
+ * 这里刻意不在模块顶层 `readFileSync`：本模块被 host.js、bin/ 与 lib/ 三处载入，顶层同步抛
+ * 会让**整个模块 import 失败** —— 连与清单毫无关系的 `repoPythonPath`、`resolveRuntime` 的
+ * configured 档都跟着不可用，现场只剩一句 ENOENT。改成首次访问时读，错误也只发生在真需要
+ * 清单的那一刻，并且点明是哪份文件。
+ *
+ * @returns 校验通过的清单
+ */
 function loadRuntimeManifest(): RuntimeManifest {
   manifestCache ??= parseRuntimeManifest(readManifestText());
   return manifestCache;
@@ -288,9 +287,8 @@ export function venvVersionOf(dataDir: string): string | undefined {
 /**
  * 清单为这台机器写下的「为什么不提供托管 runtime」。
  *
- * `runtime-manifest.json` 的 `unsupported` 此前**没有任何读取点**：它被 schema 校验、被测试
- * 断言「值必须是字符串」，然后永远不出现在任何诊断里 —— 读清单的人会以为这条信息已经生效。
- * 现在它跟着解析结果交回，`--status` 因此能说出「这台机器为什么没走托管档」。
+ * 取自 `runtime-manifest.json` 的 `unsupported`，跟着解析结果交回，`--status` 靠它说出
+ * 「这台机器为什么没走托管档」。
  *
  * 清单读不到（漏打包、读权限不足）时回 `undefined` 而不是把异常抛出去：这一档本来就要
  * 落到 PATH，为了附一句说明而让整个解析失败，是把「没有说明」升级成「不能用」。

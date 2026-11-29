@@ -26,8 +26,8 @@ export const OFF_REASONS = {
   },
   "node/no-top-level-await": {
     kind: "仅限特定文件",
-    measured: 4,
-    note: "build-cli.ts、build-client.ts、build-host.ts、cli-main.ts 各一处。前三份由 `node build-*.ts` 按 ESM 直接执行，cli-main.ts 打成 bin/dsh-scrapling.mjs 这个 ESM 入口 —— 没有一份是被 require(esm) 同步加载进来的库代码，本规则担心的那条代价路径在这里不存在，而构建脚本必须 await rolldown()、CLI 入口必须 await 一次运行。",
+    measured: 1,
+    note: "只剩 cli-main.ts 一处。构建脚本迁到 build-*.mjs 后把 await 收进 async main、只在 invokedDirectly 为真时执行，顶层不再有 await；cli-main.ts 打成 bin/dsh-scrapling.mjs 这个 ESM 入口，不是被 require(esm) 同步加载进来的库代码，本规则担心的那条代价路径不存在，而 CLI 必须 await 一次运行。",
   },
   "promise/prefer-await-to-then": {
     kind: "实测有害",
@@ -61,21 +61,21 @@ export const OFF_REASONS = {
  *
  * 名单里**只列本仓真在用的**：登记一枚不存在的 api 看起来无害，代价是它把「这枚同步调用
  * 出现在哪」这个信息抹掉了 —— 后来真用上时没人会因为多了一行而注意到，而这条 scope 的
- * 作用恰恰是让每一枚都有个可核对的理由。造目录与补可执行位走的是 `node:fs/promises`
- * （`build-cli.ts` 的 `await mkdir(...)` / `await chmod(target, 0o755)`），异步版本本就不被
- * 这条规则拦，所以那三枚（mkdirSync / mkdtempSync / chmodSync）不在构建档里。
+ * 作用恰恰是让每一枚都有个可核对的理由。
  *
- * - 构建脚本：writeFileSync 写暂存文件、renameSync 是原子写的最后一步、rmSync/unlinkSync
- *   只清理上次中断留下的临时文件；realpathSync 走基线只读组，不必登记。
+ * 构建脚本已无同步 IO：原子写（暂存文件 + rename）与造目录统一下沉到 shared 的
+ * `writeArtifact`（async），补可执行位走 `node:fs/promises` 的 `chmod`。所以本仓不再为
+ * `build-*.mjs` 开同步 IO 例外——开了就等于让这条规则在构建脚本上永久失效。
  * - `test/**`：夹具造现场要写到磁盘；同步写在这里没有并发问题，但也不许外溢到 lib/ 与 host.ts。
  * - `lib/runtime.ts`：用 accessSync 判「venv 解释器还能不能跑」——插件装载期的一次性探测，
  *   不在热路径上，而基线的只读组不含这一枚。
+ * - 包根三个门禁脚本：py-launcher.mjs 用 accessSync 探解释器可执行位；deps-check.mjs 用
+ *   spawnSync 跑解释器探测；eol-gate.mjs 用 execFileSync 调 git check-attr/ls-files。
  */
 export const SYNC_IO_SCOPES = [
-  {
-    files: ["build-helpers.ts", "build-client.ts", "build-host.ts", "build-cli.ts"],
-    apis: ["writeFileSync", "renameSync", "rmSync", "unlinkSync"],
-  },
+  { files: ["py-launcher.mjs"], apis: ["accessSync"] },
+  { files: ["deps-check.mjs"], apis: ["spawnSync"] },
+  { files: ["eol-gate.mjs"], apis: ["execFileSync"] },
   {
     files: ["test/**"],
     // globSync 是给「override 点名的文件还在不在」那条自检用的存在性扫描：它要递归读目录，
@@ -103,12 +103,12 @@ export const SYNC_IO_SCOPES = [
  * 本仓自己追加的 override 块。与 `OFF_REASONS` 是同一件事的两半（哪里关了哪条规则 /
  * 为什么可以关），所以两边必须一一对应，由 `test/lint-deviations.test.ts` 钉住。
  *
- * shared 的 SCRIPTS_OVERRIDES 只按 `scripts/**`、`*.mjs`、`*.mts` 收窄，本仓的构建脚本放在
- * 包根且已转成 .ts（源码全 .ts），于是它们落在与源码同一套规则下 —— 这正是我们要的：
- * .mjs 的「类型信息类规则无从计算」豁免对 .ts 不成立。代价是构建脚本需要的例外都得
- * 自己点名，本文件的 `extraOverrides` 与 `syncIoScopes` 两组都是为这件事而存在。
- * 下面这些 override 只处理「两条已启用规则对同一处写法各要一个答案」的那几枚规则，
- * 其余一律走基线。
+ * shared 的 SCRIPTS_OVERRIDES 只按 `scripts/**`、`*.mjs`、`*.mts` 收窄文体；类型信息类规则
+ * 只在 UNTYPED_SCRIPT_OVERRIDES 的 `.mjs` 上关。本仓的构建脚本在包根、是 `.mjs`，两个 scope 都命中：
+ * 文体按脚本收窄，类型信息类规则随 `.mjs` 整族豁免（没有 program 时那类判定无从计算）。源码侧的
+ * `.ts` 不在这两个 scope 里，仍按生产规则判——`cli-main.ts` 就是个例子。构建脚本真正需要的例外
+ * 因此只剩「两条已启用规则对同一处写法各要一个答案」这一类，其余一律走基线。
+ * 下面这些 override 只处理那一类规则。
  */
 export const EXTRA_OVERRIDES = [
   {
@@ -121,10 +121,10 @@ export const EXTRA_OVERRIDES = [
     },
   },
   {
-    files: ["build-host.ts", "build-client.ts", "build-cli.ts", "cli-main.ts"],
+    files: ["cli-main.ts"],
     rules: {
-      // 四份都是 ESM 入口（三份 `node build-*.ts` 直跑，cli-main.ts 打成 bin 的那个 mjs），
-      // 不是被 require 进来的库代码，所以顶层 await 没有本规则要防的那条代价路径。
+      // CLI 入口是 ESM 顶层直接执行（打成 bin 的那个 mjs），不是被 require 进来的库代码，
+      // 所以顶层 await 没有本规则要防的那条代价路径。
       "node/no-top-level-await": "off",
     },
   },

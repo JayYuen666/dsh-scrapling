@@ -397,7 +397,7 @@ describe("resolveRuntime", () => {
     expect(runtimeManifest.documents).toMatchObject({
       requirements: "py/documents-requirements.txt",
       distribution: "pypdf",
-      version: "7.1.1",
+      version: "7.2.0",
     });
     expect(runtimeManifest.documents.sha256).toMatch(/^[0-9a-f]{64}$/u);
   });

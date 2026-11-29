@@ -12,7 +12,7 @@ import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { isRecord } from "@jayyuen66/dsh-plugin-shared/lib/record";
+import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import { LOCAL_PYTHON } from "./python-bin.ts";
 
 const REPO = path.resolve(import.meta.dirname, "..");

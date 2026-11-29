@@ -3,14 +3,16 @@
 // 宿主网关在没有 typert strict 描述符时按 SRC 回退，wire 名取自**产物的运行期函数参数名**
 // （deepseek-harness 的 api/gateway/src/index.ts 里 methodParameterNames 用
 // Function.prototype.toString 读参数表）；客户端描述符把参数名本身声明成 wire
-// （src/runtime-reader.ts 的 RUNTIME_DESCRIPTORS）。构建一旦打开 mangle，参数名被压成单字母，
-// 客户端按 request 发、宿主按单字母收，每次调用都被 gateway/arguments-invalid 拒绝 —— 而
-// 源码侧类型检查、其余单测、设置卡数据那一栏全部照绿，所以判据只能落在打包后的文本上。
+// （src/runtime-reader.ts 的 RUNTIME_DESCRIPTORS）。本仓的宿主产物现在开着 mangle，靠
+// build-host.mjs 的 `mangle.reserved` 把 `request` 留在原名上：名单一旦漏掉某个参数名，
+// 它就压成单字母，客户端按 `request` 发、宿主按单字母收，每次调用都被
+// gateway/arguments-invalid 拒绝 —— 而源码侧类型检查、其余单测、设置卡数据那一栏全部照绿，
+// 所以判据只能落在打包后的文本上。
 //
 // 这里对**内存构建**取签名，不读磁盘上的 host.js：磁盘产物可能是陈旧的，那样测到的是上一次
 // 构建的运气，而不是这次构建会发出去的东西。
 import { beforeAll, describe, expect, it } from "vitest";
-import { buildHost } from "../build-host.ts";
+import { buildHost } from "../build-host.mjs";
 import { RUNTIME_DESCRIPTORS } from "../src/runtime-reader.ts";
 
 /** 宿主侧挂上 Remote 标记的四个方法；与 lib/runtime-remote.ts 的 markRemote 调用一一对应。 */
@@ -81,9 +83,9 @@ describe("build-host 产物与 Remote 描述符的参数名契约", () => {
     }
   });
 
-  it("参数名没有被压成单字母（mangle 关闭的直接证据）", () => {
+  it("参数名没有被压成单字母（mangle.reserved 生效的直接证据）", () => {
     // 这张表按字面钉 wire 名，与上一条不是重复：上一条比的是「产物与描述符一致」，两边一起
-    // 改名（mangle 打开把参数压成单字母、描述符跟着改）它不会红，这一条会。
+    // 改名（reserved 漏了名字、描述符也照单字母改）它不会红，这一条会。
     expect(signatureOf(built.code, "installPack")).toStrictEqual(["request"]);
     expect(signatureOf(built.code, "repairPack")).toStrictEqual(["request"]);
     expect(signatureOf(built.code, "cancelJob")).toStrictEqual(["request"]);

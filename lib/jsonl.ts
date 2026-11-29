@@ -1,13 +1,13 @@
 // dsh-scrapling/lib/jsonl.ts —— JSON-lines 帧编解码。
 //
-// 注意别和 `@jayyuen66/dsh-plugin-shared/lib/jsonl` 搞混：那个是**日志文件尾部收缩**
+// 注意别和 `@jayyuen66/dsh-plugin-shared/tool` 搞混：那个是**日志文件尾部收缩**
 // （shrinkJsonlTail），与本模块无关。
 //
 // 这里只解决一件事：把「字节流」和「一帧一个 JSON 对象」互相转换。切分规则必须与
 // Python 侧的 bridge.py 对齐（一帧一行、行内不得有未转义的换行）。
 
 import type { Readable } from "node:stream";
-import { isRecord } from "@jayyuen66/dsh-plugin-shared/lib/record";
+import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import { FRAME_ERROR_KINDS, FrameError } from "./frame-error.ts";
 import type { FrameErrorKind } from "./frame-error.ts";
 
@@ -122,7 +122,7 @@ export class FrameSplitter {
    */
   public push(chunk: string): string[] {
     this.#buffer += chunk;
-    // 一次 split 收完全部完整行，剩下的末段回填缓冲：原先每切一行就 slice 一次剩余缓冲，
+    // 一次 split 收完全部完整行，剩下的末段回填缓冲：每切一行就 slice 一次剩余缓冲会放大拷贝量，
     // 一个 chunk 里有 k 行时拷贝量是 O(k·L)。帧多时（批量回包）那是实打实的 CPU / GC 热点。
     const parts = this.#buffer.split("\n");
     // split 的结果至少有一段（空串也算一段），所以 pop 不会回 undefined；

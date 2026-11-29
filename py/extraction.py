@@ -1,7 +1,7 @@
 """选择器查询与字段抽取的纯函数。
 
 只做 HTML 到 Python 值的转换；不读环境、不发请求、不处理 protocol 帧。
-`adapters.select` 负责参数错误码，`locate`/`links` 在后续任务复用这里的查询与序列化。
+`adapters.select` 负责参数错误码，`locate`/`links` 复用这里的查询与序列化。
 """
 
 from __future__ import annotations
@@ -464,7 +464,7 @@ def links(args: dict[str, Any]) -> dict[str, Any]:
         extractor = LinkExtractor(**options)
     except Exception as error:
         raise ValueError(f"invalid link rule: {error}") from error
-    # 上游把注解写成 Response，实际只读 .url 与 .css；Selector 已在 V11 实测可用。
+    # 上游把注解写成 Response，实际只读 .url 与 .css；传 Selector 实测可用。
     urls = list(extractor.extract(cast(Any, page)))
     truncated = len(urls) > limit
     kept = urls[:limit]

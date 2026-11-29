@@ -7,15 +7,15 @@
 // 判据移植自 dsh 内置的 `web-fetch-http`：scheme 白名单 → 拒绝 URL 内嵌凭据 →
 // 长度上限 → DNS 解析后**整个答案集**都要是公网（混入一条私网即整体拒绝）→
 // IPv4-mapped 与 NAT64 地址按内嵌 IPv4 重判。
-// 之所以是移植而不是复用：`@deepseek-ai/dsh-web-fetch-http` 的 package.json 只发布
-// `lib/index.js`，`policy.ts` / `network.ts` 不在 npm 产物里。
+// 之所以是移植而不是复用：`@deepseek-ai/dsh-web-fetch-http` 的 npm 产物不带
+// `src/policy.ts` 的实现源码，判据读不到原件。
 //
 // **已知缺口（README 必须同步写明）**：本模块只做「解析前的地址校验」，不做连接钉扎。
 // 校验通过到 Python 真正建连之间存在 TOCTOU 窗口。静态抓取侧由 curl_cffi 的
-// `follow_redirects="safe"` 兜住重定向，浏览器侧由 py/guard.py 的 route handler 兜住。
+// `follow_redirects="safe"` 拒绝跳向私网的重定向，浏览器侧由 py/guard.py 的 route handler 拦截。
 
 import ipaddr from "ipaddr.js";
-import { raceTimeout } from "@jayyuen66/dsh-plugin-shared/lib/with-timeout";
+import { raceTimeout } from "@jayyuen66/dsh-plugin-shared/tool";
 
 /** authority 的终点字符与 URL 内嵌凭据形态。 */
 const AUTHORITY_END = /[/?#]/u;
@@ -552,7 +552,7 @@ function authorityOf(input: string): string {
  * 给模型看的 URL：抹掉 userinfo。
  *
  * 报错文本会被写进会话日志与模型上下文，而 `https://user:pass@host` 里的口令就这样
- * 跟着泄露出去（F3）。无 scheme 的 `user:pass@host` 形态也要盖到 —— `new URL` 会把它
+ * 跟着泄露出去。无 scheme 的 `user:pass@host` 形态也要盖到 —— `new URL` 会把它
  * 读成 scheme，按 `://` 写的正则抓不到那一段。
  *
  * @param input - 原始 URL
@@ -596,8 +596,7 @@ async function resolveWithNodeDns(hostname: string): Promise<readonly string[]> 
  *
  * 底层操作（getaddrinfo）不可中止：到点后它仍在后台跑完，这里只是不再等它。
  * 竞速骨架（计时器两端都清、`Promise.withResolvers` 落笔）由 shared
- * `./lib/with-timeout` 收编——与 dir-prep 客户端那份剥掉拒绝值构造后逐字同；
- * 拒绝文案（label 拼串）是本仓自己的措辞，留在回调里。
+ * `./tool` 的 `raceTimeout` 提供；拒绝文案（label 拼串）是本仓自己的措辞，留在回调里。
  *
  * @param promise - 要等的那次操作
  * @param timeoutMs - 超时毫秒数

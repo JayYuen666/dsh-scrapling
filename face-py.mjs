@@ -148,7 +148,8 @@ function main() {
  * @returns 是否作为主模块运行
  */
 export function invokedAsScript() {
-  const [, argvPath] = process.argv;
+  // 被 import 时 argv[1] 不存在：at(1) 的类型是 string | undefined，解构则会推成 string。
+  const argvPath = process.argv.at(1);
   if (argvPath === undefined) {
     return false;
   }

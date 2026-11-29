@@ -9,7 +9,7 @@
 // 它是构造期写死的，中途换模型后就不准了。
 
 import type { Context } from "@deepseek-ai/cordis";
-import { fieldOf } from "@jayyuen66/dsh-plugin-shared/lib/record";
+import { fieldOf } from "@jayyuen66/dsh-plugin-shared/tool";
 import { format } from "./messages.ts";
 import type { ScraplingMessages } from "./messages.ts";
 import { SidecarError } from "./sidecar-error.ts";
@@ -244,6 +244,74 @@ interface LlmStreamer {
   }) => AsyncIterable<{ type: string; text?: string; reason?: { kind: string } }>;
 }
 
+/** `ctx.llm` 上可选的模型目录面（alpha.3 起提供；旧实现缺席）。 */
+interface LlmCatalogFace {
+  readonly listModels: (provider: string) => Promise<unknown>;
+  /** 宿主契约回 boolean；这里按 unknown 收，只有明确的 `false` 才算「不在」。 */
+  readonly isModelInCatalog: (provider: string, model: string) => Promise<unknown>;
+}
+
+/**
+ * 取出目录面；两项缺一就不算有。
+ *
+ * 只在结构上认，不为此加宿主 peer：`isModelInCatalog` 是 alpha.3 新增的成员，而这条路径
+ * 只是「错误说得更准」的增强 —— 在旧宿主上它应当整支消失，而不是让插件装不上。
+ *
+ * @param value - `ctx.llm`（已由 {@link hasStream} 收窄过）
+ * @returns 可用的目录面；两项缺一时为 null
+ */
+function catalogOf(value: object): LlmCatalogFace | null {
+  const listModels = fieldOf(value, "listModels");
+  const isModelInCatalog = fieldOf(value, "isModelInCatalog");
+  if (typeof listModels !== "function" || typeof isModelInCatalog !== "function") {
+    return null;
+  }
+  return {
+    // 走一个 `unknown` 中间量再包成 Promise：`Reflect.apply` 的返回是 any，直接返回会把
+    // 未检值带出去；这里只承诺「宿主回什么就转交什么」。
+    listModels: (provider): Promise<unknown> => {
+      const result: unknown = Reflect.apply(listModels, value, [provider]);
+      return Promise.resolve(result);
+    },
+    isModelInCatalog: (provider, model): Promise<unknown> => {
+      const result: unknown = Reflect.apply(isModelInCatalog, value, [provider, model]);
+      return Promise.resolve(result);
+    },
+  };
+}
+
+/**
+ * 目录是否**确定**说这条路由不在。
+ *
+ * 三种「判不了」一律回 false，让请求照常发出去：
+ * - `ctx.llm` 没有目录面（旧宿主、精简装配）；
+ * - 目录为空或取不到（provider 未注册、目录源不支持枚举、查询抛错）—— 宿主自己的文档写明
+ *   「目录成员资格是参考性的，不控制路由」，把空目录当「没有这个模型」会拒掉本来能用的自定义路由；
+ * - `isModelInCatalog` 自己抛错。
+ *
+ * 只有「目录非空且明确不含这个 id」才回 true。那一种状态下请求几乎必然失败，提前给一条
+ * 点名的错误比让用户对着 `ANSWER_FAILED` 猜要值。
+ *
+ * @param llm - 宿主模型服务
+ * @param route - 本次要用的路由
+ * @returns 是否确定不在目录里
+ */
+async function catalogSaysAbsent(llm: object, route: AnswerRoute): Promise<boolean> {
+  const catalog = catalogOf(llm);
+  if (catalog === null) {
+    return false;
+  }
+  try {
+    const models = await catalog.listModels(route.provider);
+    if (!Array.isArray(models) || models.length === 0) {
+      return false;
+    }
+    return (await catalog.isModelInCatalog(route.provider, route.model)) === false;
+  } catch {
+    return false;
+  }
+}
+
 /** 问答器的依赖。 */
 export interface AnswerDeps {
   /** 宿主上下文，取 `ctx.llm`。 */
@@ -350,6 +418,8 @@ export function createAnswerer(
   deps: AnswerDeps,
 ): (request: AnswerRequest) => Promise<AnswerResult> {
   const { ctx, override, fallback, maxTokens, messages } = deps;
+  /** 已经问过目录、且结论是「在」或「判不了」的路由；同一进程里不必每次都重查目录。 */
+  const catalogSettled = new Set<string>();
   return async (request: AnswerRequest): Promise<AnswerResult> => {
     let llm: LlmStreamer;
     let answer = "";
@@ -364,6 +434,22 @@ export function createAnswerer(
       // 两条路由都现读：`answerProvider`/`answerModel` 是 volatile，`agentDefaultModel`
       // 的 `currentSelection()` 是活查询 —— 装配期抄一份等于把热更新冻住。
       route = resolveAnswerRoute(override(), request.agent, fallback(), messages);
+      // 目录是「参考性的」（宿主原文：catalog membership does not control request routing），
+      // 所以只在**确定不在**时才拒；判不了就照旧发请求，让宿主给出它自己的错。
+      // 结果按路由缓存：目录是 provider 级的，一次问答查一遍会白白多打一次目录接口。
+      const routeKey = `${route.provider}\u0000${route.model}`;
+      if (!catalogSettled.has(routeKey)) {
+        if (await catalogSaysAbsent(llm, route)) {
+          throw new SidecarError(
+            "ANSWER_MODEL_UNKNOWN",
+            format(messages.answerModelUnknown, {
+              provider: route.provider,
+              model: route.model,
+            }),
+          );
+        }
+        catalogSettled.add(routeKey);
+      }
       for await (const chunk of llm.stream({
         provider: route.provider,
         model: route.model,

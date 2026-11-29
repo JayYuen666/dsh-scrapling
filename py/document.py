@@ -36,7 +36,7 @@ def _positive(value: Any, field: str, default: int) -> int:
 
 
 def _limits(args: dict[str, Any]) -> tuple[int, int, int]:
-    """模型上限只能向下收，部署缺省值就是任务约定的三档。"""
+    """模型上限只能向下收，部署缺省值就是各参数声明的三档默认值。"""
     deployment = args.get("deployment")
     if deployment is None:
         deployment = {}

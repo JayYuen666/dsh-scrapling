@@ -101,6 +101,8 @@ function answererOf(
 /** 拼接后应得的答案拆成两段，验证增量是被拼起来而不是只取最后一段。 */
 const ANSWER_HEAD = "答案是";
 const ANSWER_TAIL = "「本地验证页」。";
+/** 正常收尾那条用例的完整答案；断言多处复用，避免逐处抄一遍。 */
+const ANSWER_TEXT = "答案是「本地验证页」。";
 /** 拼接后的提示词里这道边界的字面量记号；用例里出现多次故抽常量。 */
 const PAGE_END_MARK = "§page_end§";
 const PAGE_END_REPLACEMENT = "〔page-end〕";
@@ -114,6 +116,66 @@ const OK_CHUNKS = [
   { type: CHUNK_TEXT_DELTA, text: ANSWER_TAIL },
   { type: CHUNK_FINISH, reason: { kind: "stop" } },
 ];
+
+/** 目录面的一次调用计数，供「查了几次 / 发了几次请求」断言。 */
+interface CatalogCalls {
+  streamed: number;
+  listed: number;
+  probed: number;
+}
+
+/** 目录探测的几种现实形态。 */
+type CatalogMode = "models" | "empty" | "list-throws" | "probe-throws";
+
+/**
+ * 带模型目录面的假 ctx.llm。
+ *
+ * 只实现 alpha.3 的两个成员（`listModels` / `isModelInCatalog`）与必有的 `stream`；形状与
+ * 宿主一致，探测逻辑因此走的是与真件同一条结构判定，而不是测试自编的开关。
+ *
+ * @param models - 目录里的模型 id；`null` 按 `mode` 决定（见下）
+ * @param calls - 各面的调用计数推进这里
+ * @param mode - `models` 正常；`empty` 回空表；`list-throws` / `probe-throws` 各在一步抛
+ * @returns 可直接交给 createAnswerer 的 ctx
+ */
+function catalogCtx(
+  models: readonly string[] | null,
+  calls: CatalogCalls,
+  mode: CatalogMode = "models",
+): Context {
+  const ids = models ?? [];
+  return {
+    get: (name: string): unknown =>
+      name === "llm"
+        ? {
+            listModels: async (): Promise<readonly { id: string }[]> => {
+              calls.listed += 1;
+              if (mode === "list-throws") {
+                throw new Error("provider is not registered");
+              }
+              return mode === "empty" ? [] : ids.map((id) => ({ id }));
+            },
+            isModelInCatalog: async (_provider: string, model: string): Promise<boolean> => {
+              calls.probed += 1;
+              if (mode === "probe-throws") {
+                throw new Error("catalog source unavailable");
+              }
+              return ids.includes(model);
+            },
+            stream: (): AsyncIterable<unknown> => {
+              calls.streamed += 1;
+              return {
+                async *[Symbol.asyncIterator](): AsyncIterator<unknown> {
+                  for (const chunk of OK_CHUNKS) {
+                    yield chunk;
+                  }
+                },
+              };
+            },
+          }
+        : undefined,
+  } as unknown as Context;
+}
 
 describe("buildAnswerPrompt", () => {
   it("正文被 <page> 标签框住，问题在标签之外", () => {
@@ -417,7 +479,7 @@ describe("resolveAnswerRoute", () => {
 describe("createAnswerer", () => {
   it("把 text-delta 拼起来，去掉首尾空白后返回，并报出实际用的路由", async () => {
     // 两段各带首尾空白：删掉实现里的 answer.trim() 时这条必须红，否则标题那半句「去掉首尾
-    // 空白后返回」没有判据兜着。期望值手写，不从 chunk 常量拼。
+    // 空白后返回」没有判据覆盖。期望值手写，不从 chunk 常量拼。
     const { ctx, seen } = fakeCtx([
       { type: CHUNK_TEXT_DELTA, text: `  ${ANSWER_HEAD}` },
       { type: CHUNK_TEXT_DELTA, text: `${ANSWER_TAIL}\n  ` },
@@ -426,7 +488,7 @@ describe("createAnswerer", () => {
     const answer = answererOf(ctx);
     const result = await answer(request());
     expect(result).toStrictEqual({
-      answer: "答案是「本地验证页」。",
+      answer: ANSWER_TEXT,
       provider: "p",
       model: "m",
     });
@@ -466,6 +528,54 @@ describe("createAnswerer", () => {
     const ctx = { get: (): unknown => ({}) } as unknown as Context;
     const answer = answererOf(ctx);
     await expect(answer(request())).rejects.toMatchObject({ code: "ANSWER_UNAVAILABLE" });
+  });
+
+  it("目录确定没有这条路由时报 ANSWER_MODEL_UNKNOWN，且不去打模型", async () => {
+    // 宿主原文说「目录成员资格是参考性的，不控制路由」，所以这一层只拦**确定不在**的那一档：
+    // 拼错的 provider/model 在目录非空时判 false，提前给一条点名的错误，比让用户对着
+    // ANSWER_FAILED 猜要值。判据同时钉「没有发请求」—— 提前拒掉却还是打了一次模型，等于
+    // 把代价挪到用户看不见的地方。
+    const calls = { streamed: 0, listed: 0, probed: 0 };
+    const ctx = catalogCtx(["other-model"], calls);
+    const answer = answererOf(ctx);
+    await expect(answer(request())).rejects.toMatchObject({ code: "ANSWER_MODEL_UNKNOWN" });
+    await expect(answer(request())).rejects.toThrow(/p\/m/u);
+    expect(calls.streamed).toBe(0);
+    expect(calls.listed).toBeGreaterThan(0);
+    expect(calls.probed).toBeGreaterThan(0);
+  });
+
+  it("目录里有这条路由时照常问答，且同一路由只查一次目录", async () => {
+    // 目录是 provider 级的：每次问答都查一遍纯属白打接口。缓存只记「在或判不了」的结论，
+    // 已知不在的那一档在抛错前就结束了，不会进缓存。
+    const calls = { streamed: 0, listed: 0, probed: 0 };
+    const ctx = catalogCtx(["m"], calls);
+    const answer = answererOf(ctx);
+    await expect(answer(request())).resolves.toMatchObject({ answer: ANSWER_TEXT });
+    await expect(answer(request())).resolves.toMatchObject({ answer: ANSWER_TEXT });
+    expect(calls.streamed).toBe(2);
+    expect(calls.listed).toBe(1);
+    expect(calls.probed).toBe(1);
+  });
+
+  // 三种「判不了」各来一遍。空目录最要紧：provider 未注册时 `listModels` 也抛，而目录源
+  // 不支持枚举时它回空表 —— 把这两种读成「没有这个模型」会拒掉本来能用的自定义路由。
+  it.each(["empty", "list-throws", "probe-throws"] as const)(
+    "目录判不了（%s）时不拦，照常把请求发出去",
+    async (mode) => {
+      const calls = { streamed: 0, listed: 0, probed: 0 };
+      const ctx = catalogCtx(null, calls, mode);
+      const answer = answererOf(ctx);
+      await expect(answer(request())).resolves.toMatchObject({ answer: ANSWER_TEXT });
+      expect(calls.streamed, `${mode}: 判不了就该发请求`).toBe(1);
+    },
+  );
+
+  it("ctx.llm 没有目录面（旧宿主或精简装配）时整支跳过", async () => {
+    const { ctx, seen } = fakeCtx(OK_CHUNKS);
+    const answer = answererOf(ctx);
+    await expect(answer(request())).resolves.toMatchObject({ answer: ANSWER_TEXT });
+    expect(seen).toHaveLength(1);
   });
 
   it("finish 不带 reason 视为正常收尾", async () => {

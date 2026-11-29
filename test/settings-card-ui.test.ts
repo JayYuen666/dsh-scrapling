@@ -1,9 +1,9 @@
 // dsh-scrapling/test/settings-card-ui.test.ts —— 设置卡的渲染与保存回路。
 //
 // 本包没有 jsdom / @testing-library，也不为此新装依赖：用一个按 hook 次序分配槽位的
-// 最小运行时（同 ctx-observe / dir-prep 的测试架）直调 SettingsCard，把函数组件就地
+// 最小运行时（与同类插件的测试架相同）直调 SettingsCard，把函数组件就地
 // 展开成宿主元素，再按 `data-field` / role 取控件、直调它们的事件回调。这样测到的是
-// 卡片的真实渲染路径（含 @jayyuen66/dsh-plugin-shared/lib/card-ui 的字段组件），
+// 卡片的真实渲染路径（含 @jayyuen66/dsh-plugin-shared/client 的字段组件），
 // 但不依赖浏览器。
 /// <reference types="node" />
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +13,7 @@ import {
   useMemo as stubUseMemo,
   useState as stubUseState,
 } from "react";
-import { isRecord } from "@jayyuen66/dsh-plugin-shared/lib/record";
+import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import { localeDictionaries, SETTINGS_GROUPS } from "../src/settings-fields.ts";
 import { SettingsCard, jobStatusTone, packStateTone, pythonViaTone } from "../src/settings-card.ts";
 import type { CardProps, FormSource, FormState, PathOp } from "../src/settings-card.ts";
@@ -873,7 +873,7 @@ describe("scrapling 设置卡：运行时轮询计时器的回收", () => {
 
   it("afterEach 统一处理：上一条用例的轮询计时器没有带进这一条", () => {
     // 上一条用例故意不自己统一处理，所以这里红不红只由 afterEach 那一条回路决定。
-    // 计时器没被 mock 时这一句直接抛，不会在「上一条用例没跑到」时打绿。
+    // 计时器没被 mock 时这一句直接抛，不会在「上一条用例没跑到」时照样通过。
     expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -20,7 +20,7 @@ import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { isRecord } from "@jayyuen66/dsh-plugin-shared/lib/record";
+import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import { MCP_SERVER_NAME } from "../lib/mcp-contract.ts";
 import { MCP_SERVER_VERSION } from "../lib/mcp-server.ts";
 
@@ -33,7 +33,7 @@ const PACKAGE_JSON = "package.json";
  *
  * 年份一律拦，中英文两种写法都算 —— 指的是同一件事。列表序号只拦注释行首的有序列表标记
  * （`// 1.`、` * 1.`、YAML 的 `# 1.`），不拦句子里的数字：那类多半是代码引用。U+FFFD 替换字符一并拦：它是
- * 编码坏掉的痕迹，已经在本仓咬到过几处注释，进包就是给用户看的乱码。
+ * 编码坏掉的痕迹，本仓注释里出现过几处，进包就是给用户看的乱码。
  *
  * 本文件自己也不举日期样例 —— 门禁扫的就是全部源码注释，在这里举例等于让自己红。
  *
@@ -183,7 +183,7 @@ function asRelative(target: string): string {
  * 官方 `exports` 有三种合法写法：字符串（整包一个入口）、条件数组（按序回退）、以说明符为键
  * 的对象。直接把对象版的 `Object.entries` 套在字符串上会把它拆成字符索引 —— 实测拿到
  * `{label:"0",file:"."}`、`{label:"2",file:"h"}` 这类目标，入口断言于是去查一批毫不相关的
- * 路径：换个写法就可能误红，也可能一个真入口都没查到却照样打绿。形态不认识时抛错而不是
+ * 路径：换个写法就可能误红，也可能一个真入口都没查到却照样通过。形态不认识时抛错而不是
  * 交回空清单：空清单在这道门禁里长得和「全部通过」一模一样。
  *
  * @param value - manifest 里的 exports 原值
@@ -531,7 +531,7 @@ function packageNameOf(specifier: string): string {
  * 取产物里**按包名值导入**的宿主包。
  *
  * 四种写法都要认：`from "包名"`、纯副作用 `import "包名"`、动态 `import("包名")`、`require("包名")`。
- * 只认 `from "…"` 会漏掉副作用导入；而这三类漏掉任何一类，本组判据都可能对着一份真缺陷打绿。
+ * 只认 `from "…"` 会漏掉副作用导入；而这三类漏掉任何一类，本组判据都可能放过一份真缺陷。
  *
  * @param text - 产物源码
  * @returns 去重后的包名集合
@@ -655,7 +655,7 @@ const TOOL_COUNT_ANCHOR = 20;
 describe("构建产物可载入", () => {
   it("host.js 真的能 import（内联的宿主包会在模块顶层就炸）", async () => {
     const artifact = path.join(pkgDir, "host.js");
-    expect(existsSync(artifact), "host.js 不存在：先跑 node build-host.ts").toBe(true);
+    expect(existsSync(artifact), "host.js 不存在：先跑 node build-host.mjs").toBe(true);
     // 按 dsh 的加载方式（按包名/路径 import ESM）载入，而不是 require。
     const loaded = (await import(pathToFileURL(artifact).href)) as Record<string, unknown>;
     for (const name of ["apply", "Config", "name", "inject", "TOOL_SPECS"]) {

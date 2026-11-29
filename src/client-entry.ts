@@ -14,7 +14,7 @@
 //   （`Fiber._execute` → `composeError` → `handleError` 以 `throw reason` 收尾），界面上
 //   看不出异常的原因是注册根本没发生，而不是错误被谁吞了。所以
 //   `ctx.locale` / `ctx.configForms` 必须写进下面的 inject 清单 —— 少写一个，症状就是
-//   整张设置卡与全部结果行一起静默消失。六个同类插件与官方的
+//   整张设置卡与全部结果行一起静默消失。本仓、其余同类插件与官方的
 //   dsh-experimental-client-ui-voice-input 都声明 `["slots", "configForms", "locale"]`。
 //   「可选服务改用 ctx.inject 嵌套去取」这条路这里不走：locale 服务自己就 inject 了 configForms
 //   （@deepseek-ai/dsh-client-locale 的 client 侧），能拿到 locale 的 profile 必然有 configForms，
@@ -37,6 +37,7 @@ import {
   ToolRow,
   ToolRowGrid,
   ToolRowItem,
+  asDisplayText,
   claimApply,
   isRecord,
 } from "@jayyuen66/dsh-plugin-shared/client";
@@ -123,21 +124,10 @@ export const ROW_TOOLS: readonly string[] = [
   "scrapling_screenshot",
 ];
 
-/** 把任意值转成字符串；非字符串/非数字一律给空串。 */
-function text(value: unknown): string {
-  if (typeof value === "string") {
-    return value;
-  }
-  if (typeof value === "number" || typeof value === "boolean") {
-    return String(value);
-  }
-  return "";
-}
-
 /** 取第一个非空字符串候选。 */
 function firstText(...candidates: unknown[]): string {
   for (const candidate of candidates) {
-    const value = text(candidate);
+    const value = asDisplayText(candidate);
     if (value !== "") {
       return value;
     }
@@ -151,11 +141,11 @@ function selectorRow(
   parameters: Record<string, unknown>,
   projected: Record<string, unknown>,
 ): RowSpec {
-  const selector = text(parameters["selector"]);
+  const selector = asDisplayText(parameters["selector"]);
   return {
     tool,
     title: selector === "" ? tool : `${tool} ${selector}`,
-    fields: [{ labelKey: "row.matched", value: text(projected["count"]) }],
+    fields: [{ labelKey: "row.matched", value: asDisplayText(projected["count"]) }],
   };
 }
 
@@ -166,11 +156,11 @@ function linksRow(
   projected: Record<string, unknown>,
 ): RowSpec {
   const fields: RowField[] = [];
-  const baseUrl = text(parameters["baseUrl"]);
+  const baseUrl = asDisplayText(parameters["baseUrl"]);
   if (baseUrl !== "") {
     fields.push({ labelKey: "row.url", value: baseUrl });
   }
-  fields.push({ labelKey: "row.matched", value: text(projected["count"]) });
+  fields.push({ labelKey: "row.matched", value: asDisplayText(projected["count"]) });
   return { tool, title: tool, fields };
 }
 
@@ -187,8 +177,10 @@ function linksRow(
  */
 /** 会话网络/登录态这三条工具的行：会话 id 必有，文件名只在登录态出现。 */
 function sessionNetworkRow(tool: string, parameters: Record<string, unknown>): RowSpec {
-  const fields: RowField[] = [{ labelKey: ROW_SESSION_KEY, value: text(parameters["sessionId"]) }];
-  const name = text(parameters["name"]);
+  const fields: RowField[] = [
+    { labelKey: ROW_SESSION_KEY, value: asDisplayText(parameters["sessionId"]) },
+  ];
+  const name = asDisplayText(parameters["name"]);
   if (name !== "") {
     fields.push({ labelKey: "row.name", value: name });
   }
@@ -207,8 +199,8 @@ function crawlRow(
     title: tool,
     fields: [
       { labelKey: "row.start", value: url },
-      { labelKey: "row.pageCap", value: text(parameters["maxPages"]) },
-      { labelKey: "row.job", value: text(projected["jobId"]) },
+      { labelKey: "row.pageCap", value: asDisplayText(parameters["maxPages"]) },
+      { labelKey: "row.job", value: asDisplayText(projected["jobId"]) },
     ],
   };
 }
@@ -282,7 +274,7 @@ export function buildRow(tool: string, args: unknown, meta: unknown): RowSpec {
     return {
       tool,
       title: tool,
-      fields: [{ labelKey: "row.sessionCount", value: text(projected["count"]) }],
+      fields: [{ labelKey: "row.sessionCount", value: asDisplayText(projected["count"]) }],
     };
   }
   if (tool === "scrapling_session_open") {
@@ -290,8 +282,8 @@ export function buildRow(tool: string, args: unknown, meta: unknown): RowSpec {
       tool,
       title: tool,
       fields: [
-        { labelKey: ROW_TYPE_KEY, value: text(parameters["sessionType"]) },
-        { labelKey: ROW_SESSION_KEY, value: text(projected["sessionId"]) },
+        { labelKey: ROW_TYPE_KEY, value: asDisplayText(parameters["sessionType"]) },
+        { labelKey: ROW_SESSION_KEY, value: asDisplayText(projected["sessionId"]) },
       ],
     };
   }
@@ -299,7 +291,7 @@ export function buildRow(tool: string, args: unknown, meta: unknown): RowSpec {
     return {
       tool,
       title: tool,
-      fields: [{ labelKey: ROW_SESSION_KEY, value: text(parameters["sessionId"]) }],
+      fields: [{ labelKey: ROW_SESSION_KEY, value: asDisplayText(parameters["sessionId"]) }],
     };
   }
   if (
@@ -347,11 +339,11 @@ export function readArgs(args: ArgsFace | undefined): Record<string, unknown> {
   }
   const values: Record<string, unknown> = {};
   for (const key of ARG_KEYS) {
-    const asText = args.text(key);
+    const text = args.text(key);
     // 空串不算「text() 命中」：数值参数在这一路里给回什么形态不是本包的契约，而一旦给回
     // 空串，`??` 会短路掉 `value()`，行上那一格就永久空白 —— 参数明明在场。真实的空串入参
     // 走 `value()` 拿到的仍是同一个空串，两种情况都不丢信息。
-    const asValue = asText === undefined || asText.length === 0 ? args.value(key) : asText;
+    const asValue = text === undefined || text.length === 0 ? args.value(key) : text;
     if (asValue !== undefined) {
       values[key] = asValue;
     }

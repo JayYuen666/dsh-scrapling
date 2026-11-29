@@ -108,8 +108,8 @@ function readPatch(patch: string): PatchReading {
       break;
     }
   }
-  // 同层还有 serverName / transport / args / failOnStartupError / toolLoading 五行，它们也是
-  // 8 位缩进，所以父级是「缩进比它浅的第一行」，不是上一行。
+  // 同层还有 serverName / transport / args / startupTimeoutMs / failOnStartupError /
+  // toolLoading 六行，它们也是 8 位缩进，所以父级是「缩进比它浅的第一行」，不是上一行。
   expect(parent.trim()).toBe("config:");
   const fields: Record<string, string> = {};
   for (const entry of lines.filter((text) => text.startsWith(COMMAND_INDENT))) {
@@ -121,9 +121,13 @@ function readPatch(patch: string): PatchReading {
     "command",
     "failOnStartupError",
     "serverName",
+    "startupTimeoutMs",
     "toolLoading",
     "transport",
   ]);
+  // 60s 是常量 OFFICIAL_MCP_STARTUP_TIMEOUT_MS 的现值：官方 server 是托管 venv 起的
+  // Python 子进程，冷启要 import scrapling 的依赖链，宿主默认的 30s 在慢机器上会先到期。
+  expect(fields["startupTimeoutMs"]).toBe("60000");
   const rawCommand = fields["command"] ?? "";
   return { fields, rawCommand, command: readDoubleQuoted(rawCommand) };
 }
@@ -202,12 +206,13 @@ describe("官方条目的 command 标量", () => {
     expect(plan.patch).not.toContain(`command: ${plan.command}`);
     expect(read.rawCommand.startsWith('"')).toBe(true);
     expect(read.command).toBe(plan.command);
-    // 同层另五个字段是 plain 标量，原文就该等于这几个字面值。
+    // 同层另六个字段是 plain 标量，原文就该等于这几个字面值。
     expect(read.fields).toStrictEqual({
       serverName: "scrapling",
       transport: "stdio",
       command: read.rawCommand,
       args: "[]",
+      startupTimeoutMs: "60000",
       failOnStartupError: "true",
       toolLoading: "eager",
     });

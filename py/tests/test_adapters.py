@@ -1,4 +1,4 @@
-"""py/tests/test_adapters.py —— 0.1.3 缺陷修复（P1/P2/P3/P4/P5/P6）的回归用例。
+"""py/tests/test_adapters.py —— adapters 参数落地与错误码的回归用例。
 
 为什么单独成文件却由 ``test_bridge.py`` 调用：本仓的 Python 测试入口只有
 ``py/tests/test_bridge.py`` 一个（``package.json`` 的 ``test:py`` 直接跑它）。另开一个
@@ -6,7 +6,7 @@
 ``test_bridge.py`` 的 ``run_inprocess_adapters()`` 负责把它们接进同一条计算里。
 
 这些用例都走**进程内替身**：不联网、不起浏览器、不依赖 sidecar 帧。它们钉的是
-「参数怎么落到上游调用上」与「错误码/文案」，那正是本次修复的判据面。
+「参数怎么落到上游调用上」与「错误码/文案」，那正是这些用例钉住的判据面。
 """
 
 from __future__ import annotations
@@ -191,7 +191,7 @@ def _expect(code: str, run: Any) -> Any:
 
 
 def run_adapter_fixes(check: Any) -> None:
-    """跑 P1/P2/P3/P4/P5/P6 的回归断言。
+    """跑下面六组回归断言。
 
     :param check: ``test_bridge.check`` —— 唯一的断言收集器
     """
@@ -222,19 +222,19 @@ def run_adapter_fixes(check: Any) -> None:
 
 
 def _run_p1(adapters: Any, guard: Any, check: Any) -> None:
-    """P1：请求体推方法、显式 GET 带体、写方法门禁、浏览器路径拒绝请求体。"""
+    """请求体推方法、显式 GET 带体、写方法门禁、浏览器路径拒绝请求体。"""
     guard.ALLOW_WRITE_METHODS = True
     setattr(adapters, "Fetcher", _RecordingFetcher)  # noqa: B010 —— 库级替身没有赋值面的类型
     for payload, field in (({"form": {"a": "1"}}, "data"), ({"json": {"a": "1"}}, "json"), ({"body": "raw"}, "data")):
         _RecordingFetcher.calls.clear()
         adapters.fetch({"url": "https://unit.test/", **payload})
         recorded = _RecordingFetcher.calls[0]
-        check("P1 缺 method 时请求体把方法推成 POST", recorded.method == "POST", recorded.method)
-        check(f"P1 {field} 落到上游同名参数上", field in recorded.params, repr(recorded.params)[:200])
+        check("缺 method 时请求体把方法推成 POST", recorded.method == "POST", recorded.method)
+        check(f"{field} 落到上游同名参数上", field in recorded.params, repr(recorded.params)[:200])
 
     _RecordingFetcher.calls.clear()
     adapters.fetch({"url": "https://unit.test/"})
-    check("P1 不带请求体仍是 GET", _RecordingFetcher.calls[0].method == "GET", _RecordingFetcher.calls[0].method)
+    check("不带请求体仍是 GET", _RecordingFetcher.calls[0].method == "GET", _RecordingFetcher.calls[0].method)
 
     for payload in ({"form": {"a": "1"}}, {"json": {"a": "1"}}, {"body": "raw"}):
         error = _expect(
@@ -242,7 +242,7 @@ def _run_p1(adapters: Any, guard: Any, check: Any) -> None:
             lambda payload=payload: adapters.fetch({"url": "https://unit.test/", "method": "GET", **payload}),
         )
         check(
-            "P1 显式 GET + 请求体是 BAD_ARGS 且点名 GET 不能带体",
+            "显式 GET + 请求体是 BAD_ARGS 且点名 GET 不能带体",
             error is not None and "GET cannot carry a request body" in str(error),
             repr(error),
         )
@@ -251,17 +251,17 @@ def _run_p1(adapters: Any, guard: Any, check: Any) -> None:
         "BAD_ARGS",
         lambda: adapters.fetch({"url": "https://unit.test/", "method": "PATCH"}),
     )
-    check("P1 未知方法仍是 BAD_ARGS", error is not None and "unsupported method" in str(error), repr(error))
+    check("未知方法仍是 BAD_ARGS", error is not None and "unsupported method" in str(error), repr(error))
 
     guard.ALLOW_WRITE_METHODS = False
     error = _expect("WRITE_DISABLED", lambda: adapters.fetch({"url": "https://unit.test/", "form": {"a": "1"}}))
-    check("P1 写方法关闭时请求体按写意图拒绝", error is not None and "allowWriteMethods" in str(error), repr(error))
+    check("写方法关闭时请求体按写意图拒绝", error is not None and "allowWriteMethods" in str(error), repr(error))
 
     # 浏览器一次性路径（render / capture）**不**拒 form/json/body：JS 侧这两枚工具的参数
     # 面里根本没有这三个键（只有静态 fetch 在写方法开启时才带），留着守卫会先把满参数驱动
     # 拦掉，让协议对表把 render 后面该读的键整段记成「对端不读」，还制造「capture 读了
     # body 但本侧从不发」的死读。判据钉行为：带请求体的 render 照常走到抓取那一步。
-    check("P1 浏览器一次性路径不再带写体守卫", not hasattr(adapters, "_refuse_browser_write_body"))
+    check("浏览器一次性路径不再带写体守卫", not hasattr(adapters, "_refuse_browser_write_body"))
 
     class _RenderProbe:
         """``StealthyFetcher`` 的替身：只证明 render 真的走到抓取这一步。"""
@@ -280,13 +280,13 @@ def _run_p1(adapters: Any, guard: Any, check: Any) -> None:
         rendered = adapters.render({"url": "https://unit.test/", "json": {"a": 1}})
     finally:
         setattr(adapters, "StealthyFetcher", saved_browser_fetcher)  # noqa: B010
-    check("P1 render 带请求体不再被拦", isinstance(rendered, dict) and _RenderProbe.calls, repr(rendered)[:200])
+    check("render 带请求体不再被拦", isinstance(rendered, dict) and _RenderProbe.calls, repr(rendered)[:200])
     check(
-        "P1 请求体不进入浏览器参数面（忽略而不是静默改写方法）",
+        "请求体不进入浏览器参数面（忽略而不是静默改写方法）",
         not any(key in _RenderProbe.calls[0]["params"] for key in ("form", "json", "body")),
         repr(_RenderProbe.calls[0]["params"])[:300],
     )
-    # 会话路径的既有文案不许被换掉（plans p1b Task5 的原话）。
+    # 会话路径的既有文案不许被换掉。
     entry = adapters._SESSIONS.setdefault(
         "p1-probe",
         {
@@ -304,7 +304,7 @@ def _run_p1(adapters: Any, guard: Any, check: Any) -> None:
             lambda: adapters.session_fetch({"sessionId": "p1-probe", "url": "https://unit.test/", "form": {"a": "1"}}),
         )
         check(
-            "P1 浏览器会话仍用既有拒绝表（点名 static session）",
+            "浏览器会话仍用既有拒绝表（点名 static session）",
             error is not None and "only applies to static sessions" in str(error),
             repr(error),
         )
@@ -312,14 +312,14 @@ def _run_p1(adapters: Any, guard: Any, check: Any) -> None:
         adapters._SESSIONS.pop(entry["sessionId"], None)
         guard.ALLOW_WRITE_METHODS = False
     check(
-        "P1 浏览器路径不给请求体时照常算参数",
+        "浏览器路径不给请求体时照常算参数",
         "timeout" in adapters._browser_params({}, "https://unit.test/", level="fetch"),
         "",
     )
 
 
 def _run_p2(adapters: Any, guard: Any, check: Any) -> None:
-    """P2：非法 impersonate 归一成 BAD_ARGS，且不透出上游原文。"""
+    """非法 impersonate 归一成 BAD_ARGS，且不透出上游原文。"""
     del guard
 
     class _BadImpersonateFetcher:
@@ -336,29 +336,29 @@ def _run_p2(adapters: Any, guard: Any, check: Any) -> None:
         "BAD_ARGS",
         lambda: adapters.fetch({"url": "https://unit.test/", "impersonate": "nope-not-a-browser"}),
     )
-    check("P2 非法 impersonate 报 BAD_ARGS", error is not None, repr(error))
+    check("非法 impersonate 报 BAD_ARGS", error is not None, repr(error))
     message = str(error)
     check(
-        "P2 文案点名非法取值并指向 curl_cffi 支持列表",
+        "文案点名非法取值并指向 curl_cffi 支持列表",
         "impersonate 'nope-not-a-browser' is not supported by curl_cffi" in message
         and "supported browser presets" in message,
         message,
     )
-    check("P2 不透出上游原文", "Impersonating nope-not-a-browser" not in message, message)
+    check("不透出上游原文", "Impersonating nope-not-a-browser" not in message, message)
     setattr(adapters, "Fetcher", _RecordingFetcher)  # noqa: B010 —— 库级替身没有赋值面的类型
 
 
 def _run_p3(adapters: Any, guard: Any, session_page: Any, check: Any) -> None:
-    """P3：未收到 timeoutMs 时内层等待仍是 30s；动作失败给 ACTION_FAILED 而不是挂到外层。"""
-    check("P3 默认内层超时是 30s", adapters.DEFAULT_TIMEOUT_MS == 30_000, str(adapters.DEFAULT_TIMEOUT_MS))
+    """未收到 timeoutMs 时内层等待仍是 30s；动作失败给 ACTION_FAILED 而不是挂到外层。"""
+    check("默认内层超时是 30s", adapters.DEFAULT_TIMEOUT_MS == 30_000, str(adapters.DEFAULT_TIMEOUT_MS))
     check(
-        "P3 fetch 层缺省 timeout=30s",
+        "fetch 层缺省 timeout=30s",
         adapters._browser_params({}, "", level="fetch").get("timeout") == 30_000,
         "",
     )
-    check("P3 会话层缺省 timeout=30s", adapters._browser_params({}, "").get("timeout") == 30_000, "")
+    check("会话层缺省 timeout=30s", adapters._browser_params({}, "").get("timeout") == 30_000, "")
     check(
-        "P3 显式 timeoutMs 按值用",
+        "显式 timeoutMs 按值用",
         adapters._browser_params({"timeoutMs": 5_000}, "", level="fetch").get("timeout") == 5_000,
         "",
     )
@@ -377,10 +377,10 @@ def _run_p3(adapters: Any, guard: Any, session_page: Any, check: Any) -> None:
     adapters._SESSIONS["fix"] = _entry("stealth", object())
     try:
         adapters.session_act({"sessionId": "fix", "actions": [{"type": "click", "target": "#ok"}]})
-        check("P3 session_act 缺省把 30s 交给动作层", captured.get("timeout_ms") == 30_000, repr(captured))
+        check("session_act 缺省把 30s 交给动作层", captured.get("timeout_ms") == 30_000, repr(captured))
         captured.clear()
         adapters.session_act({"sessionId": "fix", "actions": [{"type": "click", "target": "#ok"}], "timeoutMs": 7_000})
-        check("P3 session_act 显式 timeoutMs 按值用", captured.get("timeout_ms") == 7_000, repr(captured))
+        check("session_act 显式 timeoutMs 按值用", captured.get("timeout_ms") == 7_000, repr(captured))
     finally:
         setattr(session_page, "run_actions", saved_run_actions)  # noqa: B010
         adapters._SESSIONS.pop("fix", None)
@@ -396,16 +396,16 @@ def _run_p3(adapters: Any, guard: Any, session_page: Any, check: Any) -> None:
         ),
     )
     check(
-        "P3 坏 selector 给 ACTION_FAILED 而不是等外层",
+        "坏 selector 给 ACTION_FAILED 而不是等外层",
         error is not None and "action 1 (click)" in str(error),
         repr(error),
     )
     details = getattr(error, "details", None) or {}
-    check("P3 ACTION_FAILED 带 actionIndex", details.get("actionIndex") == 1, repr(details))
+    check("ACTION_FAILED 带 actionIndex", details.get("actionIndex") == 1, repr(details))
 
 
 def _run_p5(adapters: Any, check: Any) -> None:
-    """P5：state 文件缺失 / 非法 JSON 报 STATE_FAILED，且不透出绝对路径。"""
+    """state 文件缺失 / 非法 JSON 报 STATE_FAILED，且不透出绝对路径。"""
     state_dir = tempfile.mkdtemp(prefix="dsh-fix-state-")
     missing = FileNotFoundError(2, "No such file or directory", "/Users/secret-user/.dsh/state/fix-login.json")
     adapters._SESSIONS["fix"] = _entry("stealth", _StateSessionStub(missing))
@@ -421,16 +421,16 @@ def _run_p5(adapters: Any, check: Any) -> None:
         adapters._SESSIONS.pop("fix", None)
     message = str(error)
     check(
-        "P5 缺文件报 STATE_FAILED 且点名缺哪个文件",
+        "缺文件报 STATE_FAILED 且点名缺哪个文件",
         error is not None and "state file does not exist: login.json" in message,
         message,
     )
     check(
-        "P5 缺文件不透出绝对路径",
+        "缺文件不透出绝对路径",
         "/Users/secret-user" not in message and "No such file or directory" not in message,
         message,
     )
-    check("P5 缺文件不透出 FileNotFoundError", "FileNotFoundError" not in message, message)
+    check("缺文件不透出 FileNotFoundError", "FileNotFoundError" not in message, message)
 
     adapters._SESSIONS["fix"] = _entry("stealth", _StateSessionStub(json.JSONDecodeError("bad", "x", 0)))
     try:
@@ -445,15 +445,15 @@ def _run_p5(adapters: Any, check: Any) -> None:
         adapters._SESSIONS.pop("fix", None)
     message = str(error)
     check(
-        "P5 非法 JSON 报 STATE_FAILED 并点名文件",
+        "非法 JSON 报 STATE_FAILED 并点名文件",
         error is not None and "state file is not valid JSON: login.json" in message,
         message,
     )
-    check("P5 非法 JSON 不透出绝对路径", "/Users/secret-user" not in message and state_dir not in message, message)
+    check("非法 JSON 不透出绝对路径", "/Users/secret-user" not in message and state_dir not in message, message)
 
 
 def _run_p6(adapters: Any, check: Any) -> None:
-    """P6：static 会话的 extraHeaders 真的合并进请求头。"""
+    """static 会话的 extraHeaders 真的合并进请求头。"""
     session = _StaticSessionStub()
     adapters._SESSIONS["fix"] = _entry("static", session)
     try:
@@ -469,8 +469,8 @@ def _run_p6(adapters: Any, check: Any) -> None:
         adapters._SESSIONS.pop("fix", None)
     params = session.calls[0].params
     headers = params.get("headers") or {}
-    check("P6 static 会话的 extraHeaders 真发出去", headers.get("X-Static") == "yes", repr(headers))
-    check("P6 同名键以 extraHeaders 为准", headers.get("A") == "b", repr(headers))
+    check("static 会话的 extraHeaders 真发出去", headers.get("X-Static") == "yes", repr(headers))
+    check("同名键以 extraHeaders 为准", headers.get("A") == "b", repr(headers))
 
     session = _StaticSessionStub()
     adapters._SESSIONS["fix"] = _entry("static", session)
@@ -483,11 +483,11 @@ def _run_p6(adapters: Any, check: Any) -> None:
         )
     finally:
         adapters._SESSIONS.pop("fix", None)
-    check("P6 extraHeaders 非对象被拒", error is not None and "extraHeaders" in str(error), repr(error))
+    check("extraHeaders 非对象被拒", error is not None and "extraHeaders" in str(error), repr(error))
 
 
 def _run_p4(check: Any) -> None:
-    """P4：浏览器下载遇到附件响应时改等 ``download`` 事件落盘；两条路都失败时交两份原文。"""
+    """浏览器下载遇到附件响应时改等 ``download`` 事件落盘；两条路都失败时交两份原文。"""
     import adapters
     import media
     import scrapling.fetchers as fetchers
@@ -607,23 +607,23 @@ def _run_p4(check: Any) -> None:
         setattr(fetchers, "StealthySession", saved_session)  # noqa: B010
         setattr(adapters, "page_setup", saved_page_setup)  # noqa: B010
 
-    check("P4 附件响应改走 download 事件且落盘成功", result.get("bytes") == len(payload), repr(result))
+    check("附件响应改走 download 事件且落盘成功", result.get("bytes") == len(payload), repr(result))
     written = Path(str(result.get("path", "")))
-    check("P4 落盘字节与附件一致", written.is_file() and written.read_bytes() == payload, str(written))
+    check("落盘字节与附件一致", written.is_file() and written.read_bytes() == payload, str(written))
     sha = str(result.get("sha256", ""))
-    check("P4 返回 200 与 sha256", result.get("status") == 200 and len(sha) == 64, repr(result))
-    check("P4 页级超时按 timeout 换算成毫秒", state.get("page_timeout_ms") == 7_000, repr(state))
-    check("P4 下载等待窗口同为 timeout", state.get("download_timeout_ms") == 7_000, repr(state))
+    check("返回 200 与 sha256", result.get("status") == 200 and len(sha) == 64, repr(result))
+    check("页级超时按 timeout 换算成毫秒", state.get("page_timeout_ms") == 7_000, repr(state))
+    check("下载等待窗口同为 timeout", state.get("download_timeout_ms") == 7_000, repr(state))
     last_session = _FakeSession.last
     check(
-        "P4 会话构造带毫秒超时",
+        "会话构造带毫秒超时",
         last_session is not None and last_session.kwargs.get("timeout") == 7_000,
         repr(last_session),
     )
-    check("P4 page_setup 在下载前挂上", state.get("setup_page") is not None, "")
-    check("P4 extraHeaders 挂到页上", state.get("headers") == {"X-Uni": "t"}, repr(state.get("headers")))
+    check("page_setup 在下载前挂上", state.get("setup_page") is not None, "")
+    check("extraHeaders 挂到页上", state.get("headers") == {"X-Uni": "t"}, repr(state.get("headers")))
     check(
-        "P4 会话与页都被收掉",
+        "会话与页都被收掉",
         state.get("page_closed") is True and last_session is not None and last_session.closed,
         repr(state),
     )
@@ -662,9 +662,9 @@ def _run_p4(check: Any) -> None:
     finally:
         setattr(fetchers, "StealthySession", saved_session)  # noqa: B010
     message = str(error)
-    check("P4 两条路都失败时报 DOWNLOAD_FAILED", error is not None, message)
+    check("两条路都失败时报 DOWNLOAD_FAILED", error is not None, message)
     check(
-        "P4 失败文案同时带两条路的原文",
+        "失败文案同时带两条路的原文",
         "Download is starting" in message and "attachment fallback: RuntimeError: no browser context" in message,
         message,
     )

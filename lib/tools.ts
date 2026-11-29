@@ -13,7 +13,7 @@
 
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import type { ToolDefinition, ToolRunContext } from "@deepseek-ai/dsh-tools";
-import { isRecord } from "@jayyuen66/dsh-plugin-shared/lib/record";
+import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import type { AttachmentSaver } from "./browser-tools.ts";
 import { anySignal, drainCrawl } from "./crawl-support.ts";
 import type { CrawlJobStarter } from "./crawl-support.ts";
@@ -158,10 +158,11 @@ export interface ToolSettings {
  * 把注册级墙钟挂成**活属性**，让 `fetchTimeoutMs` 改完不必重启也生效。
  *
  * `defineTool` 把 `options.timeoutMs` 一次性拷进产物对象，属性本身可写；宿主
- * `dsh-tool-call-timeout-policy` 每次 `tools/execute` 都现读
- * `ctx.tools.get(name, agent)?.timeoutMs`。所以在这里挂一个 getter，读一次现算一次，
- * 注册级截止就跟着 volatile 引用走了 —— 只改 `toolTimeoutOf(settings)` 是没用的，
- * 那次求值发生在装配时。
+ * `dsh-tool-call-timeout-policy` 在每次调用上现读 `exec.definition?.timeoutMs`
+ * （alpha.3 的读法；alpha.2 及更早读的是 `ctx.tools.get(name, agent)?.timeoutMs`，
+ * 结论相同 —— 两条路拿到的都是这里注册的这同一枚对象）。所以在这里挂一个 getter，
+ * 读一次现算一次，注册级截止就跟着 volatile 引用走了 —— 只改 `toolTimeoutOf(settings)`
+ * 是没用的，那次求值发生在装配时。
  *
  * getter 数量与属性名必须与 `defineTool` 交出来的对象形状一致（`enumerable` + `configurable`），
  * 否则 `{...tool}`、`Object.keys` 这类读法会看不见它。
@@ -185,7 +186,6 @@ export function bindLiveTimeout<Tool extends ToolDefinition>(
 /** CSS 选择器的等待状态；与 Playwright 的同名概念一致。 */
 export type WaitSelectorState = "attached" | "detached" | "hidden" | "visible";
 
-/** 建工具所需的依赖。 */
 /** 起问答的回调；由 host.ts 用 `ctx.llm` 实现（实现见 lib/answer.ts）。 */
 export type AnswerStarter = (request: AnswerRequest) => Promise<AnswerResult>;
 
@@ -849,12 +849,6 @@ const EXTRACT_OUTPUT_SCHEMA = {
  *
  * 单独成块是因为 createFetchTool 本体已经接近仓库允许的行数上限，也因为这一组说明在
  * `scrapling_session_fetch` 上还要复用一次（static 会话那一支读同样的键）。
- */
-/**
- * 静态抓取的「请求件」入参（只读那一档）。
- *
- * 单独成块是因为 createFetchTool 本体已经接近仓库允许的行数上限，也因为这一组说明在
- * `scrapling_session_fetch` 上还要复用一次（static 会话那一支读同样的键）。
  *
  * @param messages - 当前语言的文案
  * @returns 参数表
@@ -885,12 +879,6 @@ const requestParameters = (messages: ScraplingMessages) =>
  * 与上面那份分开写是有原因的：闸门管的是请求去哪里，而这两个键管的是到了之后干什么。
  * 被注入的页面文字唯一能造成不可恢复后果的路径就是这里，所以默认不给 —— 不给就不出现在
  * 模型的参数表里，比「给了再用运行时报错拦住」更诚实，也更省一轮往返。
- */
-/**
- * 会**改对端状态**的那两枚入参：只在部署开放写方法（`allowWriteMethods`）时才摆出来。
- *
- * 与上面那份分开写是有原因的：闸门管的是请求去哪里，而这两个键管的是到了之后干什么。
- * 被注入的页面文字唯一能造成不可恢复后果的路径就是这里，所以默认不给。
  *
  * @param messages - 当前语言的文案
  * @returns 参数表
@@ -1099,9 +1087,8 @@ export function createFetchTool(deps: ToolDeps): ToolDefinition {
       // 或任何手搓的一帧。把它们改成 GET 是最坏的结果：调用方以为写成功了，而对端什么都没
       // 发生 —— 那正是本包在消灭的「看起来生效了」的故障。Python 侧那道硬拒仍然留着。
       //
-      // 两条拒绝先拆开（F7）：GET + 请求体是**组合本身**矛盾，与部署开没开写方法无关；
-      // 早先它跟写闸门共用一条 WRITE_DISABLED，模型会照着去改部署，而它该做的是去掉 body
-      // 或换个方法。先判因果，再判开关。
+      // 两条拒绝分开：GET + 请求体是**组合本身**矛盾，与部署开没开写方法无关 —— 模型该做的
+      // 是去掉 body 或换个方法，而不是去改部署。先判因果，再判开关。
       const explicitMethod =
         typeof args["method"] === "string" && args["method"].length > 0
           ? args["method"].toUpperCase()
@@ -1188,7 +1175,6 @@ export function createExtractTool(deps: ToolDeps): ToolDefinition {
   });
 }
 
-/** `scrapling_locate` 的参数表。 */
 /**
  * `scrapling_locate` 的参数表。
  *
@@ -1280,7 +1266,6 @@ const LOCATE_OUTPUT_SCHEMA = {
   },
 } as const;
 
-/** `scrapling_links` 的参数表。 */
 /**
  * `scrapling_links` 的参数表。
  *
@@ -1573,7 +1558,6 @@ export interface SessionNetworkResult {
   matches: NetworkEntry[];
 }
 
-/** 浏览器工具的公共参数说明。 */
 /**
  * 浏览器工具的公共参数说明。
  *
@@ -1846,7 +1830,6 @@ function browserPayload(
   };
 }
 
-/** 一次性浏览器抓取的「本次超时」参数；只摆给 render，capture 那一支用不上。 */
 /**
  * 一次性浏览器抓取的「本次超时」参数；只摆给 render，capture 那一支用不上。
  *
@@ -1964,8 +1947,8 @@ function createBrowserTool(deps: ToolDeps, options: BrowserToolOptions): ToolDef
  * `scrapling_stealth_fetch` 已并入本工具 —— 反检测参数现在都在这里。
  *
  * 官方宣传「轻松绕过所有类型的 Cloudflare Turnstile」是**夸大**的：实现只是对挑战框
- * 固定偏移点一次鼠标（抖动 3px/2px），最多 3 次，无 token 处理。所以参数说明写的是
- * 「尝试」而不是「一定能过」。
+ * 在固定窗口内随机偏移点一次鼠标（x 取 26–28、y 取 25–27 的像素偏移，`_stealth.py`），
+ * 最多 3 次，无 token 处理。所以参数说明写的是「尝试」而不是「一定能过」。
  *
  * @param deps - 依赖
  * @returns 工具定义

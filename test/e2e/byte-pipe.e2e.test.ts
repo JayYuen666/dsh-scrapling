@@ -104,7 +104,7 @@ describe("真 bridge.py 的字节层协议", () => {
 
       // ready 帧先到（无 id），随后 h1 应答。
       const deadline = Date.now() + 15_000;
-      // 等帧轮询：事件排序在测试侧不保证，轮询是最简可靠形态（块级豁免只罩这一段）。
+      // 等帧轮询：事件排序在测试侧不保证，轮询是最简可靠形态（块级豁免只覆盖下一段循环）。
       /* oxlint-disable eslint/no-await-in-loop -- 等帧轮询 */
       while (!responses.has("h1") && Date.now() < deadline) {
         await delay(20);

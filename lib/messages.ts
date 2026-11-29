@@ -9,7 +9,7 @@
 // 少键多键都在编译期红。
 //
 // 插值：host 侧没有官方 i18n 面，故本文件自留一个与卡片同语法的 format()，实现借
-// shared 的 `@jayyuen66/dsh-plugin-shared/lib/placeholder`。文案里成对的
+// shared 的 `@jayyuen66/dsh-plugin-shared/tool`。文案里成对的
 // `{path, content}` 这类字面花括号不会被吃掉——它们不对应任何槽位键，缺值即保留原文。
 //
 // 不在此列的中文（刻意留下，逐条都是数据或读不到的偏好）：
@@ -17,10 +17,9 @@
 //   - 真正进 argv 的值与枚举字面量：fetch/capture/session.network、
 //     content/sitemap/feed/shopify、static/stealth/remote、markdown/html/text、
 //     attached/detached/hidden/visible 等；
-//   - lib/cli.ts 的运维 CLI 输出与 py/bridge.py 的侧端文案（本轮范围之外）。
-import type { MessagesCatalog } from "@jayyuen66/dsh-plugin-shared/lib/locale";
+//   - lib/cli.ts 的运维 CLI 输出与 py/bridge.py 的侧端文案（运维面，模型看不到）。
+import { type MessagesCatalog, fillPlaceholders } from "@jayyuen66/dsh-plugin-shared/tool";
 import type { ToolDeps } from "./tools.ts";
-import { fillPlaceholders } from "@jayyuen66/dsh-plugin-shared/lib/placeholder";
 
 /** 本包 host 侧产出的全部人读文案。 */
 export interface ScraplingMessages {
@@ -294,7 +293,7 @@ export interface ScraplingMessages {
 
   // ── 常驻摘要、skill 说明与指路句（指引全文迁进 skill 之后）──────────────
   /** 常驻 systemPrompt 的摘要：只留「不做就会走错路」的跨工具规则。
-   *  键名刻意不带 `guidance` 前缀 —— 那 15 枚是逐工具的行，`test/messages.test.ts`
+   *  键名刻意不带 `guidance` 前缀 —— 带前缀的那些是逐工具的行，`test/messages.test.ts`
    *  按前缀数它们，掺进来会把「一条一行」的不变式弄坏。
    *  正文也刻意**不点具体工具名**：整段是按「有没有任何工具可见」一刀切的，而各工具能不能
    *  注册取决于运行环境（没装 Chromium 就没有 render，sidecar 没起来连 fetch 都没有）——
@@ -313,6 +312,8 @@ export interface ScraplingMessages {
   readonly answerPagePrompt: string;
   /** 拿不到模型路由。 */
   readonly answerNoRoute: string;
+  /** 目录里确定没有这条路由（provider/model 拼错，或该 provider 不提供这个模型）。 */
+  readonly answerModelUnknown: string;
   /** profile 没有可用的 ctx.llm。 */
   readonly answerNoLlm: string;
   /** 模型没有正常收尾。 */
@@ -808,6 +809,8 @@ export const MESSAGES: MessagesCatalog<ScraplingMessages> = {
     answerPagePrompt: '<page url="{url}">\n{body}\n§page_end§\n\n问题：{question}',
     answerNoRoute:
       "拿不到可用的模型路由：部署没配 answerProvider/answerModel，这次调用又不来自某个会话，profile 也没有默认模型",
+    answerModelUnknown:
+      "问答模型不在提供方目录里：{provider}/{model}。改 answerProvider / answerModel，或给这个提供方补上该模型；目录里没有列出的模型本插件不会去试",
     answerNoLlm:
       "这个 profile 没有可用的 ctx.llm（服务缺席或 stream 不是函数），scrapling_answer 无法调用模型；其余抓取工具不受影响",
     answerNoFinish: "模型没有正常收尾（结束原因 {kind}）",
@@ -1289,6 +1292,9 @@ export const MESSAGES: MessagesCatalog<ScraplingMessages> = {
     answerNoRoute:
       "no usable model route: the deployment set neither answerProvider nor answerModel, this call does not come from a session, and the " +
       "profile has no default model",
+    answerModelUnknown:
+      "the answer model is not in the provider's catalog: {provider}/{model}. Change answerProvider / answerModel, or make that provider " +
+      "serve the model; this plugin does not try models the catalog omits",
     answerNoLlm:
       "this profile has no usable ctx.llm (the service is absent or stream is not a function), so scrapling_answer cannot call a model; the " +
       "other fetch tools are unaffected",
@@ -1521,7 +1527,7 @@ export type MessageParams = Record<string, string>;
  * host 半的 `{name}` 插值：与卡片侧官方 Translate 同语法（宿主那份实现在
  * dsh-client-locale 里，host 侧没有 i18n 面，只能借 shared 的这份）。
  *
- * 实现已收进 shared 的 `@jayyuen66/dsh-plugin-shared/lib/placeholder`，语义统一成
+ * 实现已收进 shared 的 `@jayyuen66/dsh-plugin-shared/tool`，语义统一成
  * 「缺值保留原文」—— 漏传一个参数时原样留着的 `{xxx}` 一眼可见，不会让一句文案悄悄塌掉。
  * @param template - 带 `{name}` 占位符的文案模板。
  * @param params - 占位符 → 已字符串化的值。

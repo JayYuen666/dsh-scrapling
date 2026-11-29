@@ -7,7 +7,7 @@
 // 走打包路径覆盖，这里覆盖的是源码入口本身。
 //
 // 两条失败路径要分开看：`runCli` 自己那个 try 里的失败由 `lib/cli.ts` 的 `reportFailure`
-// 报出（走 `deps.log` → stdout）；本文件的 catch 兜的是**进 try 之前**的同步步骤
+// 报出（走 `deps.log` → stdout）；本文件的 catch 覆盖的是**进 try 之前**的同步步骤
 // （`withDefaults` 里的 `defaultDataDir()`、`parseArgs`）。本套件能稳定造出来的是前者；
 // 后者只在 `os.homedir()` 之类的宿主调用抛错时才走到，无法在测试里可靠复现，所以这里
 // 对它只要求「报错形态与那句话一致」，不假装跑到了那条分支。
@@ -85,7 +85,7 @@ describe("cli-main 入口", () => {
   it("跑起来之后的失败被报成一行 command failed 加退 1，不带顶层堆栈", async () => {
     // 拿一个**普通文件**当 profile 目录：`readProfileSnapshot` 会先判它是不是目录。
     // 这条异常发生在 `runCli` 的 try 里，由 `reportFailure` 报出 —— 也正是本文件那条
-    // catch 要兜成同一种形态的那句话。判目录放在源码里而不是靠「读子路径时报 ENOTDIR」：
+    // catch 要归成同一种形态的那句话。判目录放在源码里而不是靠「读子路径时报 ENOTDIR」：
     // Windows 对「文件\cordis.patch.yml」给的是 ENOENT，会被误当成「profile 里没有这份文件」。
     const notADirectory = path.join(tempDir(), "profile");
     writeFileSync(notADirectory, "");
@@ -94,13 +94,13 @@ describe("cli-main 入口", () => {
     const output = result.stdout + result.stderr;
     expect(output).toContain("command failed: ");
     expect(output).toContain("command failed: Error:");
-    // 一段未捕获异常会带 `at ` 的栈帧与 `Node.js v` 尾巴；兜住之后只有那一行。
+    // 一段未捕获异常会带 `at ` 的栈帧与 `Node.js v` 尾巴；catch 接住之后只剩那一行。
     expect(output).not.toContain("Node.js v");
     expect(output.trimEnd().split("\n")).toHaveLength(1);
   });
 
-  it("进 runCli 的 try 之前就抛的错同样被兜成一行 command failed 加退 1", async () => {
-    // 这条才是 cli-main.ts 那条 catch 真正兜的分支：`withDefaults()` 与 `parseArgs()`
+  it("进 runCli 的 try 之前就抛的错同样归成一行 command failed 加退 1", async () => {
+    // 这条才是 cli-main.ts 那条 catch 真正覆盖的分支：`withDefaults()` 与 `parseArgs()`
     // 都在 `runCli` 的 try 之外，而 `withDefaults` 里的 `defaultDataDir()` 会调
     // `os.homedir()`。用一个 --import 预载把 homedir 换成抛错函数，就能在**不改产品代码**
     // 的前提下稳定走到那条路 —— 否则它只能等宿主环境真的缺 HOME 才现形。

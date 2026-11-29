@@ -1,7 +1,7 @@
 // 爬虫作业的取消信号与宿主契约。单独成文件，避免 lib/tools.ts 超过行数上限。
 
 import { setTimeout as sleep } from "node:timers/promises";
-import { isRecord } from "@jayyuen66/dsh-plugin-shared/lib/record";
+import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import { pageToText, rowToText } from "./crawl-output.ts";
 import type { SidecarClient } from "./sidecar.ts";
 

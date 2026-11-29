@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { WebError } from "@deepseek-ai/dsh-web";
-import { isRecord } from "@jayyuen66/dsh-plugin-shared/lib/record";
+import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import type { Reader } from "./config-reader.ts";
 
 export const DEEPSEEK_SEARCH_ENDPOINT = "https://api.deepseek.com/v1/tools/search";

@@ -218,7 +218,7 @@ def _download_via_stream(
             if not 200 <= status < 300:
                 raise _error("DOWNLOAD_FAILED", f"download answered HTTP {status}")
             declared = _header_value(response.headers, "Content-Length")
-            # 头部预检在正文传输之前给出结论；谎报长度的服务端由流式循环里的复核兜住。
+            # 头部预检在正文传输之前给出结论；谎报长度的服务端由流式循环里的复核拦下。
             if declared.isdigit() and int(declared) > limit:
                 raise _error(
                     too_large_code,

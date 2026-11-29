@@ -2,7 +2,7 @@
 
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import type { ToolDefinition, ToolRunContext } from "@deepseek-ai/dsh-tools";
-import { isRecord } from "@jayyuen66/dsh-plugin-shared/lib/record";
+import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import { capText } from "./output.ts";
 import { format, messagesOf } from "./messages.ts";
 import { callSidecar, SidecarError } from "./sidecar.ts";

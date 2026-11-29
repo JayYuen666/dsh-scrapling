@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { isRecord } from "@jayyuen66/dsh-plugin-shared/lib/record";
+import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import { createCrawlTool } from "../lib/tools.ts";
 import type { CrawlSink, ToolDeps, ToolSettings } from "../lib/tools.ts";
 import type { AnswerResult } from "../lib/answer.ts";
@@ -33,6 +33,7 @@ import {
   urlPolicyOptionsOf,
   guidanceFor,
   inject,
+  localeMessagesOf,
   name,
   outputBudgetOf,
   planTools,
@@ -42,6 +43,7 @@ import {
   snapshotFlags,
   startMcpSurface,
   TOOL_SPECS,
+  usageGuidanceOf,
   usageSummaryOf,
 } from "../host.ts";
 import type { Config as ConfigType, ToolFlags, ToolPlan } from "../host.ts";
@@ -68,9 +70,9 @@ function mkRef(value: string | number | boolean): Volatile<string | number | boo
   return { get: () => value };
 }
 
-/** 全开开关。 */
 const BROWSER_MISSING = "browser-missing";
 
+/** 全开开关。 */
 const ALL_ON: ToolFlags = {
   fetch: true,
   extract: true,
@@ -206,13 +208,13 @@ interface PromptRecord {
   name: string;
   order: number;
   /** 静态文本，或上游那种「每次装配现取」的函数；`scope` 本包只转交给 `ctx.tools.get`，
-   *  `toolSet`（步骤准入）在 alpha.2 的装配上下文里可选。 */
-  text: string | ((context: { scope?: object; toolSet?: ToolSetFace }) => string);
+   *  `toolStep`（步骤准入）在装配上下文里可选。 */
+  text: string | ((context: { scope?: object; toolStep?: ToolStepFace }) => string);
 }
 
-/** 步骤准入的读取接口（官方 `ResolvedToolSet.view` 的结构投影）。 */
-interface ToolSetFace {
-  readonly view: (scope: object | undefined) => Map<string, unknown>;
+/** 步骤准入的读取接口（官方 `ToolStep.declarations` 的结构投影）。 */
+interface ToolStepFace {
+  readonly declarations: readonly { readonly name: string }[];
 }
 
 /** 注册上去的一枚虚拟 skill（判据面：名字、目录说明、正文三样）。 */
@@ -264,23 +266,24 @@ function promptStub(into: PromptRecord[] = []): unknown {
 }
 
 /**
- * 假 tools 面：`register` 把名字登记下来，`get` 按那份登记回答。
+ * 假 web 面：provider 改为**始终注册**后，apply 必触这两个注册口。
  *
- * 指引段的文本是**装配时**现算的，而它问的是「这个 scope 看得见哪些工具」。这里必须让 `get`
- * 给真答案：只给 `register` 的话 `ctx.tools.get` 是 undefined 方法、text() 直接抛，或者更糟——
- * 夹具把 get 写成恒返回 undefined，指引于是恒为空串，而「空串」恰是它该有的失败形状，那条
- * 门禁就静默失效了。
+ * `web` 在插件 inject 的必需清单里，生产装配里它永远在场；这里替身只收下注册并登记 id，
+ * 供需要断言注册面的用例取用。
+ *
+ * @param fetch - fetch provider 的注册回执推进这里
+ * @param search - search provider 的注册回执推进这里
+ * @returns 可直接挂进假 ctx 的对象
  */
-function toolsStub(): { names: string[]; face: unknown } {
-  const names: string[] = [];
+function webStub(fetch: string[] = [], search: string[] = []): unknown {
   return {
-    names,
-    face: {
-      register: (definition: { name: string }): (() => void) => {
-        names.push(definition.name);
-        return (): void => undefined;
-      },
-      get: (tool: string): unknown => (names.includes(tool) ? { name: tool } : undefined),
+    registerFetchProvider: (provider: { id: string }): (() => void) => {
+      fetch.push(provider.id);
+      return (): void => undefined;
+    },
+    registerSearchProvider: (provider: { id: string }): (() => void) => {
+      search.push(provider.id);
+      return (): void => undefined;
     },
   };
 }
@@ -449,14 +452,26 @@ const HAN_RESIDUE = /[\u3400-\u4DBF\u4E00-\u9FFF\uFF00-\uFFEF]/u;
  * 一处，另外两处仍会「通过」—— 那种绿说明的是字面量之间彼此相等，不是它们都对得上实现。
  */
 const SKILL_POINTER = "`scrapling`";
+/** 常驻段名：definition.guidance.section 与远端档直接注册的段都用它。 */
+const USAGE_SECTION = "scrapling-usage";
+/** 官方 MCP 模式的字面值。 */
+const OFFICIAL_MCP = "official-mcp";
+
+/** 把 `guidance.text` 读成字符串：本插件 native 与远端两档交出去的都是常量。 */
+function guidanceTextOf(guidance: ReturnType<typeof usageGuidanceOf>): string {
+  return typeof guidance.text === "string" ? guidance.text : guidance.text([]);
+}
 
 describe("插件元信息", () => {
   it("插件 id 与 cordis.patch.yml 的 id 一致（设置命名空间由此决定）", () => {
     expect(name).toBe("scrapling");
   });
 
-  it("注入了 tools / subprocess / web / systemPrompt / settings 五个服务", () => {
-    expect(inject).toStrictEqual(["tools", "subprocess", "web", "systemPrompt", "settings"]);
+  it("只注入 tools / subprocess / web / settings 四个服务", () => {
+    // systemPrompt 不在必需清单里：常驻段现在挂在工具定义的 `guidance` 上，由 `dsh-tools`
+    // 自己去注册（它 inject 了 systemPrompt）；远端两档取它走 `ctx.get`，取不到就不说。
+    // 把 systemPrompt 留在 inject 里，等于替宿主的依赖链再声明一遍，还会让精简组合装不上。
+    expect(inject).toStrictEqual(["tools", "subprocess", "web", "settings"]);
   });
 });
 
@@ -584,7 +599,7 @@ describe("工具注册计划", () => {
 
   it("sessionStateDir 未配置时登录态两只不注册，其余十七个照常", () => {
     // sessionStateDir 留空是出厂状态：sidecar 对这两只一律回 SESSION_STATE_DISABLED，
-    // 注册出去就是两只注定失败的工具，所以计划里直接不出现（F4/F11）。
+    // 注册出去就是两只注定失败的工具，所以计划里直接不出现。
     const plan = planTools(ALL_ON, FULL_CAPS, true);
     expect(plan.ready).toHaveLength(18);
     expect(plan.ready).not.toContain("scrapling_session_state_save");
@@ -788,116 +803,32 @@ describe("system prompt 指引段", () => {
     );
   });
 
-  it("指引段按**装配时**的开关与注册状态现取文本，而不是注册那一刻定死", async () => {
-    // 这条同时钉四件事：① apply 确实注册了一段；② 文本是**函数**（装配时现取），不是
-    // 注册那一刻算好的死字符串 —— 否则设置卡关掉工具，指引不会跟着消失；③ 那段文本问的是
-    // ctx.tools.get(名字, 装配 scope)，而不是我们自己攒的注册表；④ ctx.effect 的工厂被宿主
-    // 调用过，disposer 真的产出（上游规则「注册即 effect」要求回收路径被验证）。
-    //
-    // 常驻段现在只有**摘要**（每工具一句的全文注册成 skill `scrapling` 了，见 test/skill.test.ts），
-    // 所以这里的判据是「有没有任何一段可说」而不是「哪几句在」：摘要按一刀切收口，逐工具的
-    // 点名交给 skill 正文（它按 plan.ready 现算，天然只会点到真注册了的工具）。
-    const sections: PromptRecord[] = [];
-    const factories: (() => unknown)[] = [];
-    const tools = toolsStub();
-    const ctx = {
-      get: (): undefined => undefined,
-      subprocess: {
-        resolveExecutable: async (): Promise<string> => {
-          throw new Error(INTERPRETER_UNUSABLE);
-        },
-        spawn: (): never => {
-          throw new Error(SHOULD_NOT_REACHED);
-        },
-      },
-      logger: {
-        info: (): void => undefined,
-        warn: (): void => undefined,
-        debug: (): void => undefined,
-      },
-      settings: settingsStub(),
-      systemPrompt: promptStub(sections),
-      tools: tools.face,
-      effect: (factory: () => unknown): void => {
-        factories.push(factory);
-      },
-    } as unknown as never;
-    await apply(
-      ctx,
-      makeConfig({
-        pythonBin: "",
-        failFastOnMissingPython: false,
-        crawlEnabled: false,
-        networkEnabled: false,
-      }),
-    );
-
-    // settings 那条与 sidecar 回收那条之外，指引段自己也占一个 effect。
-    expect(factories.length).toBeGreaterThanOrEqual(3);
-    for (const factory of factories) {
-      factory();
-    }
-    const section = sections.at(-1);
-    expect(section?.name).toBe("scrapling-usage");
-    // 段落位置必须取自宿主的官方现值（`getSectionOrder` 委托真 SystemPrompt，见其定义处），
-    // 这条断言钉的是「插件把宿主交回的位置原样带上」，不是某个写死的数。
-    expect(section?.order).toBe(officialPrompt.getSectionOrder("TOOL_WEB_FETCH"));
-    expect(section?.text).toBeTypeOf("function");
-    const read = (): string => (typeof section?.text === "function" ? section.text({}) : "");
-
-    // 解释器不可用 → 一个工具都没注册 → 指引必须整段为空。这一格以前是「默认档里某两段
-    // 关着所以不出现」，而那在注册表为空时同样成立，看不出真正的因果。
-    expect(tools.names).toStrictEqual([]);
-    expect(read()).toBe("");
-
-    // 只把**开关关着**的那几条塞进注册表：开关那一半仍然管着，一段都不该出现。摘要是一整段
-    // 文字，只能整段说或整段不说，所以这一格的判据就是「仍然为空」。
-    tools.names.push("scrapling_crawl", "scrapling_session_network");
-    expect(read()).toBe("");
-
-    // 注册了开关开着的一条，摘要就该出现（全文仍在 skill 里，所以常驻段不再逐工具点名）。
-    tools.names.push("scrapling_fetch", "scrapling_render");
-    const text = read();
-    expect(text.length).toBeGreaterThan(0);
-    expect(text).not.toContain("scrapling_fetch");
-
-    // 装配上下文带步骤准入时按准入视图判（受限子代理/条件工具在这一档显形），
-    // 且把装配 scope 原样交给 view——换一个作用域就是另一份准入。
-    const scopes: unknown[] = [];
-    const admitted = (names: string[]): ToolSetFace => ({
-      view: (scope: object | undefined) => {
-        scopes.push(scope);
-        return new Map(names.map((tool) => [tool, {}]));
-      },
-    });
-    const scope = { tag: "agent-scope" };
-    const restricted =
-      typeof section?.text === "function"
-        ? section.text({ scope, toolSet: admitted(["scrapling_fetch"]) })
-        : "";
-    // 准入视图里只剩 fetch：摘要仍该出现（它按「有没有任何一段可说」一刀切）。
-    expect(restricted.length).toBeGreaterThan(0);
-    // 反过来把 fetch 从准入里拿掉（只剩开关关着的两条），摘要也跟着消失 —— 这是同一条
-    // 判据的另一半，少了它「恒输出摘要」的实现也能骗过上面那半。
-    const closed =
-      typeof section?.text === "function"
-        ? section.text({ scope, toolSet: admitted(["scrapling_crawl"]) })
-        : "";
-    expect(closed).toBe("");
-    expect(scopes.length).toBeGreaterThan(0);
-    expect(
-      scopes.every((entry) => entry === scope),
-      "每次查准入都用同一个装配 scope",
-    ).toBe(true);
+  it("指引声明是常量：段名、位置、文本同出一处，文本随 skill 注册状态变", () => {
+    // 常驻段的文本现在挂在工具定义的 `guidance` 上：宿主在 `ctx.tools.register()` 里把它注册成
+    // 一段 system prompt，并在「装配作用域能解析出这条工具」时才渲染（`dsh-tools` 的
+    // `ToolsService.guidanceText`）。本插件因此不再自己调 `systemPrompt.section`，也不再靠
+    // `ctx.tools.get()` 判可见性 —— PTC 根只把 `run_code` 交给 `get()`，旧写法在那档里整段消失。
+    // `text` 的静态类型是「字符串或按可见工具名单现取的函数」；本插件两档都是常量，
+    // 这里用一个收窄把它读成字符串，顺带钉住「确实是常量」。
+    const guidance = usageGuidanceOf(MESSAGES.zh, false);
+    const withSkill = usageGuidanceOf(MESSAGES.zh, true);
+    expect(guidance.section).toBe(USAGE_SECTION);
+    // 位置交给宿主解析：`order` 是宿主段落表里的名字，不是我们写死的数字。
+    expect(guidance.order).toBe("TOOL_WEB_FETCH");
+    expect(guidanceTextOf(guidance)).toBe(MESSAGES.zh.usageSummary);
+    // skill 注册上时多一句指路；没注册上时不能指向一个不存在的 skill。
+    expect(guidanceTextOf(withSkill)).toBe(usageSummaryOf(MESSAGES.zh, true));
+    expect(guidanceTextOf(withSkill)).toContain(SKILL_POINTER);
+    expect(guidanceTextOf(guidance)).not.toContain(SKILL_POINTER);
   });
 });
 
 /**
- * 跑一次**降级**装配（解释器起不来 ⇒ 一个工具都不注册），把两处模型可见文案取回来。
+ * 跑一次**降级**装配（解释器起不来 ⇒ 一个工具都不注册），把模型可见文案取回来。
  *
- * 降级不影响这条判据：指引段问的是 `ctx.tools.get(名字, scope)`，夹具让它对任何工具名都
- * 答「在」，于是文本只由开关与文案表决定 —— 正是要验的那两位。`effect` 这里**真的执行**
- * 工厂：apply 把若干清理函数与那一段 system prompt 都登记成 effect，不执行就取不到段。
+ * 文案走 apply 用的同一条选择路径（`localeMessagesOf` → `usageGuidanceOf`），与注册面无关：
+ * guidance 是常量文本，可见性由宿主在装配时按注册解析，这里不重演那一层。
+ * `effect` 这里**真的执行**工厂：apply 把清理函数登记成 effect，不执行就完不成回收路径。
  *
  * 这一档同时钉住另一件事：**一个工具都没注册时 skill 不注册**（正文为空 ⇒ `registerGuidanceSkill`
  * 返回 false），于是常驻段里也不会出现「见 skill」那句指路话 —— 指路句指向的 skill 不存在时
@@ -905,13 +836,12 @@ describe("system prompt 指引段", () => {
  *
  * @param settings - 假 ctx 的 settings 面（`describe()` 的读数由它给）
  * @param overrides - 额外覆盖的配置项
- * @returns 常驻摘要段、注册上去的 skill（这一档恒为 undefined）、注册次数
+ * @returns 常驻摘要文本、注册上去的 skill（这一档恒为空）
  */
 async function guidanceUnder(
   settings: unknown,
   overrides: Record<string, unknown> = {},
 ): Promise<{ readonly text: string; readonly skills: readonly RegisteredSkill[] }> {
-  const sections: PromptRecord[] = [];
   const recorded: RegisteredSkill[] = [];
   const skillsService = {
     register: (skill: RegisteredSkill): (() => void) => {
@@ -937,9 +867,10 @@ async function guidanceUnder(
       debug: (): void => undefined,
     },
     settings,
-    systemPrompt: promptStub(sections),
-    // 每个工具名都答「在」：这一格验的是文案，不是注册计划。
+    systemPrompt: promptStub(),
+    // 一个工具都注册不上，所以这里不会被问到注册面；放着只为满足装配面。
     tools: { get: (): unknown => ({ name: "stub" }) },
+    web: webStub(),
     effect: (factory: () => unknown): void => {
       factory();
     },
@@ -954,11 +885,9 @@ async function guidanceUnder(
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
-  const section = sections.at(-1);
-  return {
-    text: typeof section?.text === "function" ? section.text({}) : "",
-    skills: recorded,
-  };
+  // 走 apply 用的同一条选择路径；文本本身是 guidance 的常量，不依赖注册面。
+  const messages = localeMessagesOf({ settings: settings as never });
+  return { text: guidanceTextOf(usageGuidanceOf(messages, false)), skills: recorded };
 }
 
 describe("host 侧文案跟随官方 locale 偏好", () => {
@@ -1183,7 +1112,7 @@ describe("apply", () => {
   it("pythonBin 留空且没有托管 runtime 时用仓内 venv 的绝对路径", async () => {
     const resolved: string[] = [];
     // dataDir 必须显式给一个空目录：托管 runtime 只从 dataDir 里探，缺省会落到这台机器真实的
-    // ~/.dsh-scrapling。装过能力包的机器上那里有托管 Python，解析会走 managed（D13 的优先级是
+    // ~/.dsh-scrapling。装过能力包的机器上那里有托管 Python，解析会走 managed（解析优先级是
     // 显式 → 托管 → 仓内 → PATH），这条用例就随机器状态红绿。这里要验的是「没有托管时落仓内」。
     const dataDir = mkdtempSync(path.join(os.tmpdir(), "dsh-python-default-"));
     const ctx = {
@@ -1247,6 +1176,7 @@ describe("apply", () => {
       logger,
       settings: settingsStub(),
       systemPrompt: promptStub(),
+      web: webStub(),
       effect: (): void => undefined,
     } as unknown as never;
     try {
@@ -1352,6 +1282,7 @@ describe("apply", () => {
         tools: { register: (): (() => void) => (): void => undefined },
         settings: settingsStub(),
         systemPrompt: promptStub(),
+        web: webStub(),
         effect: (): void => undefined,
       } as unknown as never;
     }
@@ -1392,6 +1323,11 @@ describe("apply", () => {
       const disposers: (() => unknown)[] = [];
       const settingsRegistrations: string[] = [];
       const registered: string[] = [];
+      // 每条注册交上去的完整定义：guidance 是否挂上只能从定义本体读（宿主读的也是它）。
+      const definitions: {
+        readonly name: string;
+        readonly guidance?: { readonly section?: string; readonly text?: unknown };
+      }[] = [];
       const jobsStub = {
         // 这条验的是「全能力时 20 个工具全注册」，所以作业后端要报可用；本用例不发起作业，
         // 这一支只是把 id 回掉，不代表 apply 里存在什么探测作业。
@@ -1442,8 +1378,12 @@ describe("apply", () => {
         },
         // 只记名字，不真的进注册表 —— 这里验的是「apply 打算注册哪些」。
         tools: {
-          register: (definition: { name: string }): (() => void) => {
+          register: (definition: {
+            name: string;
+            guidance?: { section?: string; text?: unknown };
+          }): (() => void) => {
             registered.push(definition.name);
+            definitions.push(definition);
             return (): void => undefined;
           },
         },
@@ -1479,7 +1419,7 @@ describe("apply", () => {
       // 握手成功后必然打出注册计划这一行。
       expect(infos.some((line) => line.includes("注册"))).toBe(true);
       // 真正注册上去的 =「静态四条」+「会话五条」+「爬虫一条」+「问答一条」+（浏览器可用时的两条）。
-      // 这里 makeConfig 没配 sessionStateDir，登录态存取两只按设计不注册（F4/F11）。
+      // 这里 makeConfig 没配 sessionStateDir，登录态存取两只按设计不注册。
       const sessionTools = [
         "scrapling_session_open",
         "scrapling_session_fetch",
@@ -1512,10 +1452,21 @@ describe("apply", () => {
             ...(caps.documents ? ["scrapling_read_document"] : []),
           ];
       expect(registered).toStrictEqual(expected);
+      // 常驻指引必须挂在**每一条**定义上：宿主拿定义上的这一段去注册 system prompt，
+      // 同一段名由它按「装配作用域能看见哪些」合并渲染。少了任何一条，那一条在 PTC 档
+      // （`get()` 只认 `run_code`）里就不参与「可见」的判定。
+      for (const definition of definitions) {
+        expect(
+          definition.guidance?.section,
+          `${definition.name} 没有 guidance：那一条在 PTC 档里不会贡献常驻段`,
+        ).toBe(USAGE_SECTION);
+        expect(definition.guidance?.text).toBeTypeOf("string");
+      }
 
       // 再跑一次「全部关掉」：ready 为空时日志要落到 (none) 分支。
       infos.length = 0;
       registered.length = 0;
+      definitions.length = 0;
       await apply(
         ctx,
         makeConfig({
@@ -1542,9 +1493,10 @@ describe("apply", () => {
       );
       expect(infos.some((line) => line.includes("(none)"))).toBe(true);
       expect(registered).toStrictEqual([]);
-      // 两次 apply，每次登记三个 disposer：「这一页由自带卡片编辑」的页面策略、sidecar 回收，
-      // 以及 system prompt 指引段 —— 注册就是 effect，回收路径也要被数到。
-      expect(disposers).toHaveLength(6);
+      // 两次 apply，每次登记两个 disposer：「这一页由自带卡片编辑」的页面策略、sidecar 回收。
+      // system prompt 那一段不再是本插件注册的 —— 它随每条工具定义进 `ctx.tools.register()`，
+      // 由宿主在同一个 effect 里登记与回收，所以这里也不该再数到它。
+      expect(disposers).toHaveLength(4);
       expect(settingsRegistrations).toStrictEqual(["false", "false"]);
       // 卸载插件要能回收进程 —— disposer 把 promise 交回来，宿主会 await 它。
       await Promise.all(disposers.map((disposer) => disposer()));
@@ -1732,6 +1684,7 @@ describe("apply 的爬虫作业接线", () => {
       tools: { register: (): (() => void) => (): void => undefined },
       settings: settingsStub(),
       systemPrompt: promptStub(),
+      web: webStub(),
       effect: (): void => undefined,
       // 可选服务按文档用 ctx.get(name) 取，所以夹具要同时提供 get 与 jobs。
       get: (service: string): unknown => (service === "jobs" ? jobsStub : undefined),
@@ -1932,7 +1885,6 @@ describe("apply 到爬虫作业的完整链路", () => {
       );
 
       // 作业是异步跑的，给它一点时间把页面写进输出环形缓冲。
-      // 作业是异步跑的；这里只等一小段时间把结果凑齐，不是长期轮询。
       await waitForOutput(output, "Leaf Page");
       expect(output.some((text) => text.includes(ROOT_MARK))).toBe(true);
       expect(output.some((text) => text.includes(LEAF_MARK))).toBe(true);
@@ -2106,10 +2058,9 @@ async function startStallingSite(): Promise<{
 }> {
   const sockets = new Set<Socket>();
   let served = 0;
-  const server = createServer((_req, res) => {
+  const server = createServer((_req, _res) => {
     // 故意什么都不写：连接保持着，响应永远不来。计数只记「请求真的到了」。
     served += 1;
-    void res;
   });
   server.on("connection", (socket: Socket) => {
     sockets.add(socket);
@@ -2135,14 +2086,14 @@ async function startStallingSite(): Promise<{
   };
 }
 
-describe("crawlFailureDetail：作业结算行的错误文案（J9）", () => {
+describe("crawlFailureDetail：作业结算行的错误文案", () => {
   it("sidecar 错误把码放最前面", () => {
     expect(crawlFailureDetail(new SidecarError("BAD_ARGS", "maxPages must be positive"))).toBe(
       "BAD_ARGS: maxPages must be positive",
     );
   });
 
-  it("消息里已带过码时不重复拼（F18：Python 侧有时已拼前缀）", () => {
+  it("消息里已带过码时不重复拼（Python 侧有时已拼前缀）", () => {
     expect(crawlFailureDetail(new SidecarError("BAD_ARGS", "BAD_ARGS: too many pages"))).toBe(
       "BAD_ARGS: too many pages",
     );
@@ -2246,7 +2197,7 @@ describe("爬虫作业的取消与失败", () => {
     await tool.execute({ url: UNREACHABLE, maxPages: 0 }, { signal: new AbortController().signal });
     await waitFor(() => harness.hooks !== undefined);
     const outcome = (await harness.hooks?.done) as { status: string; detail: string };
-    // 「它自己断了」不是取消：状态必须是 failed，且 detail 带 sidecar 的错误码（J9）。
+    // 「它自己断了」不是取消：状态必须是 failed，且 detail 带 sidecar 的错误码。
     expect(outcome.status).toBe("failed");
     expect(outcome.detail).toContain("BAD_ARGS");
     expect(outcome.detail).toContain("positive integer");
@@ -2426,7 +2377,7 @@ describe("出站 URL 闸门（Host 侧 SSRF 防线）", () => {
     await expect(gate("http://user:pw@93.184.216.34/")).rejects.toMatchObject(blocked);
   });
 
-  it("判否文案里的 userinfo 脱敏：口令不进日志与模型上下文（F3/J3）", async () => {
+  it("判否文案里的 userinfo 脱敏：口令不进日志与模型上下文", async () => {
     const gate = createUrlGate(makeConfig({}));
     const reason = await gate("http://user:sekret-pw@93.184.216.34/").then(
       () => {
@@ -2635,10 +2586,14 @@ describe("接管 ctx.web 的两个接缝", () => {
     },
   );
 
-  it("fetch 接缝：sidecar 不可用时跳过注册并记一条警告", async () => {
+  it("fetch 接缝：sidecar 不可用时也注册 provider，并把不可用状态写进日志", async () => {
     // spawn 一律抛 = sidecar 起不来；provider 的 available() 契约要求只看本地状态，
-    // 所以这里判否是确定的，不需要真去等握手超时。
-    const warnings: string[] = [];
+    // 所以这里判否是确定的，不需要真去等握手超时。始终注册的依据：宿主的 provider
+    // 列表按注册面展示、歧义判定只数 available() 为真的 provider —— 注册一条不可用的
+    // 不改变内置 web_fetch 的选择结果。
+    const infos: string[] = [];
+    const registered: { id: string; ready?: (route: string | undefined) => Promise<boolean> }[] =
+      [];
     const tools = new Map<string, { name: string }>();
     const ctx = {
       get: (): undefined => undefined,
@@ -2649,10 +2604,10 @@ describe("接管 ctx.web 的两个接缝", () => {
         },
       },
       logger: {
-        info: (): void => undefined,
-        warn: (line: string): void => {
-          warnings.push(line);
+        info: (line: string): void => {
+          infos.push(line);
         },
+        warn: (): void => undefined,
         debug: (): void => undefined,
       },
       tools: {
@@ -2662,7 +2617,12 @@ describe("接管 ctx.web 的两个接缝", () => {
         },
       },
       web: {
-        registerFetchProvider: vi.fn<(provider: { id: string }) => () => void>(),
+        registerFetchProvider: vi.fn<(provider: { id: string }) => () => void>(
+          (provider): (() => void) => {
+            registered.push(provider);
+            return (): void => undefined;
+          },
+        ),
         registerSearchProvider: vi.fn<(provider: { id: string }) => () => void>(),
       },
       settings: settingsStub(),
@@ -2677,7 +2637,14 @@ describe("接管 ctx.web 的两个接缝", () => {
         failFastOnMissingPython: false,
       }),
     );
-    expect(warnings.some((line) => line.includes("跳过注册 fetch provider"))).toBe(true);
+    expect(registered).toHaveLength(1);
+    expect(registered[0]?.id).toBe("scrapling");
+    expect(infos.some((line) => line.includes("provider 列表可见但暂不可用"))).toBe(true);
+    // ready 与 available 同解：sidecar 不可用 ⇒ 内置 web_fetch 的可见门（fetchReady）关上。
+    if (registered[0]?.ready === undefined) {
+      throw new Error("fetch provider must implement ready()");
+    }
+    await expect(registered[0].ready(undefined)).resolves.toBe(false);
   });
 
   it.runIf(HAS_LOCAL_PYTHON)("动作与下载门禁打开时两个工具注册", async () => {
@@ -2938,6 +2905,7 @@ function degradedHarness(): {
       },
       get: (): undefined => undefined,
     },
+    web: webStub(),
     effect: (factory: () => Disposer): void => {
       disposers.push(factory());
     },
@@ -3025,6 +2993,36 @@ describe("mcp 模式的装配", () => {
     await Promise.all(harness.disposers.map((dispose) => dispose()));
   });
 
+  it.each(["mcp", OFFICIAL_MCP] as const)(
+    "%s 档自己注册常驻段：本地没有定义可以挂 guidance",
+    async (integrationMode) => {
+      // 工具由 MCP 装进宿主，本插件一条定义都不注册 —— guidance 那条链路无从触发，
+      // 但模型仍然需要选型规则。这里钉住「远端两档直接注册同一段」，以及它用的位置
+      // 来自宿主段落表（不是写死的数字）。
+      const harness = degradedHarness();
+      const sections: PromptRecord[] = [];
+      (harness.ctx as unknown as { get: (service: string) => unknown }).get = (
+        service: string,
+      ): unknown => (service === "systemPrompt" ? promptStub(sections) : undefined);
+      await apply(
+        harness.ctx,
+        makeConfig({
+          pythonBin: "",
+          failFastOnMissingPython: false,
+          integrationMode,
+          mcpPort: 0,
+        }),
+      );
+      expect(harness.names, "这两档都不注册原生工具").toStrictEqual([]);
+      const section = sections.find((item) => item.name === USAGE_SECTION);
+      expect(section, "远端档缺常驻段：模型看不到任何选型规则").toBeDefined();
+      expect(section?.order).toBe(officialPrompt.getSectionOrder("TOOL_WEB_FETCH"));
+      // 降级装配里 skill 没注册上，指路句不该出现。
+      expect(section?.text).toBe(MESSAGES.zh.usageSummary);
+      await Promise.all(harness.disposers.map((dispose) => dispose()));
+    },
+  );
+
   it("apply 在 official-mcp 模式下既不起 server 也不注册工具", async () => {
     const harness = degradedHarness();
     await apply(
@@ -3032,7 +3030,7 @@ describe("mcp 模式的装配", () => {
       makeConfig({
         pythonBin: "",
         failFastOnMissingPython: false,
-        integrationMode: "official-mcp",
+        integrationMode: OFFICIAL_MCP,
       }),
     );
     expect(harness.names).toStrictEqual([]);
@@ -3041,6 +3039,43 @@ describe("mcp 模式的装配", () => {
     // 指路要指到能动手的那一句：没开开关时要点名 officialMcpEnabled 与 --accept-risk。
     expect(joined).toContain("officialMcpEnabled");
     expect(joined).toContain("--accept-risk");
+    await Promise.all(harness.disposers.map((dispose) => dispose()));
+  });
+
+  it.each([
+    "systemPrompt 缺 getSectionOrder",
+    "systemPrompt 缺 section",
+    "getSectionOrder 返回 undefined",
+  ])("official-mcp 档：%s 时用量指引不注册、装配也不抛", async (shape) => {
+    // 三档都是宿主形态不匹配时的防御：段要么没注册（模型看不到选型规则），要么整次装配
+    // 抛掉、插件页显示「启动失败」。这条路径本来就静默，判据只能落在「section 有没有被
+    // 调用」上 —— 它被调用一次，就会在宿主侧再多出一段重复的指引。
+    const harness = degradedHarness();
+    const registered: unknown[] = [];
+    const section = (record: unknown): (() => void) => {
+      registered.push(record);
+      return (): void => undefined;
+    };
+    const prompt: Record<string, unknown> = {};
+    if (shape === "systemPrompt 缺 section") {
+      prompt["getSectionOrder"] = (): number => 0;
+    } else if (shape === "systemPrompt 缺 getSectionOrder") {
+      prompt["section"] = section;
+    } else {
+      prompt["getSectionOrder"] = (): undefined => undefined;
+      prompt["section"] = section;
+    }
+    (harness.ctx as unknown as { get: (name: string) => unknown }).get = (serviceName) =>
+      serviceName === "systemPrompt" ? prompt : undefined;
+    await apply(
+      harness.ctx,
+      makeConfig({
+        pythonBin: "",
+        failFastOnMissingPython: false,
+        integrationMode: OFFICIAL_MCP,
+      }),
+    );
+    expect(registered).toStrictEqual([]);
     await Promise.all(harness.disposers.map((dispose) => dispose()));
   });
 
@@ -3063,7 +3098,7 @@ describe("mcp 模式的装配", () => {
         makeConfig({
           pythonBin: "",
           failFastOnMissingPython: false,
-          integrationMode: "official-mcp",
+          integrationMode: OFFICIAL_MCP,
           mcpToolLoading: toolLoading,
           officialMcpEnabled: true,
         }),

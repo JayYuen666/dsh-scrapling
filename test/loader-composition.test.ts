@@ -5,7 +5,7 @@
 // （host.ts 顶层 export name/inject/Config/apply，且刻意没有 default 导出）——上游那份
 // postmortem 记的正是这件事：`.default` 一旦存在就会赢，命名空间被丢掉，`inject` 跟着没，
 // 症状是 apply 里读服务时抛 `cannot get property ... without inject`。100% 覆盖率在那次
-// 事故全程成立（见 docs/postmortem/0001-acp-default-export-drops-inject.md）。
+// 事故全程成立（见 deepseek-harness 仓的 docs/postmortem/0001-acp-default-export-drops-inject.md）。
 //
 // 所以这里跑的是真链路：Loader 建 row → Entry._init 导入 → unwrapExports → registry.plugin
 // → 真实 ToolRuntime/SystemPrompt/WebRuntime 服务 → 我们的 apply 注册工具。手写的只有两处，
@@ -37,11 +37,15 @@ import type {
 } from "@deepseek-ai/dsh-subprocess";
 import { ToolRuntime } from "@deepseek-ai/dsh-tools";
 import {
-  apply as applyNativeExecutor,
-  inject as nativeExecutorInject,
-} from "@deepseek-ai/dsh-tool-executor-native";
+  apply as applyNativeRegistry,
+  inject as nativeRegistryInject,
+} from "@deepseek-ai/dsh-tool-registry-native";
 import { WebRuntime } from "@deepseek-ai/dsh-web";
 import { SystemPrompt } from "@deepseek-ai/dsh-system-prompt";
+// 只为了取「插件交出去的那一份 guidance」：这段常量是 host.ts 的导出，与经 Loader 装进来
+// 的命名空间是同一个模块实例（同一文件 URL），不会多跑一遍装配。
+import { usageGuidanceOf } from "../host.ts";
+import { MESSAGES } from "../lib/messages.ts";
 
 /**
  * 把子进程的 close 事件转成上游要的退出结果。
@@ -209,12 +213,30 @@ function pathToFileHref(): string {
 }
 
 /**
+ * 台架装哪一种根注册表。
+ *
+ * `native` 是官方原生执行器（默认，绝大多数用例要它能看见工具）；`ptc` 只装一个
+ * 「`get()` 只认自己、注册项一律不经它回答」的形状，用来验本包的常驻段不依赖根。
+ */
+type RootKind = "native" | "ptc";
+
+/** `ptc` 档那个根的形状：真 PTC 根需要的其余成员（`bindings` 等）此处用不到。 */
+interface PtcShapedRoot {
+  readonly register: () => () => void;
+  readonly include: () => () => void;
+  readonly get: () => undefined;
+  readonly getAll: () => readonly never[];
+}
+
+/**
  * 组装载荷：真实 Loader + 真实服务 + 两枚手写宿主服务。
  *
  * @param dataDir - 交给 sidecar 的工作目录（必须是临时目录：默认档会写 ~/.dsh-scrapling）
+ * @param options - `root` 选装哪种根（默认 native）
  * @returns 装载结果
  */
-async function load(dataDir: string): Promise<Loaded> {
+async function load(dataDir: string, options: { readonly root?: RootKind } = {}): Promise<Loaded> {
+  const root = options.root ?? "native";
   // 命名空间只能运行时取：静态 `import *` 被 lint 禁，而这里恰好要判「命名空间上有没有
   // default 导出」——那正是 Loader.unwrapExports 会看的东西。
   const namespace = (await import("../host.ts")) as Record<string, unknown>;
@@ -241,9 +263,24 @@ async function load(dataDir: string): Promise<Loaded> {
   await ctx.plugin(SystemPrompt, {});
   await ctx.plugin(WebRuntime, {});
   await ctx.plugin(ToolRuntime, {});
-  // alpha.2 起批次与工具声明都经组合里显式提供的执行器；不装这一枚，指引段装配会以
-  // TOOL_EXECUTOR_UNAVAILABLE 拒绝。用官方原生执行器，不在台架里复述它的实现。
-  await ctx.plugin({ inject: nativeExecutorInject, apply: applyNativeExecutor });
+  if (root === "native") {
+    // alpha.2 起批次与工具声明都经组合里显式提供的执行器；不装这一枚，提示词组装会以
+    // TOOL_REGISTRY_UNAVAILABLE 拒绝。用官方原生执行器，不在台架里复述它的实现。
+    await ctx.plugin({ inject: nativeRegistryInject, apply: applyNativeRegistry });
+  } else {
+    // PTC 形状的根：`get()` 只认 `run_code`、`getAll()` 只列它，注册项一律不经它回答。
+    // 真 PTC 根还要 `ptcRuntime`（未装进台架），这里只要它的**可见性形状** —— 本包
+    // 要验的正是「段不靠根回答」。
+    const tools = ctx.get("tools") as unknown as {
+      setRoot: (registry: PtcShapedRoot) => () => void;
+    };
+    tools.setRoot({
+      register: (): (() => void) => noop,
+      include: (): (() => void) => noop,
+      get: (): undefined => undefined,
+      getAll: (): readonly never[] => [],
+    });
+  }
 
   // 手写的两枚，理由见文件头。
   ctx.provide("settings", { configure: () => noop });
@@ -294,8 +331,8 @@ async function load(dataDir: string): Promise<Loaded> {
   });
   await loader.await();
   const entry = loader.resolve(id);
-  const tools = (ctx.get("tools") as { schemas: () => { name: string }[] })
-    .schemas()
+  const tools = (ctx.get("tools") as { getAll: () => readonly { name: string }[] })
+    .getAll()
     .map((item) => item.name)
     .filter((name) => name.startsWith("scrapling_"));
 
@@ -544,16 +581,10 @@ describe("经真实 Loader 装载本插件", () => {
     await expect(guidanceOf(requireLoaded(loaded).ctx)).resolves.toBe("");
   });
 
-  it("把某个工具注册进真实 ToolRuntime 之后，真装配的常驻段就从空变成摘要", async () => {
-    // 正面保底：上一条只看得到「为空」，而「恒为空」与「按注册状态现取」在那条断言里长得
-    // 一样。这里把判据交给真实服务 —— 接线接错（问错服务、漏掉装配的 scope、或拿我们自己
-    // 攒的名字表）都会让这一段永远出不来，这条就会红。
-    //
-    // 常驻段现在只有**摘要**：逐工具那 15 句注册成虚拟 skill 了（见 test/host.test.ts 与
-    // test/skill.test.ts），所以判据是「有没有任何一段可说」，摘要刻意不点名任何工具。
-    // 这条会往容器里注册工具，所以它自己 load 一份：与「无工具时指引为空」共用一份容器时，
-    // 那条断言就依赖用例顺序与串行执行，一旦并发或调整顺序会因这里的残留随机变红，而报错
-    // （指引不为空）指不出真正的原因。
+  it("没有 guidance 的注册造不出常驻段：段属于定义，不属于插件包", async () => {
+    // 这一条钉住新归属：常驻段由 `ctx.tools.register()` 里那条定义的 `guidance` 带出来，
+    // 本插件不再自己 `systemPrompt.section`。所以「插件装了但没注册工具」与「别人注册了
+    // 同名工具但没带 guidance」都该是空的 —— 后者正是摘要跑到无关工具上的那种错误接线。
     const dir = dataDir;
     if (dir === undefined) {
       throw new Error("beforeAll 没有建出临时目录");
@@ -561,10 +592,8 @@ describe("经真实 Loader 装载本插件", () => {
     const own = await load(dir);
     const tools = own.ctx.get("tools") as { register: (definition: unknown) => () => void };
     const dispose = tools.register({
-      // 只够过 register 的那道校验（output 必须带 render 与可用的 JSON schema）：这一条
-      // 验的是可见性，不是抓取行为。
       name: "scrapling_fetch",
-      description: "decoy：本条只验指引跟着注册状态走",
+      description: "decoy：本条验没有 guidance 就不该有段",
       parameters: {},
       output: {
         schema: { type: "object", properties: { ok: { type: "boolean" } } },
@@ -573,13 +602,43 @@ describe("经真实 Loader 装载本插件", () => {
       execute: async () => ({ ok: true }),
     });
     try {
-      // 前提要看得见：这份容器自己没注册任何 scrapling 工具，注册之后那段才出现。
+      await expect(guidanceOf(own.ctx)).resolves.toBe("");
+    } finally {
+      dispose();
+      await own.dispose();
+    }
+  });
+
+  it("guidance 挂在定义上：PTC 根只认 run_code 时，真装配的常驻段照样出现", async () => {
+    // 回归的本体。旧写法自己注册一段 system prompt，文本里用 `ctx.tools.get(名字, scope)`
+    // 判「这个工具在不在」；而 PTC 档的根只把 `run_code` 交给 `get()`，其余名字一律
+    // undefined —— 于是摘要整段消失，20 条工具一条都看不见。
+    //
+    // 新写法把 guidance 挂在定义上，可见性由 `ToolsService.guidanceText` 读**注册层**
+    // （`registered(name, scope) === definition`），与根无关。这份容器装的正是那种根：
+    // 如果哪天实现又回去问根，这段会重新变成空串。
+    const dir = dataDir;
+    if (dir === undefined) {
+      throw new Error("beforeAll 没有建出临时目录");
+    }
+    const own = await load(dir, { root: "ptc" });
+    const tools = own.ctx.get("tools") as { register: (definition: unknown) => () => void };
+    const guidance = usageGuidanceOf(MESSAGES.zh, false);
+    const dispose = tools.register({
+      name: "scrapling_fetch",
+      description: "decoy：本条验登记的可见性来自注册层，而不是根",
+      parameters: {},
+      output: {
+        schema: { type: "object", properties: { ok: { type: "boolean" } } },
+        render: () => [],
+      },
+      execute: async () => ({ ok: true }),
+      guidance,
+    });
+    try {
+      // 前提：根的入口里没有本包的注册（这正是 PTC 档的形状）。
       expect(own.tools).toStrictEqual([]);
-      const text = await guidanceOf(own.ctx);
-      expect(text.length).toBeGreaterThan(0);
-      // 摘要不点名任何工具：点名是 skill 正文的职责（它按 plan.ready 现算，只会点到真注册了的）。
-      expect(text).not.toContain("scrapling_fetch");
-      expect(text).not.toContain("scrapling_render");
+      await expect(guidanceOf(own.ctx)).resolves.toBe(guidance.text);
     } finally {
       dispose();
       await own.dispose();

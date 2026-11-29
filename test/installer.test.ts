@@ -126,11 +126,11 @@ const CHROMIUM_DIR = "chromium-1";
 const CHROME_MAC = "chrome-mac";
 const ASSET_URL = "https://example.invalid/asset";
 const DOCUMENTS_REQUIREMENTS_FILE = "documents-requirements.txt";
-const DOCUMENTS_MARKER = "pypdf-7.1.1.dist-info";
+const DOCUMENTS_MARKER = "pypdf-7.2.0.dist-info";
 const PYTHON_VERSION_DIR = "python3.14";
 const DOCUMENTS_SITE = path.join("lib", PYTHON_VERSION_DIR, "site-packages");
 const DOCUMENTS_REQUIREMENTS =
-  "pypdf==7.1.1 --hash=sha256:04c5680d4b4cfa04ab505b09393fc949860c34a4dad6565284d11a2f5c3ce8b1\n";
+  "pypdf==7.2.0 --hash=sha256:5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1\n";
 const INSTALL_LOCK = "install.lock";
 const OLD_MARKER = "old-marker";
 const OLD_MARKER_BODY = "still installed\n";
@@ -731,8 +731,8 @@ describe("withInstallLock", () => {
       tryLock: () => {
         throw new Error("native module exploded");
       },
-      unlock: (fd) => {
-        void fd;
+      unlock: (_fd) => {
+        /* 夹具只需形状：这条路径永远走不到释放。 */
       },
     };
     const before = readdirSync("/dev/fd").length;
@@ -743,7 +743,7 @@ describe("withInstallLock", () => {
     expect(readdirSync("/dev/fd").length - before).toBeLessThanOrEqual(1);
   });
 
-  // spec §11.6：「runtime 目录 0700」。取锁是建 runtime 目录最常见的入口，量这一条即可
+  // runtime 目录要求 0700。取锁是建 runtime 目录最常见的入口，量这一条即可
   // 覆盖目录收权；Windows 没有这组权限位（chmod 只改只读位），整条用例跳过而不是断假值。
   it.skipIf(process.platform === "win32")("runtime 目录建出来就是 0700", async () => {
     const dataDir = tempDir();
@@ -1010,8 +1010,6 @@ describe("installCore", () => {
     expect(script).toContain("from scrapling.cli import mcp");
   });
 
-  // movedAside 之后任何一步失败都不能让用户装好的环境消失或留成半成品：旧 venv 必须搬回来。
-  // 这里让 state.json 被目录占住，使 readRuntimeState 在换装完成之后炸在回滚分支上。
   it("pip 打印的索引地址里的凭据不进错误文案", async () => {
     // 用户在企业镜像里把 token 写进 PIP_INDEX_URL 是常规做法，而 spawn 把父进程的环境
     // 原样传下去。pip 失败时会把索引地址打回 stderr —— 实测三种形态里两种是明文
@@ -1037,6 +1035,8 @@ describe("installCore", () => {
     expect(code).toBe("INSTALL_FAILED");
   });
 
+  // movedAside 之后任何一步失败都不能让用户装好的环境消失或留成半成品：旧 venv 必须搬回来。
+  // 这里让 state.json 被目录占住，使 readRuntimeState 在换装完成之后炸在回滚分支上。
   it("换装失败时把旧 venv 还原并清掉半成品", async () => {
     const dataDir = tempDir();
     const runtimeDir = path.join(dataDir, "runtime");

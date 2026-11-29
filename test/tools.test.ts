@@ -1362,7 +1362,7 @@ describe("scrapling_fetch 的写方法闸门", () => {
   });
 
   it("显式 GET 带请求体先报组合矛盾（BAD_ARGS），不把因果推给部署开关", async () => {
-    // F7：早先这一档落 WRITE_DISABLED，模型会照着去改部署，而它该做的是去掉 body。
+    // 早先这一档落 WRITE_DISABLED，模型会照着去改部署，而它该做的是去掉 body。
     const off = gated(false);
     await expect(
       off.tool.execute({ url: SAMPLE_URL, method: "get", body: "x" }, exec),
@@ -1407,7 +1407,7 @@ describe("scrapling_fetch 的写方法闸门", () => {
     expect(concurrencySafe(true, { url: SAMPLE_URL, method: "Get" })).toBe(true);
   });
 
-  it("sidecar 的错误码带进模型可见文本（J5）", async () => {
+  it("sidecar 的错误码带进模型可见文本", async () => {
     const fake = fakeSidecar({});
     Object.assign(fake.client, {
       call: async (): Promise<unknown> => {
@@ -1423,7 +1423,7 @@ describe("scrapling_fetch 的写方法闸门", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
-    // 模型只看到一行 "Error: <message>"，码不进 message 它就永远看不见（F6/J5）。
+    // 模型只看到一行 "Error: <message>"，码不进 message 它就永远看不见。
     await expect(tool.execute({ url: "http://127.0.0.1:3080" }, exec)).rejects.toThrow(
       /^URL_BLOCKED: /u,
     );
@@ -1433,7 +1433,7 @@ describe("scrapling_fetch 的写方法闸门", () => {
     });
   });
 
-  it("本地抛出的写闸门错误同样带 CODE 前缀（F6：模型按码分支，不靠解析文案）", async () => {
+  it("本地抛出的写闸门错误同样带 CODE 前缀（模型按码分支，不靠解析文案）", async () => {
     const off = gated(false);
     await expect(off.tool.execute({ url: SAMPLE_URL, form: { a: "1" } }, exec)).rejects.toThrow(
       /^WRITE_DISABLED: POST changes state/u,
@@ -2642,7 +2642,7 @@ describe("scrapling_render", () => {
     await tool.execute({ url: SAMPLE_URL, timeoutMs: 5000 }, exec);
     expect(fake.calls[0]?.params).toMatchObject({ timeoutMs: 5000 });
     // 模型没给超时值就**不发**这一位：一对同值的「内层等待 / 外层预算」会让部署调大的
-    // 上限永远等不到，Python 侧的 30 秒默认才是它该用的那个（F12/J8）。
+    // 上限永远等不到，Python 侧的 30 秒默认才是它该用的那个。
     await tool.execute({ url: SAMPLE_URL }, exec);
     expect(fake.calls[1]?.params).not.toHaveProperty("timeoutMs");
     // 部署的 pageTimeoutMs 是天花板：给十倍也只能等到上限。
@@ -4264,7 +4264,7 @@ describe("会话工具", () => {
   });
 
   it("fetch 不给 blockedDomains / disableResources 时载荷里没有这两个键", async () => {
-    // 报告 2.1：Host 不许给这两个键注入默认值。协议上「没给」与 undefined 同义，
+    // Host 不许给这两个键注入默认值。协议上「没给」与 undefined 同义，
     // 一旦这里补一个空数组 / 默认开关，部署侧的决定就被一枚显式表态盖掉。
     const fake = fakeSidecar({ url: SAMPLE_URL, status: 200, content: "body", truncated: false });
     const tool = createSessionFetchTool({
@@ -4409,7 +4409,7 @@ describe("会话工具", () => {
     await tool.execute({ sessionId: "s1", url: SAMPLE_URL }, sessionExec());
     const params = fake.calls[0]?.params as Record<string, unknown>;
     expect(params["timeoutSeconds"]).toBe(SETTINGS.requestTimeoutSeconds);
-    // 与 render 同一条规则：模型没给 timeoutMs 就不发，让 Python 用自己的默认（J8）。
+    // 与 render 同一条规则：模型没给 timeoutMs 就不发，让 Python 用自己的默认。
     expect(params).not.toHaveProperty("timeoutMs");
     await tool.execute({ sessionId: "s1", url: SAMPLE_URL, timeoutMs: 2000 }, sessionExec());
     expect(fake.calls[1]?.params).toMatchObject({ timeoutMs: 2000 });
@@ -4638,7 +4638,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
   });
 
   it("download 的 maxBytes 被部署上限夹住，非法值原样透传", async () => {
-    // 报告 2.4：downloadMaxBytes 是部署侧的天花板，模型提的 maxBytes 只能往下调。
+    // downloadMaxBytes 是部署侧的天花板，模型提的 maxBytes 只能往下调。
     // 不夹的话，模型写一个大数就能突破部署的下载字节预算。
     const fake = fakeSidecar({
       path: "/tmp/x",
@@ -4739,7 +4739,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
     });
   });
 
-  it("session_read 的 sidecar 错误带码（F17：直连调用同样归一到 CODE: message）", async () => {
+  it("session_read 的 sidecar 错误带码（直连调用同样归一到 CODE: message）", async () => {
     const fake = fakeSidecar({});
     Object.assign(fake.client, {
       call: async (): Promise<never> => {
@@ -5842,7 +5842,7 @@ describe("爬虫报错的传播", () => {
     expect(text).toContain(PAGE_PROGRESS);
   });
 
-  it("收尾拍透传 sidecar 的 notice：shopify/sitemap 的人读原因不再被吞掉（J9）", async () => {
+  it("收尾拍透传 sidecar 的 notice：shopify/sitemap 的人读原因不再被吞掉", async () => {
     // Python 侧把「为什么不完整」写进 status.notice；JS 若丢掉它，模型只看到页数变少。
     const lines: string[] = [];
     const fake = fakeSidecar({ crawlId: "c1" });
@@ -6020,7 +6020,7 @@ function throwingFetchTool(error: unknown): ReturnType<typeof createFetchTool> {
   });
 }
 
-describe("结果投影补全（J4：schema 里声明的面必须在文本里看得见）", () => {
+describe("结果投影补全（schema 里声明的面必须在文本里看得见）", () => {
   it("select 命中里带 html 时渲染出来，includeHtml 不再是个空操作", () => {
     const fake = fakeSidecar({});
     const tool = createExtractTool({
@@ -6185,7 +6185,7 @@ describe("结果投影补全（J4：schema 里声明的面必须在文本里看�
   });
 });
 
-describe("sidecar 失败的归一（J5：模型可见文案带码、且不重复加码）", () => {
+describe("sidecar 失败的归一（模型可见文案带码、且不重复加码）", () => {
   it("非 SidecarError 原样上抛：别把宿主/进程错译成 sidecar 码", async () => {
     const tool = throwingFetchTool(new Error("boom"));
     await expect(

@@ -1,7 +1,7 @@
-// 跨平台判据：解释器解析是本仓的承重规则（AGENTS.md 写明「只有一条解释器解析规则」），
-// 但两条实现（lib/runtime.ts 的 PATH 回落名与 py-launcher.mjs 的 PATH_PYTHON）在
-// Windows 上答的是两个名字——本文件把这一事实钉在可跑的判据上（POSIX 相等、Windows
-// 相异），供收敛决策引用。
+// 跨平台判据：解释器解析是本仓的承重规则（AGENTS.md 写明「只有一条解释器解析规则」）。
+// 两条实现（lib/runtime.ts 的 PATH 回落名与 py-launcher.mjs 的 PATH_PYTHON）收敛后在
+// PATH 档答同一个名字——POSIX 是 python3、Windows 是 python；跨实现的逐一对表由
+// runtime.test.ts 与 py-launcher.test.ts 各自钉住，本文件钉平台分叉本身。
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -22,7 +22,6 @@ describe("解释器解析的两条实现", () => {
         // "python"——单一解析规则在两条实现上必须答同一个字符串。
         assert.equal(runtime.pythonPath, "python");
       } else {
-        assert.equal(runtime.pythonPath, "python3");
         assert.equal(runtime.pythonPath, "python3");
       }
     } finally {

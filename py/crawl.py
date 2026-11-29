@@ -350,7 +350,7 @@ def _make_spider(
             """把爬虫的会话换成「只跟安全重定向、走配置里那份代理」的那一份。
 
             Spider 默认加的是不带参数的 ``FetcherSession()``，重定向按 curl_cffi 的默认走 —— 跳向私网
-            不会被拦。Host 闸门只判起点 URL，重定向目标是它看不到的，所以这里必须自己兜住：
+            不会被拦。Host 闸门只判起点 URL，重定向目标是它看不到的，所以这里必须自己拦：
             ``follow_redirects="safe"`` 让 curl_cffi 拒绝跳向私网的跳转。
 
             代理按起点 URL 定档（``allowed_domains`` 已经把爬虫锁在起点所在的域里，所以

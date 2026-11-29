@@ -140,7 +140,7 @@ describe("py-launcher", () => {
     // 期望值由独立写死的布局常量拼出（`VENV_DIR` / `VENV_EXE`），不从被测函数派生。
     expect(LOCAL_PYTHON).toBe(path.join(REPO, "_env", ".venv", VENV_DIR, VENV_EXE));
     // 第一个实参是设置卡上的 `pythonBin`：空串表示「没表态」，才会接着看仓内 venv 与 PATH。
-    // 这一档成立的前提是 `_env/.venv` 已建好且可执行，由 `test/global-setup.ts` 兜住：解释器
+    // 这一档成立的前提是 `_env/.venv` 已建好且可执行，由 `test/global-setup.ts` 保证：解释器
     // 不在位时整次运行点名拒掉，而不是让这条断言在干净检出上红成一句看不出成因的失败。
     expect(resolvePythonBin("", REPO)).toStrictEqual({ path: LOCAL_PYTHON, via: "_env/.venv" });
     const resolved = await run(["--path"]);

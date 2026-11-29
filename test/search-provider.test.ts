@@ -100,8 +100,8 @@ function makeSidecar(options: SidecarOptions = {}): SidecarClient {
 /**
  * 用例侧的依赖形态：热改项写成**普通值**，由 {@link deps} 统一包成读取器。
  *
- * 单独定这一层是因为 `SearchProviderDeps` 现在有八位读取器（见 lib/config-reader.ts 的
- * 说明），四十多处调用点若都手写 `() => x` 只会让断言里的值淹没在类型噪音里；而「读取器
+ * 单独定这一层是因为 `SearchProviderDeps` 现在有十一位读取器（`Reader` 的定义见
+ * lib/config-reader.ts），各处调用点若都手写 `() => x` 只会让断言里的值淹没在类型噪音里；而「读取器
  * 真的每次现取」这件事由专门那条用例钉住，不靠每个调用点重复表态。
  */
 type PlainDeps = Omit<
@@ -239,7 +239,7 @@ describe("search provider 可用性", () => {
     expect(browserOnlyCalls).toStrictEqual([]);
   });
 
-  it("auto 没有任何发现路径时不可用 —— 公共引擎不是默认路径（spec D10）", () => {
+  it("auto 没有任何发现路径时不可用 —— 公共引擎不是默认路径", () => {
     expect(createWebSearchProvider(deps({ backend: "auto" })).available()).toBe(false);
     expect(
       createWebSearchProvider(

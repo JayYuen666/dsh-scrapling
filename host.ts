@@ -17,7 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Context, Volatile } from "@deepseek-ai/cordis";
 import type { JobOutcome } from "@deepseek-ai/dsh-jobs";
-import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
+import type { ToolDefinition, ToolGuidance } from "@deepseek-ai/dsh-tools";
 import type { WebFetchBody, WebSearchProvider } from "@deepseek-ai/dsh-web";
 import Schema from "@deepseek-ai/schemastery";
 import { createSidecar, sidecarErrorWithCode } from "./lib/sidecar.ts";
@@ -53,6 +53,7 @@ import {
   MCP_SERVER_NAME,
   MCP_TOOL_LOADINGS,
   MCP_TOKEN_ENV,
+  OFFICIAL_MCP_STARTUP_TIMEOUT_MS,
 } from "./lib/mcp-contract.ts";
 import type { McpMode, McpToolLoading } from "./lib/mcp-contract.ts";
 import { MESSAGES } from "./lib/messages.ts";
@@ -60,9 +61,12 @@ import type { ScraplingMessages } from "./lib/messages.ts";
 import { registerGuidanceSkill } from "./lib/skill.ts";
 import {
   LOCALE_SETTINGS_NAMESPACE,
+  fieldOf,
+  isRecord,
   messagesFor,
   resolveLocalePreference,
-} from "@jayyuen66/dsh-plugin-shared/lib/locale";
+  claimInstance,
+} from "@jayyuen66/dsh-plugin-shared/tool";
 import { officialMcpBinary, officialMcpHint } from "./lib/official-mcp.ts";
 import type { SearchBackend } from "./lib/search-backends.ts";
 import { SEARCH_BACKENDS } from "./lib/search-backends.ts";
@@ -104,9 +108,8 @@ import type { SidecarCapabilities, SidecarClient } from "./lib/sidecar.ts";
 // 把「每次读都现算」的活视图交给工具 builder：装配期算一次的值会让标了 .volatile() 的
 // 旋钮改完永不生效（宿主只换引用的值、不重跑 apply，而 builder 每个只被调一次）。
 import { liveView } from "./lib/live-view.ts";
-// 双路径装载的自保：market 热挂子树与 bundle 层会各跑一次 apply，注册面在第二遍撞名即抛。
-// 本模块已收进 shared，各插件仓不再各留一份副本；判据与取舍见它的头注释。
-import { claimInstance } from "@jayyuen66/dsh-plugin-shared/lib/instance-lock";
+// 双路径装载的自保：同一份插件被两个装载路径各跑一次 apply 时，注册面在第二遍撞名即抛。
+// 实现住在 shared 的 lib/instance-lock；判据与取舍见它的头注释。
 
 /**
  * 抽取输出的形态。
@@ -126,7 +129,7 @@ export type WaitSelectorState = "attached" | "detached" | "hidden" | "visible";
  */
 export interface Config {
   // ---- 环境定位（用户可改）----
-  /** Python 解释器名或绝对路径；留空则依次探仓内 `_env/.venv` 与 PATH 上的解释器。 */
+  /** Python 解释器名或绝对路径；留空则依次探托管 venv、裸托管解释器（这两档仅 macOS arm64）、仓内 `_env/.venv` 与 PATH。 */
   pythonBin: Volatile<string>;
   /**
    * 选中的解释器起不来时是否直接拒绝加载（true）还是降级为「所有工具不可用」。
@@ -210,9 +213,9 @@ export interface Config {
   sidecarGraceMs: Volatile<number>;
 
   // ---- 部署级（不可 volatile）----
-  /** Python 侧单次请求的硬上限（秒），防止模型把一个抓取挂到天荒地老。 */
+  /** Python 侧单次请求的硬上限（秒），防止单次抓取无限期占用 sidecar 进程。 */
   requestTimeoutSeconds: number;
-  /** 交互式同步 API 的 url 长度上限；与 dsh 内置 web_fetch 的 2048 对齐。 */
+  /** 交互式同步 API 的 url 长度上限；与 dsh 内置 http fetch provider 的 2048 对齐。 */
   maxUrlLength: number;
   /**
    * 是否把**写方法**（POST/PUT/DELETE 与 `body`）开放给模型。默认关。
@@ -326,7 +329,7 @@ export interface Config {
   webFetchStrategy: Volatile<WebFetchStrategy>;
   /**
    * 发现后端：auto 依次尝试「配了 key 的 API 后端」与 SearXNG，两条都没有时**只有**
-   * searchPublicFallback 为 true 才回落到公共引擎（DuckDuckGo → Bing）。默认关（spec D10）。
+   * searchPublicFallback 为 true 才回落到公共引擎（DuckDuckGo → Bing）。默认关。
    */
   searchBackend: Volatile<SearchBackend>;
   /**
@@ -478,7 +481,7 @@ const configSchema = Schema.object({
   // 表态属于「这台部署允许什么」，属于部署方而不是某次会话。
   allowWriteMethods: Schema.boolean().default(false),
   // 模式互斥，切换后必须重启：native 注册原生工具，mcp 只起本插件的 MCP server，
-  // official-mcp 两种都不做 —— 宿主有 mcpManager（rc.2 web-app）时动态注册官方 server，
+  // official-mcp 两种都不做 —— 宿主有 mcpManager（web-app 组合包提供）时动态注册官方 server，
   // 没有（CLI/headless）时由 setup 生成 dsh-mcp-client 条目。
   // 这一档刻意是部署级而不是会话级 —— 一个模型不该在回合里决定自己被怎么接进去。
   integrationMode: Schema.union([...MCP_MODES]).default("native"),
@@ -562,9 +565,9 @@ export { configSchema as Config };
 /**
  * 登记本插件的作业类型。
  *
- * `JobKindMap` 是官方留的「可合并扩展」点：作业 id 的前缀也由它决定（`scrapling-1`）。
- * 不声明的话只剩内置的 `bash` 一种 —— alpha.2 起 `subagent` 已从内置表里挪走 —— 模型在
- * job_list 里就会把爬虫误认成 shell 作业。
+ * `JobKindMap` 是官方留的「可合并扩展」点：作业 id 的前缀也由它决定
+ * （宿主按 `<kind>-<16 位 hex>` 生成）。不声明的话只剩内置的 `bash` 一种
+ * （`subagent` 已不是内置 kind）—— 模型在 job_list 里就会把爬虫误认成 shell 作业。
  */
 declare module "@deepseek-ai/dsh-jobs" {
   interface JobKindMap {
@@ -579,9 +582,13 @@ export const name = "scrapling";
  * 插件注入的服务。
  *
  * `subprocess` 是关键：没有它 sidecar 起不来，插件也就没有存在的意义。与官方
- * tool-web / tool-lsp 同样的写法（工具 + 自己的 seam + systemPrompt）。
+ * tool-web / tool-lsp 同样的写法（工具 + 自己的 seam）。
+ *
+ * 不再注入 `systemPrompt`：常驻指引已经挂到每条工具定义的 `guidance` 上，段名与位置由宿主
+ * 在 `ctx.tools.register()` 里解析（`dsh-tools` 自己依赖 systemPrompt，经由 `tools` 传递在场）。
+ * 这里再声明一次只会让「本插件直接读了 systemPrompt」这句话重新变成事实之外的东西。
  */
-export const inject = ["tools", "subprocess", "web", "systemPrompt", "settings"];
+export const inject = ["tools", "subprocess", "web", "settings"];
 
 /**
  * Host 半真正用到的那一点 settings 宿主服务。
@@ -629,12 +636,14 @@ function settingsRowsOf(
  *
  * 与 `dsh-zvec-grep` / `dsh-ocr-review` 同一条路：用户在「设置 → 常规」里改语言，下一次装配
  * 就换一份文案，本包不另开自己的语言设置项。读不到（未装 client-locale、条目未投影、
- * describe 抛错）时落回中文默认——那是改造前的行为，不会因为读偏好失败而让插件装不起来。
+ * describe 抛错）时落回中文默认，不会因为读偏好失败而让插件装不起来。
  *
  * @param host - 已通过宿主服务守卫的宿主上下文
  * @returns 当前语言的文案表
  */
-function localeMessagesOf(host: SettingsFace): ScraplingMessages {
+export function localeMessagesOf(host: {
+  readonly settings: SettingsFace["settings"];
+}): ScraplingMessages {
   const preference = settingsRowsOf(host).find(
     (row) => row.ns === LOCALE_SETTINGS_NAMESPACE,
   )?.value;
@@ -715,7 +724,7 @@ type GuidanceKey =
  * 每个工具一段「什么时候换到它」的指引：开关 → 文案表里的那一条。
  *
  * 键与 :type:`ToolFlags` 同构，于是 `Record<keyof ToolFlags, GuidanceKey>` 让「加了一个工具
- * 却忘了写指引」变成编译错误 —— 这份对应关系以前只靠注释维持。文案正文住在
+ * 却忘了写指引」变成编译错误。文案正文住在
  * `lib/messages.ts`（跟随宿主语言），这里只留对应关系。
  *
  * **一行只准点自己那组工具的全名**（别的开关下的工具用「静态抓取」「浏览器抓取」这类说法带过）。
@@ -899,8 +908,8 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
  *   只看开关的话，这些机器上模型会读到一串点了就报 UNKNOWN_TOOL 的建议 —— 上游 `web_fetch`
  *   也是按 `ctx.tools.get(name, scope)` 现判的。
  *
- * 写在 `TOOL_SPECS` 之后是因为它按那张表判可见性：那句 `scrapling_render` 有没有真的注册，
- * 只能从同一份登记表问（放在表之前会读到一个还没初始化的常量）。
+ * 写在 `TOOL_SPECS` 之后便于逐条对照：那句 `scrapling_render` 有没有真的注册，
+ * 要从同一份登记表问。
  *
  * @param flags - 每工具开关的快照
  * @param isAvailable - 这个 scope 看不看得见那个工具
@@ -1047,7 +1056,7 @@ export function planTools(
       return "jobs-unavailable";
     }
     // 登录态存取要有写到磁盘目录：sessionStateDir 为空时 sidecar 一律回
-    // `SESSION_STATE_DISABLED`，注册出去就是两只注定失败的工具（lead-findings F4/F11）。
+    // `SESSION_STATE_DISABLED`，注册出去就是两只注定失败的工具。
     if (requires === SESSION_STATE_REQUIREMENT && !sessionStateReady) {
       return "session-state-unavailable";
     }
@@ -1100,15 +1109,15 @@ export interface PythonChoice {
 /**
  * 定下这次用哪个 Python。
  *
- * 解析本体在 `lib/runtime.ts` 的 `resolveRuntime`：显式配置 → 托管 venv → 裸托管解释器 →
- * 仓内 `_env/.venv`（`py:setup` 建的那份；POSIX 认可执行位，Windows 认文件存在）→ PATH
- * （POSIX 是 `python3`，Windows 是 `python`）。这里只把 runtime 那一层的 `repo` / `path`
- * 标签翻成 `_env/.venv` / `PATH`，其余原样透传（`managed-venv` 与 `managed` 必须分开报，
+ * 解析本体在 `lib/runtime.ts` 的 `resolveRuntime`：显式配置 → 托管 venv → 裸托管解释器（这两档
+ * 只在 macOS arm64 上尝试）→ 仓内 `_env/.venv`（`py:setup` 建的那份；POSIX 认可执行位，
+ * Windows 认文件存在）→ PATH（POSIX 是 `python3`，Windows 是 `python`）。这里只把 runtime
+ * 那一层的 `repo` / `path` 标签翻成 `_env/.venv` / `PATH`，其余原样透传（`managed-venv` 与 `managed` 必须分开报，
  * 见 {@link PythonChoice.via}）。
  *
  * @param configured - 设置卡上的 `pythonBin`；空白表示没表态
  * @param packageRoot - 包根目录（`host.js` 所在的那一层）
- * @param dataDir - 数据目录；托管两档从它下面探 `runtime/venv` 与 `runtime/python`
+ * @param dataDir - 数据目录；托管两档（仅 macOS arm64）从它下面探 `runtime/venv` 与 `runtime/python`
  * @returns 选中的解释器与来源
  */
 export function resolvePythonBin(
@@ -1295,7 +1304,7 @@ function startUnderCrawlController<Spec, Id>(jobs: CrawlJobsFace<Spec, Id>, spec
  * 把作业主体抛出的错误折成结算行的 detail。
  *
  * 带码的错误（sidecar 的 `BAD_ARGS` / `URL_BLOCKED`）必须把码留在文案最前面，模型
- * 才能据此改参数；其它错误（宿主服务、意外异常）保留原文，不编一个假码出来（J9）。
+ * 才能据此改参数；其它错误（宿主服务、意外异常）保留原文，不编一个假码出来。
  *
  * @param error - 作业主体捕获到的错误
  * @returns 写进 JobOutcome.detail 的文案
@@ -1352,17 +1361,18 @@ function startCrawlJob(
   // 附着，没有才看 owner 的 scope 链；而 `attachController` 只能往宿主那一层注册（它用的是
   // jobs 服务自己的 ctx）。web profile 把宿主那一层的 `tool-jobs` **显式 disabled**（改由各
   // preset 提供），于是宿主平面恒为空 —— 裸 `start()` 在默认 profile 下必抛
-  // 「no job controller serves this agent」，而那句文案说「装 tool-jobs」（装了也没用）。
-  // 同工作区的 `dsh-ocr-review` 早就是这么解的（`startUnderOcrController`），本工具照做。
+  // 「background jobs unavailable: no job controller serves this agent (load
+  // @deepseek-ai/dsh-tool-jobs in its composition)」。
+  // 同工作区的 `dsh-ocr-review` 用同一条解法（`startUnderOcrController`），本工具照做。
   //
   // 为什么只挂一瞬：常驻一枚等于在「宿主故意没装 job 工具」的组成里替全宿主开着那道闸门。
   // detach 之后 `start()` 立刻回到被拒（实测），所以这不会改变宿主的任何既有判定。
   // jobs.start 本身是同步的；用 Promise.resolve 包一层是为了匹配工具层那条
   // async 契约 —— 免得以后真要等点什么（比如先确认会话）时再改两边。
   // attachController 与 start 在调用一刻同步抛（注册表在、controller 却没了的那一类）
-  // 也必须落成 rejection：本函数声明的是 Promise<string>，同步 throw 会从声明的缝里
-  // 漏出去，调用方的 .catch 收不到；文案与上面「jobs 不在」那支同码，宿主原样的报错
-  // 少一句模型可执行的上下文。
+  // 也必须落成 rejection：本函数声明的是 Promise<string>，同步 throw 不落入声明的
+  // Promise，而是沿调用栈直接抛出，调用方的 .catch 收不到；文案与上面「jobs 不在」那支
+  // 同码，宿主原样的报错少一句模型可执行的上下文。
   try {
     return Promise.resolve(
       startUnderCrawlController(jobs, {
@@ -1389,7 +1399,7 @@ function startCrawlJob(
             } catch (error: unknown) {
               // 取消不是失败：signal 已被 abort 时给 killed 一个可读原因，让作业面板与模型
               // 分得清「我让它停的」与「它自己断了」。JobOutcome 的状态词表只有
-              // completed / killed / failed，所以取消也落 killed，靠 detail 区分（F1/J9）。
+              // completed / killed / failed，所以取消也落 killed，靠 detail 区分。
               if (controller.signal.aborted) {
                 return { status: "killed", detail: "cancelled" };
               }
@@ -1481,9 +1491,9 @@ export function urlPolicyOptionsOf(config: Config): UrlPolicyOptions {
 /**
  * Host 侧出站 URL 准入闸门：判否就地抛 `URL_BLOCKED`，请求根本不发出去。
  *
- * 这是 `lib/url-policy.ts` 的位置——那份判定此前只被自己的测试引用，生产路径上没有任何人
- * 构造过策略对象，等于 Host 侧那道 SSRF 防线一直没有生效（真防线只有 Python 侧
- * guard.py 一道）。两侧都要有：Host 侧判完到子进程真连之间隔着一个进程边界，
+ * 这是 `lib/url-policy.ts` 在生产装配里的构造点——没有这里，那份判定就只剩测试一个
+ * 调用者，Host 侧那道 SSRF 防线形同虚设（真防线只剩 Python 侧 guard.py 一道）。
+ * 两侧都要有：Host 侧判完到子进程真连之间隔着一个进程边界，
  * DNS 记录在这中间被改就能绕过（TOCTOU）。
  *
  * 策略参数里的 `nat64Prefixes` 来自同一枚设置，与 Python 侧共用同一份配置，两边判定同解。
@@ -1510,7 +1520,7 @@ export function createUrlGate(config: Config): (url: string) => Promise<string> 
     const verdict = await policy.verify(url);
     if (!verdict.ok) {
       // 这条文案会进会话日志与模型上下文：模型交进来的地址原样回显，`user:pass@host`
-      // 里的口令就跟着泄露。展示层脱敏，判定与连接仍用原串（F3）。
+      // 里的口令就跟着泄露。展示层脱敏，判定与连接仍用原串。
       throw new SidecarError("URL_BLOCKED", `${redactUrlSecrets(url)}: ${verdict.message}`);
     }
     // 交回归一串，让 sidecar 发出去的与这里判过的是同一个地址。
@@ -1579,28 +1589,20 @@ function registerFetchProvider(ctx: Context, sidecar: SidecarClient, config: Con
     timeoutMs: readers.timeoutMs,
     fetchStrategy: readers.fetchStrategy,
   });
-  if (!provider.available()) {
-    ctx.logger.warn("[dsh-scrapling] 跳过注册 fetch provider：sidecar 尚未可用");
-    return;
-  }
+  // sidecar 未就绪也注册：宿主的 provider 列表按注册面展示（列表不过滤可用性），而歧义判定
+  // 只数 available() 为真的 provider —— 注册一条不可用的不改变内置 web_fetch 的选择结果，
+  // 却让用户在 provider 列表里看得见 scrapling，并知道环境尚未就绪。
   ctx.web.registerFetchProvider(provider);
   ctx.logger.info(
-    `[dsh-scrapling] 已注册 ctx.web fetch provider（id=${PROVIDER_ID}）。` +
-      '内置 web_fetch 要真正走它，部署配置里还需写 fetchProvider: "scrapling"。',
+    provider.available()
+      ? `[dsh-scrapling] 已注册 ctx.web fetch provider（id=${PROVIDER_ID}）。` +
+          '内置 web_fetch 要真正走它，部署配置里还需写 fetchProvider: "scrapling"。'
+      : `[dsh-scrapling] 已注册 ctx.web fetch provider（id=${PROVIDER_ID}；sidecar 尚未就绪，provider 列表可见但暂不可用）。` +
+          '内置 web_fetch 要真正走它，部署配置里还需写 fetchProvider: "scrapling"。',
   );
 }
 
-/**
- * 把本插件注册成 ctx.web 的 search provider，让内置 web_search 走「检索 + 渲染」。
- *
- * 只看 sidecar 是否可用。Tavily 没配 key 仍然注册：让 search() 报 SEARCH_AUTH，
- * 比在可用性阶段静默降级更容易定位配置问题。
- *
- * @param ctx - 宿主上下文
- * @param sidecar - 已握手的 sidecar 客户端
- * @param config - 已解析的设置
- * @param urlGate - 出站 URL 闸门；与 sidecar 共用同一个，两侧才对同一个地址下结论
- */
+/** 取可选的 deepseekAuth 服务；服务缺席或形状不合时回 undefined。 */
 function deepseekAuthOf(ctx: Context): DeepSeekAuthLike | undefined {
   const value: unknown = ctx.get("deepseekAuth");
   return isDeepSeekAuth(value) ? value : undefined;
@@ -1659,7 +1661,11 @@ export interface SurfaceArgs {
   readonly messages?: ScraplingMessages | undefined;
 }
 
-/** 宿主 mcpManager 只在 web-app bundle 装配（CLI/headless 取不到）。可选服务一律 ctx.get 取。 */
+/**
+ * 宿主 mcpManager 挂在 web-app 与 sdk-app 两个组合包里（alpha.3 起 SDK 默认组合也装了它，
+ * 见 deepseek-harness `packages/bundle/sdk-app/cordis.patch.yml`）；base / headless /
+ * sdk-minimal / acp-app 没有。可选服务一律 `ctx.get` 取。
+ */
 interface McpManagerLike {
   register: (name: string, entry: McpRegistrationEntry) => () => void;
 }
@@ -1672,6 +1678,8 @@ interface McpRegistrationEntry {
   url?: string;
   headers?: Record<string, string>;
   toolCallTimeoutMs: number;
+  /** 每次启动尝试的预算；缺省由宿主 schema 给 30s。 */
+  startupTimeoutMs?: number;
   closeTimeoutMs: number;
   reconnect: Record<string, unknown>;
   toolLoading: McpToolLoading;
@@ -1751,14 +1759,83 @@ export async function startMcpSurface(args: SurfaceArgs): Promise<McpServerHandl
 }
 
 /**
- * 按模式装配工具这一层（spec §4.3 的互斥在这里落）：native 注册原生工具，`mcp` 把同一份表
+ * 给一条工具定义挂上常驻指引声明。
+ *
+ * 用展开而不是 `Object.defineProperty`：`guidance` 是只读常量，不像 `timeoutMs` 那样要活视图；
+ * 展开出来的是新对象，builder 返回的那份不被改写（`mcp` 模式复用同一批 builder，别把提示词
+ * 面的字段带进 MCP server 的定义里）。
+ *
+ * @param definition - builder 交出来的定义
+ * @param guidance - 本插件所有工具共用的那一份
+ * @returns 带 `guidance` 的新定义
+ */
+function withUsageGuidance(definition: ToolDefinition, guidance: ToolGuidance): ToolDefinition {
+  return { ...definition, guidance };
+}
+
+/**
+ * 远端两档（`mcp` / `official-mcp`）的常驻段。
+ *
+ * native 档里这段文本挂在每条工具定义的 `guidance` 上，由宿主在「注册可见」时渲染；远端档
+ * 本地没有定义，宿主那条链路无从触发。**只在这两档调用**，两处不会同时注册同一段名。
+ *
+ * `systemPrompt` 经 `ctx.get` 取而不是写进 `inject`：它在宿主组合里始终在场，但这条路径是
+ * 「取不到就不说」的可选增强，不该因为某个精简组合缺它而让整套插件装不上。服务面按结构现认
+ * （`getSectionOrder` + `section` 两个函数）而不做类型断言：这条增强只值这一层检查。
+ * `section()` 自己落在当前 fiber 的层里（`layers.effect`），卸载时随插件一起回收，这里不另包
+ * 一层 effect。
+ *
+ * @param ctx - 装配上下文
+ * @param guidance - 与 native 档同一份声明（段名、位置、文本都取自它）
+ */
+function registerRemoteGuidance(ctx: Context, guidance: ToolGuidance): void {
+  // 函数形态的 text 要一份可见工具名单，远端档说不出这份名单，宁可不注册也不说空话。
+  // 本仓没有任何一条路径会走到这里：`usageGuidanceOf` 只产字符串态，函数态是
+  // ToolGuidance 类型面（`string | 函数`）留的宽度。删掉它 `text` 就收窄不了、也传不进
+  // section；留着又永远量不到，所以按 v8 的约定标成不可达。
+  /* v8 ignore next 3 -- usageGuidanceOf 只产 string 态，函数态到不了远端档 */
+  if (typeof guidance.text !== "string") {
+    return;
+  }
+  const prompt: unknown = ctx.get("systemPrompt");
+  if (!isRecord(prompt)) {
+    return;
+  }
+  const getSectionOrder = fieldOf(prompt, "getSectionOrder");
+  const section = fieldOf(prompt, "section");
+  if (typeof getSectionOrder !== "function" || typeof section !== "function") {
+    return;
+  }
+  const order: unknown = Reflect.apply(getSectionOrder, prompt, [guidance.order]);
+  if (typeof order !== "number") {
+    return;
+  }
+  // `section` 在 ToolGuidance 上可选，但 `usageGuidanceOf` 恒给 "scrapling-usage"，
+  // 后备是类型面留的宽度，运行期到不了。
+  /* v8 ignore next -- usageGuidanceOf 恒给 section，后备分支到不了 */
+  const sectionName = guidance.section ?? "scrapling-usage";
+  Reflect.apply(section, prompt, [
+    {
+      name: sectionName,
+      order,
+      interpolate: false,
+      text: guidance.text,
+    },
+  ]);
+}
+
+/**
+ * 按模式装配工具这一层（三种模式互斥，互斥在这里落）：native 注册原生工具，`mcp` 把同一份表
  * 端给 MCP server，`official-mcp` 两样都不做 —— 只在宿主有 mcpManager 时动态注册官方 server。
  * 模式只在装配时读一次，改完必须重启。
  */
-async function registerSurface(args: SurfaceArgs): Promise<void> {
+async function registerSurface(args: SurfaceArgs, guidance: ToolGuidance): Promise<void> {
   const { config, ctx, depsFor, plan } = args;
   if (config.integrationMode === "mcp") {
     await startMcpSurface(args);
+    // 工具走 MCP 装进宿主，本地一条定义都没有，guidance 无处可挂 —— 同一份摘要自己注册一段，
+    // 否则模型在这一档看不到任何选型规则。
+    registerRemoteGuidance(ctx, guidance);
     return;
   }
   if (config.integrationMode === "official-mcp") {
@@ -1771,6 +1848,10 @@ async function registerSurface(args: SurfaceArgs): Promise<void> {
         command,
         args: [],
         toolCallTimeoutMs: 120_000,
+        // 官方 server 是官方 CLI 起的 Python 子进程：托管 venv 首次冷启要 import
+        // scrapling（含 scrapy / playwright 依赖链），慢机器上贴 30s 不是罕见事。
+        // 显式放宽到 60s；动态注册与 setup 生成的手工条目用同一个值。
+        startupTimeoutMs: OFFICIAL_MCP_STARTUP_TIMEOUT_MS,
         closeTimeoutMs: 5000,
         reconnect: {},
         toolLoading: config.mcpToolLoading,
@@ -1782,6 +1863,8 @@ async function registerSurface(args: SurfaceArgs): Promise<void> {
             config.officialMcpEnabled,
           )}`,
     );
+    // 与 mcp 档同理：工具由官方 server 提供，摘要只能自己注册。
+    registerRemoteGuidance(ctx, guidance);
     return;
   }
   const ready = new Set(plan.ready);
@@ -1790,27 +1873,41 @@ async function registerSurface(args: SurfaceArgs): Promise<void> {
       const deps = depsFor(spec);
       // 墙钟在 builder 里算过一次（`timeoutMs: toolTimeoutOf(settings)`，见 lib/tools.ts），
       // 那一次求值发生在装配时；这里改挂 getter，让 `fetchTimeoutMs` 改完也立即生效。
-      ctx.tools.register(bindLiveTimeout(spec.build(deps), deps.settings));
+      //
+      // `guidance` 与 timeoutMs 分开挂：前者是常量声明（宿主按段名合并），后者是活视图。
+      // 各自都必须在**注册那一刻**就在对象上 —— `ctx.tools.register()` 读的是产物本身。
+      const definition = withUsageGuidance(spec.build(deps), guidance);
+      ctx.tools.register(bindLiveTimeout(definition, deps.settings));
     }
   }
 }
 
+/**
+ * 把本插件注册成 ctx.web 的 search provider，让内置 web_search 走「检索 + 渲染」。
+ *
+ * **始终注册**：sidecar 不可用、或 auto 后端没有任何可用发现路径（未配 key / SearXNG，
+ * 且 searchPublicFallback 为 false）时 available() 为假，宿主的 provider 列表照样列出它、
+ * 歧义判定则不数它 —— 注册一条不可用的不改变内置 web_search 的选择结果。Tavily 没配 key
+ * 仍然算可用：让 search() 报 SEARCH_AUTH，比在可用性阶段静默降级更容易定位配置问题。
+ *
+ * @param ctx - 宿主上下文
+ * @param provider - searchProviderOf 造出的 provider
+ * @param backend - 装配时选中的发现后端（进日志）
+ */
 function registerSearchProvider(
   ctx: Context,
   provider: WebSearchProvider,
   backend: SearchBackend,
 ): void {
-  if (!provider.available()) {
-    ctx.logger.warn(
-      "[dsh-scrapling] 跳过注册 search provider：sidecar 不可用，或 auto 后端没有任何可用发现路径" +
-        "（未配 key / SearXNG，且 searchPublicFallback 为 false）",
-    );
-    return;
-  }
   ctx.web.registerSearchProvider(provider);
   ctx.logger.info(
-    `[dsh-scrapling] 已注册 ctx.web search provider（id=${SEARCH_PROVIDER_ID}, backend=${backend}）。` +
-      '内置 web_search 要真正走它，部署配置里还需写 searchProvider: "scrapling"。',
+    provider.available()
+      ? `[dsh-scrapling] 已注册 ctx.web search provider（id=${SEARCH_PROVIDER_ID}, backend=${backend}）。` +
+          '内置 web_search 要真正走它，部署配置里还需写 searchProvider: "scrapling"。'
+      : `[dsh-scrapling] 已注册 ctx.web search provider（id=${SEARCH_PROVIDER_ID}, backend=${backend}；` +
+          "sidecar 不可用，或 auto 后端没有任何可用发现路径——未配 key / SearXNG 且 " +
+          "searchPublicFallback 为 false；provider 列表可见但暂不可用）。" +
+          '内置 web_search 要真正走它，部署配置里还需写 searchProvider: "scrapling"。',
   );
 }
 
@@ -1957,8 +2054,8 @@ function makeSidecar(options: {
  * 作业后端不可用时把**怎么修**写出来。
  *
  * 这条路径上只少了 scrapling_crawl 一个工具，其余照常注册，所以它不是致命错误；
- * 但宿主那条报错文案会说「装 dsh-tool-jobs」，而那个包通常早就装好了 —— 真正被关掉的
- * 是 host 层的装载条目。照抄这条建议能直接解决。
+ * 宿主报错文案的建议是「load @deepseek-ai/dsh-tool-jobs in its composition」——那个包
+ * 多半早已安装，缺的是宿主层的装载条目（web 组合包把它 disabled），按文案启用装载即可。
  *
  * @param ctx - 宿主上下文（只用于 logger）
  * @param plan - 本次注册计划
@@ -2031,70 +2128,49 @@ function warnScraplingMissing(ctx: Context, plan: ToolPlan, python: PythonChoice
  * @param config - 已由 schemastery 填满默认值的配置
  */
 /**
- * 注册常驻的 systemPrompt 指引段。
+ * 常驻提示词段在每条工具定义上的声明。
  *
- * 指引段按**装配时**的开关与「这个 scope 真注册着哪些工具」现取文本：设置卡关掉某个工具，
- * 或这台机器没装 Chromium（`planTools` 把 render / capture_xhr 跳过了），下一次装配就没有那
- * 一段 —— README 里「关掉某个工具时它的 system prompt 指引段一并消失」说的就是这里。
- * 只判开关不够：降级路径上一个工具都没注册，而模型仍会读到一串点了就报 UNKNOWN_TOOL 的建议。
+ * 段名仍是 `scrapling-usage`，位置仍借 `TOOL_WEB_FETCH`：本插件正是内置 `web_fetch` 的那一套
+ * 替代/补充品，读的人应当在自己的抓取工具旁边看到它，而不是在 prompt 末尾。
  *
- * placement 借 `TOOL_WEB_FETCH`：本插件正是内置 `web_fetch` 的那一套替代/补充品，读的人
- * 应当在自己的抓取工具旁边看到它，而不是在 prompt 末尾。
+ * 为什么挂在 `guidance` 上、不再自己注册一段：「这个 scope 能不能看见某个工具」在 alpha.3 有
+ * 两个答案 —— `ctx.tools.get()` 答的是**根注册表**的入口，而原生根只列入口、PTC 根只列
+ * `run_code`（程序里绑定的这二十个工具全都不在里面）。自己按 `get()` 判可见性，PTC 档会把
+ * 摘要整段吞掉。`guidance` 判的是「查看方作用域的注册项是否解析到这个确切定义」，原生声明、
+ * PTC 程序绑定、`restrict()` 与更近的同名定义四种情况一并覆盖 —— 宿主把这条通道留给
+ * 「早于该规则的既有提示词文本」，本段正是其中之一。
  *
- * 常驻的只是**摘要**：全文在 `registerGuidanceSkill` 注册的那枚虚拟 skill 里。摘要仍按
- * 「一个工具都没注册就整段消失」这同一条判据收口，所以降级装配读不到任何一段文字 —— 那正是
- * 这条判据原本要防的。
+ * 所有工具必须声明**同一份** guidance（同 `section`、同 `order`、同正文）：宿主按段名合并，
+ * 至少一条工具可见才渲染；一条都不可见时整段为空，降级装配因此仍然读不到任何文字。
  *
- * 单独成函数是因为 `apply` 已经顶到 `max-lines-per-function` 的上限，而这一段自成一体：
- * 它只读配置快照、文案表与 skill 注册结果，不参与装配的其余部分。
+ * 正文只是**摘要**：全文在 `registerGuidanceSkill` 注册的那枚虚拟 skill 里。
  *
- * @param ctx - 装配上下文（要 `tools` / `systemPrompt` / `effect`）
- * @param config - 本插件配置（每工具开关从它现取快照）
  * @param messages - 当前语言的文案表
  * @param skillRegistered - 指引全文那枚 skill 是否注册成功（决定要不要加指路句）
+ * @returns 交给每条工具定义的那份 guidance
  */
-function registerUsageSection(
-  ctx: Context & SettingsFace,
-  config: Config,
+export function usageGuidanceOf(
   messages: ScraplingMessages,
   skillRegistered: boolean,
-): void {
-  ctx.effect(
-    () =>
-      ctx.systemPrompt.section({
-        name: "scrapling-usage",
-        order: ctx.systemPrompt.getSectionOrder("TOOL_WEB_FETCH"),
-        // 装配上下文带步骤准入时按准入视图判（受限子代理/条件工具在这一档显形），
-        // 没有准入（rc 线或非步骤装配）时退回注册表 + scope 的既有判据。
-        text: ({ scope, toolSet }) => {
-          const anyVisible =
-            guidanceFor(
-              snapshotFlags(config),
-              (tool) =>
-                toolSet === undefined
-                  ? ctx.tools.get(tool, scope) !== undefined
-                  : toolSet.view(scope).has(tool),
-              messages,
-            ).length > 0;
-          return anyVisible ? usageSummaryOf(messages, skillRegistered) : "";
-        },
-      }),
-    "scrapling: system prompt guidance",
-  );
+): ToolGuidance {
+  return {
+    section: "scrapling-usage",
+    order: "TOOL_WEB_FETCH",
+    text: usageSummaryOf(messages, skillRegistered),
+  };
 }
 
 /**
  * 抢「同一作用域只让一份 `apply` 走注册面」的单实例锁；抢不到就打一行说明并回 false。
  *
- * 为什么需要它：dshmarket 在运行期热装插件时，会在 `<profile>/.dsh-market/` 下造一棵 market 自己
- * 的 Include 子树（条目 id 形如 `mkt-<包>`），把**同一份 host.js** 再挂一次；而 profile 的
- * `dsh.profile.bundles` 那条 bundle 行仍会被宿主按 patch 重新组装。于是同一个进程里 `apply`
- * 跑两遍，注册面（工具 / prompt section / Typert Remote 服务 / skill / MCP）在第二遍全部撞
- * 「同名已注册」而抛错；抛错穿出 `apply` ⇒ 那条 fiber 落 `failed`，用户在插件页看到
+ * 为什么需要它：market 层与 bundle 层可能把**同一份 host.js** 各挂一次（market 运行期热装
+ * 插件时，profile 里会同时出现 market 自己的 Include 子树与 bundle 条目）。于是同一个进程里
+ * `apply` 跑两遍，注册面（工具 / prompt section / Typert Remote 服务 / skill / MCP）在第二遍
+ * 全部撞「同名已注册」而抛错；抛错穿出 `apply` ⇒ 那条 fiber 落 `failed`，用户在插件页看到
  * 「启动失败」。判据与边界见 shared 的 lib/instance-lock 头注释。
  *
- * 「后到者让路」与持久性天然一致：双挂只发生在用户经 market 现场启用插件的那一次会话里
- * （`hot-*.yml` 每次 boot 被 wipe），下一次启动只剩 bundle 层一条，自己就会恢复。锁随那一份的
+ * 「后到者让路」与持久性天然一致：双挂只发生在用户经 market 现场启用插件的那一次会话里，
+ * 下一次启动若只剩 bundle 层一条，状态自己就会恢复。锁随那一份的
  * fiber 卸载自动释放，所以后续装配仍能抢到。
  *
  * 必须放在 `apply` 最前面调用：让路那一份不该起 sidecar、不该建数据目录、不该做任何不可回退的
@@ -2259,31 +2335,35 @@ async function activate(ctx: Context & SettingsFace, config: Config): Promise<vo
     answer,
     attachments,
   });
-  await registerSurface({
-    ctx,
-    config,
-    plan,
-    depsFor,
-    search: searchProvider,
-    env: process.env,
-    messages: localeMessages,
-  });
-
-  // 每工具一句的完整指引（全开 15 条、中文 2.3KB / 英文 2.9KB）注册成虚拟 skill：常驻
-  // systemPrompt 每种会话都要背它，而「什么时候换到哪个工具」只在真动手抓取时才需要。
+  // 每开关一句的完整指引（枚数由 GUIDANCE_KEYS 与 test/messages.test.ts 钉住）注册成虚拟 skill：
+  // 常驻提示词每种会话都要背摘要，而「什么时候换到哪个工具」只在真动手抓取时才需要。
   // 正文在这里按 plan.ready 算好 —— 指的是**装配时真会注册的工具**，所以没装浏览器的机器
-  // 上那枚 skill 里也不会出现 render / capture_xhr 那几句（与摘要段共用同一条判据）。
+  // 上那枚 skill 里也不会出现 render / capture_xhr 那几句。
   //
-  // 返回值决定常驻段要不要加那句「完整指引见 skill」：skill 服务没装载（精简 profile）
+  // 返回值决定常驻摘要要不要加那句「完整指引见 skill」：skill 服务没装载（精简 profile）
   // 或一个工具都没注册时它不注册，此时指路句会把模型指向一个不存在的 skill。
+  //
+  // **必须排在 registerSurface 之前**：摘要正文是每条工具定义上的 `guidance` 常量，
+  // 而 `ctx.tools.register()` 读的就是注册那一刻的对象。先注册后算的话，指路句永远进不了
+  // 已注册的那份 guidance。
   const skillRegistered = registerGuidanceSkill(
     ctx,
     guidanceFor(snapshotFlags(config), (tool) => plan.ready.includes(tool), localeMessages),
     localeMessages.skillDescription,
   );
 
-  // 指引段按**装配时**的开关与「这个 scope 真注册着哪些工具」现取文本（细节见 registerUsageSection）。
-  registerUsageSection(ctx, config, localeMessages, skillRegistered);
+  await registerSurface(
+    {
+      ctx,
+      config,
+      plan,
+      depsFor,
+      search: searchProvider,
+      env: process.env,
+      messages: localeMessages,
+    },
+    usageGuidanceOf(localeMessages, skillRegistered),
+  );
 
   if (config.provideWebFetch.get()) {
     registerFetchProvider(ctx, sidecar, config);

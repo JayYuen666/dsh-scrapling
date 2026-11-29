@@ -321,7 +321,7 @@ describe("上游事实钉桩：本仓代码直接依赖的形状", () => {
   it("反注入清洗丢掉的标签集合与上游实测一致", () => {
     // _sanitized_page 复用上游私有函数，注释里写着「script、display:none、aria-hidden、
     // template、noscript」；svg 也在被丢之列，而 iframe **不在**（text 路径另用 ignore_tags
-    // 兜）。判据来自实测而不是注释：注释会腐，实测结果不会。
+    // 过滤）。判据来自实测而不是注释：注释会腐，实测结果不会。
     expect(facts.noiseTagsActuallyStripped).toStrictEqual(["noscript", "script", "style", "svg"]);
   });
 

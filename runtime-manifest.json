@@ -11,8 +11,8 @@
   "documents": {
     "requirements": "py/documents-requirements.txt",
     "distribution": "pypdf",
-    "version": "7.1.1",
-    "sha256": "a2a9f3b73270bbe9816db704de961a9b517ef9e98e45b2b5c2d847c623a30407"
+    "version": "7.2.0",
+    "sha256": "de0b61a9023cb7ea8347d44e17d715f9064e91c7507d3646f86b282cd696e795"
   },
   "unsupported": {
     "darwin-x64": "not verified on this host",

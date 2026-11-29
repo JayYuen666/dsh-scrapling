@@ -29,6 +29,17 @@ export const DEFAULT_MCP_TOOL_LOADING: McpToolLoading = "eager";
 export const MCP_TRANSPORT_HTTP = "streamable-http";
 export const MCP_TRANSPORT_STDIO = "stdio";
 
+/**
+ * 官方 stdio server 的启动预算。
+ *
+ * 宿主 mcpManager 的 schema 默认 30s（`ServerEntrySchema`），`dsh-mcp-client` 的
+ * `startupTimeoutMs` 没有默认值（缺省交给底层连接）。官方 `scrapling-mcp` 是 Python 子进程：
+ * 托管 venv 首次冷启要 import scrapling 与它的依赖链，慢机器上贴 30s 不是罕见事。
+ * 这里给 60s，并且**动态注册与 setup 生成的手工条目用同一个值** —— 两条路各写一个数，
+ * 「动态注册能用、手工条目起不来」就会成一条只有用户会遇到的差异。
+ */
+export const OFFICIAL_MCP_STARTUP_TIMEOUT_MS = 60_000;
+
 /** token 只走环境变量：写进 profile 等于把它交给每个能读那个文件的人。 */
 export const MCP_TOKEN_ENV = "DSH_SCRAPLING_MCP_TOKEN";
 
@@ -41,15 +52,15 @@ export const MCP_CLIENT_PACKAGE = "@deepseek-ai/dsh-mcp-client";
  * npm 的 `latest` 比宿主线还旧（`0.0.1-rc.1`），而客户端对宿主各包的 peer 是**逐字同版**——
  * 版本差一个预发布就装得上、永不生效，所以这里不写 `latest`，也不写范围。
  *
- * 默认值跟开发基线走：`0.2.3-alpha.2`。当前支持窗口是 `^0.2.3-alpha.2` 单线，
- * npm 的 `alpha` 标签才是这一支（`latest` 仍停在 rc.5）。rc.5 与 rc.1 留在放行名单里，
+ * 默认值跟开发基线走：`0.2.3-alpha.3`。当前支持窗口是 `^0.2.3-alpha.3` 单线，
+ * npm 的 `alpha` 标签才是这一支（`next` 停在 rc.5，`latest` 更旧）。rc.5 与 rc.1 留在放行名单里，
  * 只服务被 `allow-version` 显式放行的旧 profile（见下）。
  */
-export const MCP_DEFAULT_CLIENT_PIN = "0.2.3-alpha.2";
+export const MCP_DEFAULT_CLIENT_PIN = "0.2.3-alpha.3";
 
 /** 客户端允许的钉法：本包宿主窗口覆盖到的每个宿主预发布的同版客户端，或 npm 的 `next` 标签。
  *
- *  当前宿主窗口是 `^0.2.3-alpha.2`，默认那一份就是窗口下界。rc.5 与 rc.1 留在名单里，
+ *  当前宿主窗口是 `^0.2.3-alpha.3`，默认那一份就是窗口下界。rc.5 与 rc.1 留在名单里，
  *  理由是另一条路径：旧 profile 里的宿主被装载门拒掉之后，用户可以走显式风险授权
  *  `dsh plugin allow-version` 把它放进来；放进来之后，这个宿主仍按字面 peer 拒绝装载不匹配
  *  的客户端，它要的客户端就是同版 `0.2.2-rc.5` / `0.2.2-rc.1`。名单不为「窗口内」服务，为

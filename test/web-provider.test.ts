@@ -158,6 +158,49 @@ describe("available", () => {
   });
 });
 
+/**
+ * ready 在 WebFetchProvider 上是可选方法：用例共用同一道收窄，缺实现时点名抛，
+ * 而不是让 TS2722 的「possibly undefined」顶住整份测试。
+ */
+function requireReady(provider: {
+  ready?: (route: string | undefined) => Promise<boolean>;
+}): (route: string | undefined) => Promise<boolean> {
+  if (provider.ready === undefined) {
+    throw new Error("fetch provider must implement ready()");
+  }
+  return provider.ready;
+}
+
+describe("ready", () => {
+  it("与 available 同解：sidecar 没起来时答 false，而且不发任何请求", async () => {
+    // ready 与 available 是同一份本地判据的两面：宿主拿 ready 给内置 web_fetch 装
+    // 可见门，拿 available 做 provider 列表与歧义判定。实现若偷偷发请求，这里同一条
+    // 「记下并抛」的替身会把它点出来。
+    const requested: string[] = [];
+    const sidecar = fakeSidecar({
+      alive: false,
+      call: (method): Promise<unknown> => {
+        requested.push(method);
+        throw new Error("ready() 不该发请求");
+      },
+    });
+    const ready = requireReady(createWebFetchProvider(makeDeps({ sidecar })));
+    await expect(ready(undefined)).resolves.toBe(false);
+    expect(requested).toStrictEqual([]);
+  });
+
+  it("握手过且有 scrapling 才答 true；活着但没有 scrapling 时答 false，路线 id 不参与判定", async () => {
+    const readySidecar = fakeSidecar({ alive: true, caps: capabilities(true, true) });
+    const ready = requireReady(createWebFetchProvider(makeDeps({ sidecar: readySidecar })));
+    await expect(ready(undefined)).resolves.toBe(true);
+    await expect(ready("deepseek-official")).resolves.toBe(true);
+    const bareSidecar = fakeSidecar({ alive: true, caps: capabilities(false) });
+    const bare = requireReady(createWebFetchProvider(makeDeps({ sidecar: bareSidecar })));
+    await expect(bare(undefined)).resolves.toBe(false);
+    await expect(bare("deepseek-official")).resolves.toBe(false);
+  });
+});
+
 describe("fetch", () => {
   it("auto 的静态正文有 500 字符时只调用 fetch", async () => {
     const methods: string[] = [];

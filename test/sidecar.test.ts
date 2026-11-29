@@ -222,7 +222,7 @@ const drainedFrames: string[] = [];
  *
  * 用例结尾那句 `await client.dispose()` 只在自己没抛错时才跑到：断言一红，假 handle、
  * 计时器与（那组真进程用例的）Python 子进程就留给后面的用例和 CI 的进程树。登记之后由
- * 下面的 `afterEach` 兜住。`dispose()` 自己有 `#stopped` 判重，两处都调没有副作用，
+ * 下面的 `afterEach` 接手清理。`dispose()` 自己有 `#stopped` 判重，两处都调没有副作用，
  * 所以用例内那句照旧保留 —— 有几条断言的就是「调完之后再调仍然安静」。
  *
  * @param runtime - 交给客户端的 runtime 上下文（这里是假 ctx 或真 ctx）
@@ -475,9 +475,9 @@ describe("sidecar client 与假 runtime", () => {
     await client.dispose();
   });
 
-  it("select/locate/links 的 url 只当基准：不过 DNS/私网判定（J2）", async () => {
+  it("select/locate/links 的 url 只当基准：不过 DNS/私网判定", async () => {
     // extract 的 html 是调用方自己给的，url 只是解析相对链接的基准；为它做一次主机
-    // 解析会把一个纯本地操作变成需要联网、还会被私网拦截的操作（F2）。
+    // 解析会把一个纯本地操作变成需要联网、还会被私网拦截的操作。
     const seen: string[] = [];
     const sent: (Record<string, unknown> | undefined)[] = [];
     const spawned: SpawnedHandle = { count: 0 };
@@ -517,7 +517,7 @@ describe("sidecar client 与假 runtime", () => {
     await client.dispose();
   });
 
-  it("select 帧上若另带 sitemapUrl/feedUrl，这两个仍要过闸门（J2）", async () => {
+  it("select 帧上若另带 sitemapUrl/feedUrl，这两个仍要过闸门", async () => {
     // 只有顶层 url 是「基准」；其它 URL 字段一律是 sidecar 会真去请求的目标。
     const spawned: SpawnedHandle = { count: 0 };
     const client = makeClient(
@@ -1012,7 +1012,7 @@ describe("sidecar client 与假 runtime", () => {
       },
     });
     await client.ensureStarted();
-    // stderr 的 data 监听没有再包一层：#log 兜不住这一抛就是未捕获异常。
+    // stderr 的 data 监听没有再包一层：#log 接不住这一抛就是未捕获异常。
     spawned.last?.stderr.push("bridge: 一行诊断\n");
     await delay(0);
     // 回帧路径里也有 #log（坏帧与未知 id），一句打印的 bug 不该让进程收摊。

@@ -304,7 +304,8 @@ function main() {
  * @returns 是否作为主模块运行
  */
 export function invokedAsScript() {
-  const [, argvPath] = process.argv;
+  // argv[1] 在被 import 时不存在；用 at(1) 让类型如实表达「可能没有」，而不是解构出 string 再判 undefined。
+  const argvPath = process.argv.at(1);
   if (argvPath === undefined) {
     return false;
   }

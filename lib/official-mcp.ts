@@ -1,6 +1,6 @@
 // lib/official-mcp.ts —— 官方 scrapling-mcp 的接入配置生成与风险闸门。
 //
-// 这一层只产文本：本插件不改写、不删除、也不自动应用别人 profile 里的条目（spec §4.3）。
+// 这一层只产文本：本插件不改写、不删除、也不自动应用别人 profile 里的条目。
 // 官方 server 走自己的进程与状态，不经本插件的 URL 守卫，所以它必须同时拿到
 // `officialMcpEnabled` 与 setup 的 `--accept-risk` 才会被生成出来。
 
@@ -13,6 +13,7 @@ import {
   MCP_SERVER_NAME,
   MCP_TRANSPORT_STDIO,
   DEFAULT_MCP_TOOL_LOADING,
+  OFFICIAL_MCP_STARTUP_TIMEOUT_MS,
 } from "./mcp-contract.ts";
 import type { McpToolLoading } from "./mcp-contract.ts";
 
@@ -161,8 +162,7 @@ export function officialMcpPlan(options: OfficialMcpOptions): OfficialMcpPlan {
     );
   }
   const command = officialMcpBinary(options.dataDir);
-  // patch 从这几个字段派生，而不是各写一遍：`args` 先前在返回值与 patch 文本里各有一份字面量，
-  // 官方 server 一旦需要参数（transport / dataDir），改一处就会与另一处漂移，而 patch 才是
+  // patch 从这几个字段派生，而不是各写一遍：两份 `args` 字面量迟早漂移，而 patch 才是
   // 用户真正应用的那份。这里用 JSON.stringify 落 `[]` / 带引号的参数数组 —— 形态与 YAML 的
   // 流式序列一致，且字符串会按 JSON 规则转义（YAML 1.2 的流式集合是 JSON 的超集）。
   const args: readonly string[] = [];
@@ -182,6 +182,9 @@ export function officialMcpPlan(options: OfficialMcpOptions): OfficialMcpPlan {
       `        transport: ${MCP_TRANSPORT_STDIO}`,
       `        command: ${yamlScalar(command)}`,
       `        args: ${JSON.stringify(args)}`,
+      // 与动态注册用同一个值（见 mcp-contract 的说明）：官方 server 是 Python 子进程，
+      // 托管 venv 冷启在慢机器上会超过客户端那条 30s 默认预算。
+      `        startupTimeoutMs: ${String(OFFICIAL_MCP_STARTUP_TIMEOUT_MS)}`,
       "        failOnStartupError: true",
       `        toolLoading: ${options.toolLoading ?? DEFAULT_MCP_TOOL_LOADING}`,
       "",

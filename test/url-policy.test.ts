@@ -345,21 +345,15 @@ describe("默认 dns 解析器", () => {
     expect(reasonOf(verdict)).toBe(PRIVATE);
   });
 
-  it("不注入 resolve 时走 node:dns，遇解析不了的主机一律拒绝", async () => {
+  it("不注入 resolve 时走 node:dns，解析不了的主机也给得出结论且主机名原样保留", async () => {
     const policy = createUrlPolicy({ maxUrlLength: 2048 });
-    // 只断言「被拒」，不断言 reason。解析不了的域名在带通配解析器的网络里会拿到一个
-    // 合成地址而不是 NXDOMAIN —— 本机实测 `.invalid` 落到 198.18.0.0/15，reason 于是
-    // private-address 而非 resolve-failed。两者都判否，安全语义一致；把 reason 钉死等于
-    // 把用例绑死在运行它的网络形状上。resolve-failed 那条由注入 reject 的 resolve
-    // 确定性地覆盖，不碰真实 DNS。
     // 判据只到「能给出结论」为止，刻意不断言放行与否：这台机器开着 fake-ip，解析器给**所有**
     // 主机名都回一个合成地址，连 .invalid 也解析得出来，于是走不放行那条路是正确行为。
-    // 断言「解析不了就拒」等于把用例绑死在运行它的网络形状上——而带通配解析器的网络里没有
-    // 「解析不了」这回事。resolve-failed 那条由注入 reject 的 resolve 确定性覆盖。
+    // 断言「解析不了就拒」等于把用例绑死在运行它的网络形状上——带通配解析器的网络里没有
+    // 「解析不了」这回事；被拒时也不能钉 reason，同一个域名会落到 private-address 而不是
+    // resolve-failed。resolve-failed 那条由注入 reject 的 resolve 确定性覆盖，不碰真实 DNS。
     const verdict = await policy.verify("http://this-host-does-not-exist.invalid/");
-    // 放行时主机名必须原样保留（没有被悄悄换成别处）；被拒时不断言 reason——通配解析器
-    // 网络里同一个域名会落到 private-address，而不是 resolve-failed。resolve-failed 那条
-    // 由注入 reject 的 resolve 确定性覆盖（见上一节）。
+    // 放行时主机名必须原样保留（没有被悄悄换成别处）。
     const hostWhenAllowed = verdict.ok
       ? allowedUrl(verdict).hostname
       : "this-host-does-not-exist.invalid";

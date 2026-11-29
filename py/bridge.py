@@ -55,7 +55,7 @@ if TYPE_CHECKING:
 # 管道在 Windows 上默认走本地 ANSI 代码页；`LC_ALL=C` 配上 `PYTHONUTF8=0` 这类环境
 # 也会让它们退成 ascii —— 那时 emit 里的非 ASCII 正文会抛 UnicodeEncodeError，而
 # worker 把它当请求异常吞掉，调用方拿不到任何响应，只能等到超时。
-# backslashreplace 兜住另一个方向：json.loads 能把 "\ud800" 解成孤立代理项，严格编码
+# backslashreplace 处理另一个方向：json.loads 能把 "\ud800" 解成孤立代理项，严格编码
 # 会让整帧写不出去，替换成转义文本至少留下可读的痕迹。
 # 用 getattr 取 reconfigure：被重定向成 io.StringIO 的流没有这个方法（测试与嵌宿主都可能
 # 这么做），缺了它不该让整个 sidecar 起不来。
@@ -467,7 +467,7 @@ def _drain_before_exit(timeout: float = 5.0) -> None:
 
     点名只覆盖队列里的帧：已经出队、正在 handler 里跑的请求没有一处集中的登记面，要命名
     它们就得在 worker 的热路径上加簿记，这比一条关机日志不值。那一路的后果由
-    `_shutdown_crawls` / `_shutdown_sessions` 的有界关闭兜住（宿主侧等的是帧，不是关闭）。
+    `_shutdown_crawls` / `_shutdown_sessions` 的有界关闭负责清理（宿主侧等的是帧，不是关闭）。
 
     :param timeout - 最长等待秒数
     """
@@ -513,7 +513,7 @@ def read_loop() -> int:
     # 必须按块读（read1），既不能用 read(65536)，也不能用 readline()。
     # BufferedReader.read(n) 的语义是「读满 n 字节或遇到 EOF」：宿主只要保持管道开着
     # （而常驻进程本来就该一直开着），它就会一直等下去，第一个请求永远进不来。
-    # 实测踩过：批量发完立刻 close stdin 的探针能过，逐帧交互的客户端会挂死。
+    # 批量发完立刻 close stdin 的探针能靠这条语义侥幸通过，逐帧交互的客户端会挂死。
     # readline() 则把整行读进内存**才**交回来：宿主侧 FrameSplitter 在
     # MAX_FRAME_BYTES 处增量截断，这里若等整行，一个不带换行的超长写入仍会把无界字节
     # 吃进内存（两侧同解的对称性缺口）。read1 有多少给多少，配合自建的 pending

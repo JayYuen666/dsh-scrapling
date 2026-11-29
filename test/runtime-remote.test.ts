@@ -21,7 +21,7 @@ import { installRuntimeRemote, ScraplingRuntimeService } from "../lib/runtime-re
 import type { RuntimeJobs, RuntimeRemoteDeps } from "../lib/runtime-remote.ts";
 import { RUNTIME_PACKS, RUNTIME_REMOTE_NAMESPACE } from "../lib/runtime-shape.ts";
 import { RUNTIME_DESCRIPTORS, createRuntimeReader } from "../src/runtime-reader.ts";
-import type { RemoteHost } from "../src/runtime-reader.ts";
+import type { RemoteHost } from "@jayyuen66/dsh-plugin-shared/client";
 
 const created: string[] = [];
 const CORE = "core";
@@ -189,7 +189,7 @@ function fakeJobs(
     },
     get: (id: JobId): JobView => {
       if (forgotten) {
-        // 宿主对陌生 id 的说法：jobs-local src/index.ts:399-400。
+        // 宿主对陌生 id 的说法：`dsh-jobs-local` 的 `get()` 抛出 unknown job。
         throw new Error(`unknown job ${String(id)}`);
       }
       if (options.getThrows === true) {
@@ -546,7 +546,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
 
   it("注册表已不认识那条作业时放行下一次安装，并把陈旧的作业读数丢掉", async () => {
     // 缺席与读失败不是一回事：宿主会在 remove() 与作业服务销毁时摘掉记录
-    // （@deepseek-ai/dsh-jobs-local src/index.ts:340-343、:674-682），此后 get() 抛
+    // （`dsh-jobs-local` 的 remove() 与销毁路径），此后 get() 抛
     // unknown job。把这种抛错当「还在跑」会让安装按钮永久 500。
     const jobs = fakeJobs();
     const ctx = new Context();
@@ -1104,8 +1104,8 @@ describe("客户端读取器", () => {
   });
 
   it("回包里的包状态不在取值域时判坏，卡片拿不到没配译名的状态串", async () => {
-    // #186 那条建议要在 `packStateKey` 里加白名单；这里钉住为什么不需要：域外状态在
-    // 读取器的 zod 校验就被拒，永远走不到拼译名键的那一步。
+    // `packStateKey` 不需要再加白名单：域外状态在读取器的 zod 校验就被拒，
+    // 永远走不到拼译名键的那一步。
     const reader = createRuntimeReader(
       hostOf({
         namespace: namespaceStub({

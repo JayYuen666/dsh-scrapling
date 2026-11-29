@@ -21,7 +21,7 @@ import type {
   WebSearchResult,
   WebSearchSource,
 } from "@deepseek-ai/dsh-web";
-import { isRecord } from "@jayyuen66/dsh-plugin-shared/lib/record";
+import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import type { Reader } from "./config-reader.ts";
 import { DeepSeekRateLimiter, deepseekReady, discoverDeepSeek } from "./deepseek-search.ts";
 import type { DeepSeekAuthLike } from "./deepseek-search.ts";
@@ -783,6 +783,11 @@ export function createWebSearchProvider(deps: SearchProviderDeps): ScraplingSear
   const rateLimiter = new DeepSeekRateLimiter();
   return {
     id: SEARCH_PROVIDER_ID,
+    title: "Scrapling",
+    description: {
+      en: "Search through configurable discovery backends (Tavily, Brave, Serper, SearXNG, DeepSeek), then read the top results with Scrapling's static-first fetch strategy.",
+      zh: "检索走可配置的发现后端（Tavily、Brave、Serper、SearXNG、DeepSeek），前几条结果按 Scrapling 静态优先的策略抓回正文。",
+    },
 
     /**
      * 本地可用性判断。契约要求**不得发网络请求**，所以只看 sidecar 是否握手成功。

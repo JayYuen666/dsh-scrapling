@@ -6,6 +6,62 @@
 标准六类之外的小节（本仓的 `Boundaries` 收各版本的验证范围与能力边界，即哪些平台/档位真跑过、
 哪些只到本地夹具为止）。
 
+## 0.2.0
+
+### Added
+
+- **问答前的模型目录预校验**：`ctx.llm` 提供 `listModels` / `isModelInCatalog`（alpha.3）时，先用目录核 `answerProvider/answerModel`；目录非空且明确不含该模型时报 `ANSWER_MODEL_UNKNOWN` 并点名 `provider/model`，不再打一次注定失败的请求。目录为空、取不到或探测抛错都照常发请求（宿主原文：目录成员资格是参考性的，不控制路由）；结论按路由缓存，同一进程不重复查目录。
+- **官方 MCP 条目的 `startupTimeoutMs: 60000`**：动态注册与 `setup` 生成的手工条目共用 `OFFICIAL_MCP_STARTUP_TIMEOUT_MS`。官方 server 是托管 venv 起的 Python 子进程，冷启要 import scrapling 的依赖链，宿主默认的 30s 在慢机器上会先到期。
+
+### Changed
+
+- **构建编排全部迁到 shared 的四个切面，本仓不再自带 `build-helpers.ts`。** `build-host.ts` / `build-client.ts` / `build-cli.ts`（330 行）连同 559 行的 helper 换成三份薄脚本 `build-host.mjs` / `build-client.mjs` / `build-cli.mjs`：入口、产物名、生成头、外置清单由本仓声明；输出校验、`moduleIds` 结构检查、依赖段外部化与原子写盘全部由 `@jayyuen66/dsh-plugin-shared/lib/build-{host,client,artifacts}` 承担。`tsconfig.build-scripts.json` 给三份 `.mjs` 开 `checkJs`，`build-*.d.mts` 供测试带类型导入。
+- **`host.js` 不再内联 shared。** 旧脚本用 `externalNames.delete("@jayyuen66/dsh-plugin-shared")` 把 shared 整包打进产物，理由是「shared 把宿主包声明成 dependencies，hoisted profile 会物化第二份并分裂 `TOOL_RUNTIME_SCHEDULER` 的 Symbol 身份」。该理由自 shared 0.1.3 起已不成立（`dependencies` 只剩无状态的 `@deepseek-ai/dsh-fs-patch`），八仓 external shared 后已在宿主 0.2.3-alpha.3 实测跑通。现在 shared 按依赖段外部化，`./tool` 由 `toolImportTransform` 拆成 `internal/tool/<module>` 的具名外部导入（`dist/tool-map.json` 是改名表）：同一进程只保留一份 shared 模块实例。产物里不再出现 `isRecord` 一类 shared 实现正文。
+- **`minify` 改为对象档 `{ compress: true, mangle: { reserved: ["request", "_request"] } }`**（需 shared 0.3.1 起新增的 `MinifyOption` / `MangleTuning`）。宿主 Typert 网关在没有 strict 定义时按 `Function.prototype.toString` 读 Remote 方法的参数名当 wire 名，所以 `installPack` 的 `request` 必须留在原名上；`mangle.reserved` 只挡「不许改名」，其余标识符照压。实测宿主产物 compress-only 250,106 → 206,441 B（raw）、70,593 → 63,028 B（gzip），与完全不保留名单的 206,188 / 63,712 只差 253 字节。`test/build-signature.test.ts` 继续按字面钉四个方法的 wire 名——reserved 漏补一个名字时它会先红。
+- **三张产物都不再入库。** `host.js` / `client.js` / `bin/dsh-scrapling.mjs` 全部由 `npm run build`（`prepack` 同一条链）生成；`.gitignore` 补 `/bin/` 与 `/.tmp/`，`bin/dsh-scrapling.mjs` 从索引移除（磁盘文件保留，`chmod 0755` 由构建脚本补）。`test/artifact-freshness.test.ts` 改成条件判据：磁盘上存在就必须与内存构建逐字节一致，不存在则显式 skip —— 干净检出里「没有产物」是正常态，「有但陈旧」才是缺陷。
+- **`bin` 产物的宿主包内联判据从文本扫描改成结构化断言。** 旧 helper 的 `assertNoHostPackageInlined` 在产物文本里找痕迹；新脚本按 `buildHostEntries` 交回的 `inlinedModules`（rolldown 的 `moduleIds`）逐个判 `node_modules/@deepseek-ai/`，命中即构建失败，与压缩档位无关。
+- **`MCP_SERVER_VERSION` 与包版本对齐 `0.2.0`**（此前停在 `0.1.18`，`publish-manifest` 的版本同值判据因此红）。
+- **宿主基线抬到 `dsh 0.2.3-alpha.3`**（Node 地板不变 `^24.22.3 || >=26.13.1`）：devDependencies 全族对齐 alpha.3，`engines.dsh` 与 dsh 家族 peer 同窗口收到 `^0.2.3-alpha.3`；MCP 客户端默认钉版（`MCP_DEFAULT_CLIENT_PIN`）与 doctor 的放行名单对齐 alpha.3，`bin/dsh-scrapling.mjs` 随新常量重建。
+- **工具扩展接口随宿主迁移到根注册表**：`@deepseek-ai/dsh-tool-executor-native` 改名 `@deepseek-ai/dsh-tool-registry-native`（devDependencies 同步，shared 侧的类型来源 `dsh-tool-executor-ptc/types` 同步改名 `dsh-tool-registry-ptc/types`）；常驻指引段改挂在每条工具定义的 `guidance` 上（`section` / `order` / 文本三样），`inject` 随之去掉 `systemPrompt` —— 详见 Fixed 第一条。
+- **shared 经 catalog 抬到 `^0.3.1`**：运行期入口收敛为 `./tool` / `./client`，本仓导入全部迁移。客户端产物只按 `dsh.client.external` 的精确子路径外置 shared 的 `/client` 行，其余 shared 子路径内联（客户端不取 `/tool`，因此不经 `toolImportTransform`；host 侧的内联取消见本版 Changed 第二条）。本地 `escapeRegExp` 副本删除，改用 shared 的实现；`isRecord` / `fieldOf` / `asText` 等统一从 `./tool` 取，Remote 读取器接入 `parseOrThrow` / `remoteMounterOf`。devDependencies 补 `@deepseek-ai/dsh-fs-patch`（只给 shared 类型面用；宿主以普通依赖携带它，本包不设 peer）。
+- **ctx.web 的两个 provider 补齐宿主新面**：fetch provider 实现 `ready()`（与 available 同解；宿主拿它给内置 web_fetch 装可见门），两个 provider 声明 `title` / `description` 供 provider 列表展示。
+- **两个 web provider 改为始终注册**：sidecar 未就绪（或 auto 发现路径全无）时也注册，只是 available() 为假——宿主的 provider 列表按注册面展示、歧义判定只数可用的 provider，注册一条不可用的不改变内置 web_fetch / web_search 的选择结果，却让列表里看得见 scrapling。
+- 宿主客户端运行时升到 React 19（本仓客户端只用 `createElement` 与既有 hooks，无需代码改动；真宿主里的控制台复验属于发布前的实机回路）。
+- **文档改版：配置说明收归设置卡，README 与详情文档瘦身并配图。** 每枚设置卡旋钮的说明本来就长在卡上（`src/settings-fields.ts` 的双语 hint，语言跟随宿主），README 不再维护第二份会过期的旋钮表——「Settings」节只留生效时机（热改 vs 要重启）与部署级旋钮表。Proxies / Security / Data-and-privacy / Known boundaries 压缩到要点，FAQ 删除（答案本就分散在对应章节），MCP 章节减半但保留全部语义句。`docs/DETAIL.md` / `docs/DETAIL.zh.md` 重写为概览形态，嵌入四张手绘 SVG（架构图与工具选型流程，各出中英两份，`docs/images/` 下随包发布；宿主详情页对文档旁的相对图片按扩展名取件，SVG 在支持列）并自适应明暗主题。`test/readme-parity.test.ts` 的判据随之换轴：删掉「卡片表恰是 volatile 面」与「每枚旋钮在两份 README 可发现」，改为「每枚 volatile 键在卡片字段表里有非空双语 hint」（卡片完整性归门禁）加「每枚部署级键在两份 README 可发现」（README 只对卡上没有的键负责）；新增「DETAIL 引用的每张图存在、是宿主支持的格式、且不逃出 docs/」判据。README 双语各从约 79KB / 74KB 降到 41KB / 36KB。
+- 文档与注释纠偏：宿主超时判据现读 `exec.definition?.timeoutMs`（alpha.3），`mcpManager` 的覆盖范围改为「web-app 与 sdk-app 两个组合包」，`test/loader-composition.test.ts` 里的错误码名从 `TOOL_EXECUTOR_UNAVAILABLE` 改为 `TOOL_REGISTRY_UNAVAILABLE`。
+- 去掉 `@deepseek-ai/dsh-fs-patch` 的 peer 声明（源码、`host.js`、`client.js` 与 `bin` 都不引用它；shared 自己以普通依赖带着它，devDependencies 保留给类型面，单仓安装与 CI 形状不变）。
+
+### Fixed
+
+- **PTC 档里常驻指引整段消失**：`tool-registry-ptc` 的根只把 `run_code` 交给 `ctx.tools.get()`（`getAll()` 也只列它），旧实现按 `ctx.tools.get(名字, scope)` 判「这个 scope 看得见哪些工具」，于是在 `web-app/presets/ptc.patch.yml` 那一档里摘要恒为空。常驻段迁到每条工具定义的 `guidance`，可见性改由宿主 `ToolsService.guidanceText` 读注册层判定 —— 原生声明、PTC 程序绑定、`restrict()` 与更近同名定义四种情况一并覆盖。
+- **`mcp` / `official-mcp` 两档的常驻段补回**：这两档工具由 MCP 装进宿主，本地没有定义可挂 `guidance`，摘要改由插件直接注册同一段（`ctx.get("systemPrompt")` 取不到就不说）；两处不会同时注册同一段名。
+- **`build:cli` 仍指向已删除的 `build-cli.ts`**：三份脚本改名后这一行没跟着改，`npm run build:cli` 会以 `MODULE_NOT_FOUND` 失败。门禁只跑 `build` 与 `build:client`，不校验脚本名指向的文件是否存在，所以构建、测试与打包全绿也发现不了。
+- **五份门禁脚本的 `argv[1]` 守卫在整仓 lint 下判红**：`const [, argvPath] = process.argv` 被推成 `string`，`argvPath === undefined` 于是成了「无重叠比较」，而单文件扫描又不报——判据跟着扫描范围漂移。改用 `process.argv.at(1)`（类型是 `string | undefined`）后语义不变、判定消失。`test/install-probe.mjs` 的 `promisify(execFile)` 属于另一类：规则在无 program 的 `.mjs` 上选错了重载，改由 shared 的 `UNTYPED_SCRIPT_OVERRIDES` 豁免（见 shared 0.3.1），同文件在 tsc 下 0 错。
+- **文档与注释按新构建面对齐**：`README.md` / `README.zh-CN.md` 的 Node 前提不再声称构建入口是 `.ts` 且依赖类型剥离，开发章节补上「编排在 shared 四个切面、三份产物都不入库」；`THIRD_PARTY_NOTICES.md`、`cli-main.ts`、`oxfmt.config.ts` 里的 `build-*.ts` 引用改 `.mjs`；`oxlint.config.ts` 里「构建脚本已转成 `.ts`、`.mjs` 豁免对它们不成立」那段说明改回现状（`.mjs` 两个 scope 都命中）。
+- **覆盖率门禁挡在两条运行期到不了的分支与一份纯类型模块上**：`registerRemoteGuidance` 的 `typeof guidance.text !== "string"` 与 `guidance.section ?? "scrapling-usage"` 两处——前者是 `ToolGuidance` 类型面（`string | 函数`）留的宽度、`usageGuidanceOf` 只产字符串态，后者恒有 `section`；两处按仓内既有先例标 `/* v8 ignore next -- 理由 */`。另外三条防御早退（缺 `getSectionOrder`、缺 `section`、`getSectionOrder` 返回非数字）补了装配级用例：走 official-mcp 档且开关关着，不碰任何子进程，判据落在「section 有没有被调用」。`lib/config-reader.ts` 只有一条 `export type Reader`、运行期零语句，从覆盖率分母排除（`coverage.exclude` 逐字抄 shared 基线八条 + 这一条，传 exclude 会整体替换基线）。修完四项 100%，`npm run check` 整链绿。
+
+### Security
+
+- **新增 `SECURITY.md`**：私密漏洞上报入口、受支持版本口径、范围内/外清单与 MCP 端点的加固说明——回应 Scorecard 的 SecurityPolicy 一项。
+- **Scorecard 的 OSV 扫描点名了 9 个漏洞公告，本轮修掉 2 个**：`opentelemetry-api` 1.45.1 → 1.45.2（GHSA-mf5v-w3w3-f6cg，traceparent 解析二次方复杂度 DoS）与 `soupsieve` 3.0.4 → 4.1.3（GHSA-mmhr-3c5m-f64f，后代选择器多项式 DoS）——两枚都是纯 Python 单 wheel，哈希取自 PyPI；dev venv 本就松解析到 soupsieve 4.1.3 并跑通全套契约测试，出货组合经 runtime-closure job 的 `--require-hashes` 安装验证。剩余 7 条公告全部指向 `hono` 4.13.14（`@modelcontextprotocol/sdk` 1.32.2 的传递依赖，修复版 4.13.16+ 在 SDK 自己声明的 `^4.11.4` 范围内）——抬它需要动根真源的 overrides 表，归用户决定。
+- **CI 里三行 `pip install --upgrade pip` 删除**：venv 自带的 pip 足以执行 `--require-hashes` 安装，升级 pip 本身是一次无钉版的第三方拉取（Scorecard 的 PinnedDependencies 以 pipCommand/npmCommand not pinned by hash 点名）。Dependabot PR 的依赖审查改为跳过（其受限 token 对审查 API 一律 403，实测 run 46184481727）。
+- **全量依赖审计后的两枚补漏**：`certifi` 2026.10.23 → 2026.11.20（CA 根证书库刷新；sidecar 的 TLS 信任来自 certifi，是运行时钉版里唯一与 scrapling API 无耦合、可独立抬升的一枚），`pypdf` 7.1.1 → 7.2.0（documents 能力包与 dev 钉版、`runtime-manifest.json` 的 requirements 文件哈希、双语 README 与 THIRD_PARTY_NOTICES 同步）。其余 22 枚落后的运行时 wheel 属刻意的 scrapling 0.5.1 验证组合冻结——其中 patchright/playwright 必须成对动、pyee 14→16 是 playwright 的传递依赖大版本，整体抬升需重新生成哈希并按契约探针重验，归发布级决定。
+- **五处 workflow `uses:` 钉版抬到最新**：`github/codeql-action` v4.39.3 → v4.39.5（init / analyze / upload-sarif 三行），`ossf/scorecard-action` v2.5.0 → v2.6.0，`actions/dependency-review-action` v5.0.0 → v5.0.1（SHA 经 `git ls-remote` 的 annotated 解引用逐个取得，轻量 tag 取其引用对象）。根上 `upgrade-actions --check` 对本仓清零。Code Scanning 里五条 PinnedDependencies 告警的行号与 HEAD 的实际内容不符（那几行已是 SHA 钉版或 `run:` 块），属陈旧扫描结果，下次 Scorecard 运行会自行清除。
+
+- **依赖升级（逐枚核对过上游最新）**：`fs-native-extensions` 1.5.4 → 1.5.5（安装锁的原生 tryLock），`fast-check` 4.10.3 → 4.11.0（属性测试）；Python 开发工具 `ruff` 0.17.0 → 0.17.6、`mypy` 2.4.0 → 2.4.1、`coverage` 7.16.2 → 7.17.5（requirements-dev 的钉版注释写明升级是显式动作——本轮即按此跑通全链，零新违规）。`@modelcontextprotocol/sdk` 1.32.2、`ipaddr.js` 2.5.0 与运行时 `scrapling` 0.5.1 核对时已是上游最新；根 catalog 七枚（vitest / vite / rolldown / typescript / oxlint / oxfmt / zod）同为最新，无需动真源。
+
+### Tests
+
+- `test/build-helpers.test.ts` 随 helper 一起删除：它钉的是 shared 已承接的判据（`invokedDirectly`、`externalizePackages`、`assertNoHostPackageInlined`、原子写）。`test/artifact-freshness.test.ts` 保留五条内存构建判据（外壳 id、严格模式指令、`require` 清单、导出名单、`CLIENT_EXTERNALS`），三张产物的逐字节比对改为条件式。
+- `test/host.test.ts` 新增三条装配级用例钉住远端档用量指引的早退（缺 `getSectionOrder`、缺 `section`、`getSectionOrder` 返回非数字）。变异验证过：删掉 `|| typeof section !== "function"` 只红「缺 section」那一条，删掉 `order` 守卫的 `return` 只红第三条，其余保持绿。
+
+### Boundaries
+
+- 工具面、Python sidecar 协议与设置项不变。本轮实跑覆盖 JS 全量 vitest、typecheck、`check:py`（1233 passed、覆盖率 90%）、`gate:eol`、`fmt:check` 与 `smoke`。真宿主回路已在 `~/.dsh/profiles/web` 上跑过一次：link 安装 0.2.0、设置卡字段全部是实时值（托管解释器、能力包 5/7、组件区「共 2 个 · 2 运行中」）、改值 → 保存 → `POST /api/settings/mutate` 200 → 刷新后值持久；随后由 ark 的 `deepseek-v4.1-flash-economy` 真实调用 `scrapling_fetch` 一次，toolview 结果行渲染出 `scrapling_fetch / 200 / result` 与 URL / HTTP / 正文三个字段。覆盖面只有这一个插件、这一条 profile，其余仓与 profile 未重跑。
+- 跨大版 MCP 互通未验证：本包服务端用 `@modelcontextprotocol/sdk@1.32.2`（其 `LATEST_PROTOCOL_VERSION` 已到当前最新一版），宿主客户端是 `@modelcontextprotocol/client@2.2.0` 一线，而本机 `node_modules` 里那枚是悬空链接，2.x 客户端没落地。
+- PTC 档的端到端（真 `ptcRuntime` + 真程序调用）未跑：回归判据跑到「PTC 形状的根 + 真 ToolRuntime + 真装配」为止。
+- Windows 沿用上版清单：生成物里的路径与可执行位相关分支未在 Windows 上实测。
+
 ## 0.1.17
 
 ### Added

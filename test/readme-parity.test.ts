@@ -2,21 +2,26 @@
 //
 // 为什么值得一条测试：两份文档是手工维护的，改一侧忘另一侧**不会让任何东西变红**——
 // 构建照过、单测照过、覆盖率照满，而读者只会读到其中一份，中文读者就此少知道一件事。
-// 漂移的形态就那几种：某个旋钮只在一侧出现、某段语义只在一侧解释、乃至一侧把事实写错
+// 漂移的形态就那几种：某个部署级旋钮只在一侧出现、某段语义只在一侧解释、乃至一侧把事实写错
 // （写错的那份没人看得出来，因为它是唯一有那段话的地方）。
 //
 // 官方包用逐节的哈希记录（`README.i18n.yaml`）配 `verify-translation-pairing` 把这件事交给
 // CI；本包不在那个 monorepo 里，那套脚本用不上，于是把不变式直接写成断言。
 //
-// 钉的是两件事：**对称**（一侧写了，另一侧也得有）与**可发现**（设置卡上的每一枚旋钮在
-// 两份里都找得到）。只钉工具名是不够的——漂移恰恰发生在「两边都提到了同一个工具，
-// 但某一侧的读者找不到某个旋钮」这种地方。
+// 配置说明的唯一落点是**设置卡本身**（`src/settings-fields.ts` 的双语 hint，改了立即生效），
+// README 不再复述每一枚旋钮。这条分工各有一道门：卡片那半由本文件的 hint 覆盖判据
+// （每枚 volatile 键在字段表里必须有非空双语 hint）加 `test/settings-card.test.ts` 的键集
+// 对账兜住；README 这半只钉**部署级**旋钮（卡上没有它们，README 是唯一说明处）与跨语言
+// 语义句（策略三档、MCP 装载档位、边界行为）。详情文档（docs/DETAIL*）里引用的每张图
+// 也在这里判存在——宿主对缺失邻图是静默空框，发布前必须在这里红。
 
+import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { TOOL_SPECS } from "../host.ts";
 import { SEARCH_BACKENDS } from "../lib/search-backends.ts";
+import { SETTINGS_FIELDS } from "../src/settings-fields.ts";
 
 const pkgDir = path.join(import.meta.dirname, "..");
 const EN = "README.md";
@@ -34,7 +39,7 @@ const HOST = "host.ts";
 async function readPair(): Promise<{ en: string; zh: string }> {
   // 两份文件互不依赖，所以并行读。`Promise.all` 对数组字面量给出的就是定长元组
   // `[string, string]`（实测：去掉 `as const` 也照样过 `tsc`），`noUncheckedIndexedAccess`
-  // 不参与——被索引的是元组常量位，不是 `string[]`。读不到就是抛错，不补 ?? 兜一份空文档。
+  // 不参与——被索引的是元组常量位，不是 `string[]`。读不到就是抛错，不用 `??` 给一份空文档。
   const [en, zh] = await Promise.all([
     readFile(path.join(pkgDir, EN), "utf8"),
     readFile(path.join(pkgDir, ZH), "utf8"),
@@ -105,12 +110,6 @@ function sectionCount(text: string): number {
   return text.split("\n").filter((line) => line.startsWith("## ")).length;
 }
 
-/** 设置卡表在正文里的起点：卡表紧跟在设置节的引言句后面。 */
-const CARD_TABLE_START = {
-  en: "Settings live on the **scrapling** card",
-  zh: "设置在插件详情页的 **scrapling** 卡上",
-} as const;
-
 /** 部署表的起点：这句标记之后只该出现部署级键。 */
 const DEPLOY_TABLE_START = {
   en: "**Deployment-only knobs**",
@@ -118,36 +117,26 @@ const DEPLOY_TABLE_START = {
 } as const;
 
 /**
- * 切出一份 README 里「设置卡表」与「部署表」两段的表格行。
+ * 切出一份 README 里「部署表」段落的表格行。
  *
- * 只按 `| \`` 开头的行取行，是为了不让标题与说明句混进来；两份 README 里还有别的表
- * （工具表、逐项能力表），所以起点用设置节自己的两句话定位，而不是从文件头往后数。
+ * 只按 `| \`` 开头的行取行，是为了不让标题与说明句混进来。设置卡旋钮表已从 README 移除
+ * （配置说明的唯一落点是卡片 hint），部署表因此是正文里唯一按键列表的段落；起点用部署节
+ * 自己的标记句定位，而不是从文件头往后数。
  *
  * @param text - 一份 README 正文
- * @param cardStart - 设置卡表的定位句
  * @param deployStart - 部署表的定位句
- * @returns 两段表格行（不含表头与分隔行）
+ * @returns 表格行（不含表头与分隔行）
  */
-function settingsTableRows(
-  text: string,
-  cardStart: string,
-  deployStart: string,
-): { card: readonly string[]; deploy: readonly string[] } {
-  const cardBegin = text.indexOf(cardStart);
-  const deployBegin = text.indexOf(deployStart);
-  if (cardBegin === -1 || deployBegin === -1 || deployBegin <= cardBegin) {
-    throw new Error("README 结构变了：找不到设置卡表或部署表的起始标记");
+function deployTableRows(text: string, deployStart: string): readonly string[] {
+  const begin = text.indexOf(deployStart);
+  if (begin === -1) {
+    throw new Error("README 结构变了：找不到部署表的起始标记");
   }
-  const heading = text.indexOf("\n## ", deployBegin);
-  const rowsIn = (from: number, to: number | undefined): readonly string[] =>
-    text
-      .slice(from, to)
-      .split("\n")
-      .filter((line) => line.startsWith("| `"));
-  return {
-    card: rowsIn(cardBegin, deployBegin),
-    deploy: rowsIn(deployBegin, heading === -1 ? undefined : heading),
-  };
+  const heading = text.indexOf("\n## ", begin);
+  return text
+    .slice(begin, heading === -1 ? undefined : heading)
+    .split("\n")
+    .filter((line) => line.startsWith("| `"));
 }
 
 /** 取表格行首列里的反引号 token —— 一行常写成 `a` / `b` 多枚键。 */
@@ -227,36 +216,46 @@ describe("中英文文档对等", () => {
     }
   });
 
-  it("配置键在两份里对称出现", async () => {
+  it("部署级旋钮在两份里对称出现", async () => {
     const { en, zh } = await readPair();
-    const { all } = configKeys(await readFile(path.join(pkgDir, HOST), "utf8"));
-    expect(all.length, "配置键不该是空的").toBeGreaterThan(0);
-    // 判据与「设置卡旋钮找得到」那条同一种做法：`*MaxOutputChars` 这类族写法算「找得到」。
-    // 用裸 includes 时，一侧写族写法、另一侧逐字列名就会被判成落后，而落后的方向还是反的。
+    const { all, volatile } = configKeys(await readFile(path.join(pkgDir, HOST), "utf8"));
+    // 设置卡旋钮的说明归卡片 hint（下面那条判据），README 只对卡上没有的部署级键负责。
+    const deployable = all.filter((key) => !volatile.includes(key));
+    expect(deployable.length, "部署级键不该是空的").toBeGreaterThan(0);
+    // 判据与族写法同一种做法：`*MaxOutputChars` 这类族写法算「找得到」。用裸 includes 时，
+    // 一侧写族写法、另一侧逐字列名就会被判成落后，而落后的方向还是反的。
     // 只在英文侧定位得到的：中文读者按文档找不到这一项。
     expect(
-      all.filter((key) => discoverable(key, en) && !discoverable(key, zh)),
+      deployable.filter((key) => discoverable(key, en) && !discoverable(key, zh)),
       `${ZH} 落后于 ${EN}`,
     ).toStrictEqual([]);
     // 只在中文侧定位得到的：反过来，英文读者缺一份。
     expect(
-      all.filter((key) => discoverable(key, zh) && !discoverable(key, en)),
+      deployable.filter((key) => discoverable(key, zh) && !discoverable(key, en)),
       `${EN} 落后于 ${ZH}`,
     ).toStrictEqual([]);
   });
 
-  it("设置卡上的每一枚旋钮在两份里都能找到", async () => {
-    const { en, zh } = await readPair();
-    const { volatile } = configKeys(await readFile(path.join(pkgDir, HOST), "utf8"));
+  it("设置卡上的每一枚旋钮在卡片字段表里都有非空双语 hint", () => {
+    // 配置说明的唯一落点是设置卡本身：卡片语言跟着宿主走，hint 只写一种语言等于让
+    // 另一半用户看不懂。键集与 schema 的全等由 test/settings-card.test.ts 对账，
+    // 这里只补「每条 hint 都真的写了字」这一半。
+    const source = readFileSync(path.join(pkgDir, HOST), "utf8");
+    const { volatile } = configKeys(source);
     expect(volatile.length, "设置卡旋钮不该是空的").toBeGreaterThan(0);
-    expect(
-      volatile.filter((key) => !discoverable(key, en)),
-      `${EN} 里找不到这些设置卡旋钮`,
-    ).toStrictEqual([]);
-    expect(
-      volatile.filter((key) => !discoverable(key, zh)),
-      `${ZH} 里找不到这些设置卡旋钮`,
-    ).toStrictEqual([]);
+    for (const key of volatile) {
+      const field = SETTINGS_FIELDS.find((item) => item.key === key);
+      expect(field, `${key} 不在设置卡字段表里；卡片是它说明的唯一落点`).toBeDefined();
+      if (field === undefined) {
+        throw new Error(`${key} 不在设置卡字段表里；卡片是它说明的唯一落点`);
+      }
+      for (const lang of ["zh", "en"] as const) {
+        expect(
+          field.hint[lang].trim().length,
+          `${key} 的 ${lang} hint 是空的：卡片是这条旋钮说明的唯一落点`,
+        ).toBeGreaterThan(0);
+      }
+    }
   });
 
   it("抓取策略在 README 与 DETAIL 的两种语言里都写清三档、阈值与无浏览器行为", async () => {
@@ -334,36 +333,34 @@ describe("中英文文档对等", () => {
   });
 });
 
-describe("设置表与 schema 的 volatile 面对齐", () => {
-  it("卡片表恰是设置卡可见键，部署表只装部署级键", async () => {
+describe("部署表与 schema 的部署级面对齐", () => {
+  it("部署表只装部署级键，且每枚部署级键在两份里都找得到", async () => {
     const { en, zh } = await readPair();
     const { all, volatile } = configKeys(await readFile(path.join(pkgDir, HOST), "utf8"));
     const nonVolatile = all.filter((key) => !volatile.includes(key));
-    for (const [label, text, cardStart, deployStart] of [
-      [EN, en, CARD_TABLE_START.en, DEPLOY_TABLE_START.en],
-      [ZH, zh, CARD_TABLE_START.zh, DEPLOY_TABLE_START.zh],
+    for (const [label, text, deployStart] of [
+      [EN, en, DEPLOY_TABLE_START.en],
+      [ZH, zh, DEPLOY_TABLE_START.zh],
     ] as const) {
-      const { card, deploy } = settingsTableRows(text, cardStart, deployStart);
-      expect(card.length, `${label} 里找不到设置卡表`).toBeGreaterThan(0);
-      const cardKeys = expandFamilies(rowTokens(card), all);
-      expect(
-        [...new Set(cardKeys)].toSorted(),
-        `${label} 的卡片表与 schema 的 volatile 面不一致`,
-      ).toStrictEqual([...volatile].toSorted());
-      const deployKeys = [...new Set(expandFamilies(rowTokens(deploy), all))].toSorted();
+      const rows = deployTableRows(text, deployStart);
+      expect(rows.length, `${label} 里找不到部署表`).toBeGreaterThan(0);
+      const deployKeys = [...new Set(expandFamilies(rowTokens(rows), all))].toSorted();
       // 部署表可以只写一部分（MCP 三枚键在 MCP 章节里讲），但混进设置卡字段就是放错表。
       expect(
-        deployKeys.filter((key) => !nonVolatile.includes(key)),
+        deployKeys.filter((key) => volatile.includes(key)),
         `${label} 的部署表里混进了设置卡字段`,
       ).toStrictEqual([]);
-      // 剩下没进部署表的，必须正好是 MCP 章节里单独文档化的那三枚。
-      expect(
-        // nonVolatile 跟着 `Config` 的声明序，右侧是字母序：今天恰好同序，字段换位就会
-        // 以「缺了部署级键」这种误导信息红。与上面几处一样比排序后的集合。
-        nonVolatile.filter((key) => !deployKeys.includes(key)).toSorted(),
-        `${label} 的部署表缺了部署级键`,
-      ).toStrictEqual(["integrationMode", "mcpPort", "officialMcpEnabled"]);
     }
+    // 部署级键的完整性不在表上判而在正文上判：integrationMode / mcpPort /
+    // officialMcpEnabled 三枚在 MCP 章节里单独文档化，逐表点名会把它们误判成缺。
+    expect(
+      nonVolatile.filter((key) => !discoverable(key, en)),
+      `${EN} 里找不到这些部署级旋钮`,
+    ).toStrictEqual([]);
+    expect(
+      nonVolatile.filter((key) => !discoverable(key, zh)),
+      `${ZH} 里找不到这些部署级旋钮`,
+    ).toStrictEqual([]);
   });
 });
 
@@ -496,5 +493,46 @@ describe("隐私表逐条点名搜索后端", () => {
         `${label} 的网络行没点名这些搜索后端`,
       ).toStrictEqual([]);
     }
+  });
+});
+
+/**
+ * 从 Markdown 正文里取图片引用目标（`![…](…)` 的第二段，去掉标题尾巴）。
+ *
+ * @param text - 一份文档正文
+ * @returns 引用目标，按出现顺序
+ */
+function imageTargets(text: string): readonly string[] {
+  return Array.from(
+    text.matchAll(/!\[[^\]]*\]\((?<target>[^)\s]+)(?:\s+"[^"]*")?\)/gu),
+    (found) => found.groups?.["target"] ?? "",
+  );
+}
+
+describe("详情文档引用的图片随包发布", () => {
+  it("详情文档：两种语言引用的每张图都存在、是宿主支持的格式、且不逃出 docs/", async () => {
+    // 宿主对详情文档旁的图片按相对路径取件（plugin-detail 的 detailImage：相对文档目录
+    // 解析、拒绝 `..` 与绝对路径、按扩展名给 mediaType），缺图是静默空框——所以发布前
+    // 必须在这里红，而不是等插件页空白。
+    const docsDir = path.join(pkgDir, "docs");
+    await Promise.all(
+      [DETAIL_EN, DETAIL_ZH].map(async (file) => {
+        const text = await readFile(path.join(pkgDir, file), "utf8");
+        const targets = imageTargets(text);
+        expect(targets.length, `${file} 一张图都没引用，这条判据没跑到东西`).toBeGreaterThan(0);
+        for (const target of targets) {
+          expect(
+            /^[/\\]|^[A-Za-z][A-Za-z\d+.-]*:/u.test(target),
+            `${file} 的图片引用必须是相对路径：${target}`,
+          ).toBe(false);
+          expect(
+            /\.(?:png|jpe?g|gif|webp|avif|svg)$/u.test(target),
+            `${file} 引用了宿主不支持的图片类型：${target}`,
+          ).toBe(true);
+          const resolved = path.join(docsDir, decodeURIComponent(target.split("?")[0] ?? target));
+          expect(existsSync(resolved), `${file} 引用的图不存在：${target}`).toBe(true);
+        }
+      }),
+    );
   });
 });

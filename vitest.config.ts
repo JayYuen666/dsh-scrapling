@@ -21,6 +21,26 @@ export default definePackageConfig({
     "src/settings-fields.ts",
     "src/scrapling-icon.ts",
   ],
+  // 分母里排掉**纯类型模块**：`lib/config-reader.ts` 只有一条 `export type Reader`，运行期一行
+  // 语句都没有，v8 把它记成 0% —— 那不是「没测到」，是没有可执行的语句可测（同类的
+  // `**/*.d.ts` / `**/*.d.mts` 在 shared 基线里本来就排除，这一份只是没用声明文件后缀）。
+  // 传 exclude 会整体替换基线的默认表（`coverageOverrides.exclude ?? COVERAGE_BASE.exclude`），
+  // 所以基线那八条在此逐字抄写；本仓新增的只有最后一条。shared 抬基线时这里要跟着抄。
+  coverage: {
+    exclude: [
+      "test/**",
+      "node_modules/**",
+      "**/test/**",
+      "**/node_modules/**",
+      "build-client*",
+      "client.js",
+      "agents/**",
+      "scripts/**",
+      "**/*.d.ts",
+      "**/*.d.mts",
+      "lib/config-reader.ts",
+    ],
+  },
   test: {
     // 基线那 20s 是给「假边跑边等」用的，而本包真拉 Python 与 Chromium 的用例首次数到十几秒到
     // 二十秒（CI 的 macOS runner 上 `scrapling_render 与真实 sidecar` 实测 20080ms 撞线，同一条在

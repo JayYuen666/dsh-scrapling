@@ -19,7 +19,7 @@ import type { Writable } from "node:stream";
 import type { Context } from "@deepseek-ai/cordis";
 import type { SubprocessHandle } from "@deepseek-ai/dsh-subprocess";
 import { z } from "zod";
-import { isRecord } from "@jayyuen66/dsh-plugin-shared/lib/record";
+import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import { decodeFrame, encodeFrame, pumpFrames } from "./jsonl.ts";
 import { asText, SidecarError } from "./sidecar-error.ts";
 
@@ -158,7 +158,8 @@ interface ReadyWaiter {
 /**
  * 握手帧的 zod 形状：跨语言协议只在这里认一次，坏字段各自降级、不拖掉整帧。
  *
- * - 四个能力开关按 `=== true` 归一（`"yes"` / `1` 都算缺报，与旧规则一致）；
+ * - 能力开关（scrapling/static/extract/browser/remote/documents/writeMethods）按 `=== true` 归一
+ *   （`"yes"` / `1` 都算缺报）；
  * - `websocketGuard` / `version` 缺报时折成 undefined，保留「没上报」与 false 的区别；
  * - `proxy` 三个字段都齐才收，否则整项当没报。
  */
@@ -244,7 +245,7 @@ export function parseCapabilities(value: unknown): SidecarCapabilities {
  * 这些方法的 `url` 只是解析基准，不是取回目标。
  *
  * `select` / `locate` / `links` 的 HTML 由调用方直接给，`url` 只当相对地址的 base 用 ——
- * 它既不做 DNS 解析也不连网，拿它过 SSRF 闸门等于把一次纯静态解析判地拒掉（F2）。
+ * 它既不做 DNS 解析也不连网，拿它过 SSRF 闸门等于把一次纯静态解析判地拒掉。
  * 反过来，其余方法的 `url` 都是真取回目标，照旧现场判定。
  */
 const BASE_ONLY_METHODS: ReadonlySet<string> = new Set(["select", "locate", "links"]);
@@ -502,7 +503,7 @@ export class SidecarClient {
         }
         // 握手超时要**先拆进程再拒**：子进程此刻还活着且没人管它，而 #capabilities 仍是
         // undefined，下一次 ensureStarted 会再 spawn 一个 —— 每次启动失败漏一个 Python
-        // 进程。紧跟着的协议不匹配分支本来就这么做，这里只是漏了。
+        // 进程。紧跟着的协议不匹配分支就是同一条序：先回收再拒。
         const reason = `no ready frame within ${timeoutMs}ms`;
         // 拆完再拒：调用方拿到的拒绝理由要与已经发生的回收对得上。
         void (async (): Promise<void> => {

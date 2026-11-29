@@ -585,7 +585,7 @@ describe("mcpSearchTool", () => {
     });
   });
 
-  it("非对象的结果也走得通（render 与 normalize 各自兜一层）", async () => {
+  it("非对象的结果也走得通（render 与 normalize 各有一层缺省回退）", async () => {
     const definition = mcpSearchTool(
       { available: () => true, search: async () => null },
       MESSAGES.zh,

@@ -97,8 +97,8 @@ def _number(value: Any) -> bool:
     """是不是一个真数字：`bool` 是 `int` 的子类，`True` 会被 `float()` 静默变成 1.0。
 
     坐标与滚轮位移用这一条判据。传 `true` / `false` 是调用方明显的传参错误，静默成 1.0 / 0.0
-    等于替它做了一次带副作用的鼠标位移。同文件对 `wait_time.ms` 早已显式排除 `bool`
-    （`isinstance(ms, bool)`），两处判据现在同源。
+    等于替它做了一次带副作用的鼠标位移。同文件对 `wait_time.ms` 也显式排除 `bool`
+    （`isinstance(ms, bool)`），两处判据同源。
     """
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
