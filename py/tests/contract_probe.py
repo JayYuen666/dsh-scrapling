@@ -3,8 +3,8 @@
 为什么需要这一层：本仓其余 Python 用例断言的是「我们自己认为契约是什么」——全绿也证明不了
 与上游对得上。而真实故障形态恰好是**静默失效**：Scrapling 的会话在 fetch 层只认
 ``_fetch_params`` 的那十几个字段（``engines/_browsers/_validators.py``），其余一律
-**丢弃且不报错**；会话级才生效的东西（``record_requests``、``block_ads``、
-``executable_path``、``locale``、``timezone_id``、``useragent``、``headless``）
+**丢弃且不报错**；会话级才生效的东西（``record_requests``、``block_ads``、``locale``、
+``timezone_id``、``useragent``、``headless``，以及 0.5.1 及更早的 ``executable_path``）
 从 fetch 传进去就等于没传。表现是「设置卡拧了旋钮，行为没变」，日志里一个字都没有。
 
 做法：把引擎换成记录器，用**尽可能填满参数**的入参驱动 adapters 的真实代码路径，抓下
@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -328,9 +329,6 @@ def _full_args(extra: dict[str, Any]) -> dict[str, Any]:
         "mainContentOnly": True,
         "maxContentChars": 5000,
         "deployment": {
-            # 必须是**真实存在**的文件：上游对 executable_path 有存在性校验
-            # （_validators.py 的 _is_invalid_file_path）。
-            "browserExecutablePath": sys.executable,
             "stripInlineImages": True,
         },
     }
@@ -364,6 +362,9 @@ def _browser_args() -> dict[str, Any]:
 
 def drive() -> None:
     """驱动 adapters 的全部引擎调用点，让记录器抓到真实 kwargs。"""
+    # 浏览器二进制现在只走环境变量（0.5.2 起）；旧版上游由 adapters 从同一变量转成参数。
+    # 用解释器自身当路径：它必然存在，且不会被真的启动。
+    os.environ.setdefault(adapters.EXECUTABLE_ENV, sys.executable)
     adapters.render(_full_args(_browser_args()))
     adapters.fetch(_full_args({"timeoutSeconds": 30.0, "retries": 2, "headers": {"A": "b"}}))
     adapters.fetch(_full_args({"method": "POST", "body": {"k": "v"}, "cookies": {"c": "1"}}))
@@ -458,7 +459,7 @@ class Recording(dict):
 
     为什么不用静态解析：adapters 里有一批「按表驱动」的读法 ——
     ``for key, name in (("waitSelector", "wait_selector"), ...): args.get(key)`` 与
-    ``for source, target in (("browserExecutablePath", "executable_path"), ...):
+    ``for source, target in (("browserInitScript", "init_script"), ...):
     deployment.get(source)`` —— 静态扫源码只能看见字面量 `key`/`source`，看不见真正被查的
     键名。问运行时才没有这类误报：**它查了哪个键，就记哪个**。
 
@@ -537,7 +538,6 @@ READ_PROBE_ARGS: dict[str, Any] = {
     "name": "login",
     "deployment": {
         "stripInlineImages": True,
-        "browserExecutablePath": sys.executable,
         "browserInitScript": "",
         "browserRealChrome": False,
         "browserDnsOverHttps": False,
@@ -941,6 +941,8 @@ def facts() -> dict[str, Any]:
         ],
         "noiseTagsActuallyStripped": _stripped_tags(),
         "storageInitParams": sorted(_init_keys(_real_storage())),
+        # 0.5.0/0.5.1 仍收构造参数 executable_path，0.5.2 起只认环境变量。
+        "executableArgSupported": adapters._executable_path_arg_supported(),
         # 反检测参数的条数基线：本仓发出的 kwargs 真造一次 stealth 会话后拿到的启动参数条数。
         # 钉的是「这套 flag 还在、没被 extra_flags 之类的输入整段换掉」。
         "stealthArgCount": len(_launch_args("browser.render")),

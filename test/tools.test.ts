@@ -172,9 +172,9 @@ const SETTINGS: ToolSettings = {
   // 用 schema 默认值：这条夹具要验的是模型侧 maxPages 的缺省（20），不是部署天花板。
   crawlMaxItems: 1000,
   crawlMaxRuntimeSeconds: 1800,
-  browserExecutablePath: "",
   browserInitScript: "",
   browserCdpUrl: "",
+  browserRemoteReuseLogin: false,
   browserRealChrome: false,
   browserDnsOverHttps: false,
   recordRequests: false,
@@ -4018,9 +4018,9 @@ describe("会话工具", () => {
         timeoutMs: SETTINGS.pageTimeoutMs,
         blockAds: SETTINGS.blockAds,
         deployment: {
-          browserExecutablePath: SETTINGS.browserExecutablePath,
           browserInitScript: SETTINGS.browserInitScript,
           browserCdpUrl: SETTINGS.browserCdpUrl,
+          browserRemoteReuseLogin: SETTINGS.browserRemoteReuseLogin,
           browserRealChrome: SETTINGS.browserRealChrome,
           browserDnsOverHttps: SETTINGS.browserDnsOverHttps,
           recordRequests: SETTINGS.recordRequests,
@@ -4032,19 +4032,19 @@ describe("会话工具", () => {
     expect(result.sessionType).toBe("static");
   });
 
-  it("remote 开场只把部署 CDP 端点交给 sidecar", async () => {
+  it("remote 开场只把部署 CDP 端点与登录态复用表态交给 sidecar", async () => {
     const endpoint = "wss://browser.test/cdp/session-token";
     const fake = fakeBrowserSidecar({ sessionId: "r1", sessionType: "remote", createdAt: "T" });
     const tool = createSessionOpenTool({
       sidecar: fake.client,
-      settings: { ...SETTINGS, browserCdpUrl: endpoint },
+      settings: { ...SETTINGS, browserCdpUrl: endpoint, browserRemoteReuseLogin: true },
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
     await tool.execute({ sessionType: "remote" }, sessionExec());
     expect(fake.calls[0]?.params).toMatchObject({
       sessionType: "remote",
-      deployment: { browserCdpUrl: endpoint },
+      deployment: { browserCdpUrl: endpoint, browserRemoteReuseLogin: true },
     });
   });
 
@@ -4999,6 +4999,8 @@ describe("浏览器会话读/动作/媒体工具", () => {
       statusCode: 200,
     });
     expect(tool.isConcurrencySafe?.({ url: SAMPLE_URL })).toBe(true);
+    expect(tool.isConcurrencySafe?.({ url: SAMPLE_URL, useBrowser: false })).toBe(true);
+    expect(tool.isConcurrencySafe?.({ url: SAMPLE_URL, useBrowser: true })).toBe(false);
     expect(tool.presentCall?.({ url: SAMPLE_URL })).toStrictEqual({
       card: "generic",
       title: SAMPLE_URL,

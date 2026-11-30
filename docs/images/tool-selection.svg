@@ -1,88 +1,69 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 500" font-family="-apple-system,'Segoe UI','Noto Sans','PingFang SC','Microsoft YaHei',sans-serif">
-  <style>
-    .frame { fill: #f6f8fa; stroke: #d0d7de; }
-    .inner { fill: #ffffff; stroke: #d0d7de; }
-    .pill { fill: #658EFF; }
-    .pilltext { fill: #ffffff; font-size: 14px; font-weight: 600; }
-    .arrowline { stroke: #8c959f; stroke-width: 1.6; fill: none; marker-end: url(#head); }
-    .title { fill: #1f2328; font-size: 20px; font-weight: 600; }
-    .head { fill: #1f2328; font-size: 15px; font-weight: 600; }
-    .label { fill: #1f2328; font-size: 13px; font-weight: 600; }
-    .small { fill: #57606a; font-size: 12px; }
-    .toolname { fill: #33529f; font-size: 12.5px; font-weight: 600; }
-    .situation { fill: #1f2328; font-size: 13px; font-weight: 600; }
-    @media (prefers-color-scheme: dark) {
-      .frame { fill: #161b22; stroke: #30363d; }
-      .inner { fill: #0d1117; stroke: #30363d; }
-      .arrowline { stroke: #8b949e; }
-      .title, .head, .situation { fill: #e6edf3; }
-      .small { fill: #8b949e; }
-      .toolname { fill: #7aa2ff; }
-    }
-  </style>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1180" height="720" viewBox="0 0 1180 720" class="dsh-map" font-size="13" role="img" aria-labelledby="dsh-title" aria-describedby="dsh-desc">
+  <title id="dsh-title">DSH PLUGIN · TOOL SELECTION — Static first, render on demand, seven special cases</title>
+  <desc id="dsh-desc">The guidance chain and the case map keep the model off heavy paths by default.</desc>
   <defs>
-    <marker id="head" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto">
-      <path d="M0,0 L8,4.5 L0,9 z" fill="#8c959f"/>
-    </marker>
+    <linearGradient id="dsh-bg" x2="100%" y2="100%"><stop offset="0" stop-color="#0a1310"/><stop offset="1" stop-color="#080f0c"/></linearGradient>
+    <linearGradient id="dsh-accent"><stop offset="0" stop-color="#4ed17e"/><stop offset="1" stop-color="#38cfcf"/></linearGradient>
+    <linearGradient id="dsh-edge"><stop offset="0" stop-color="#4ed17e" stop-opacity=".55"/><stop offset=".5" stop-color="#38cfcf" stop-opacity=".55"/><stop offset="1" stop-color="#4ed17e" stop-opacity=".55"/></linearGradient>
+    <linearGradient id="dsh-pill"><stop offset="0" stop-color="#4ed17e" stop-opacity=".16"/><stop offset="1" stop-color="#38cfcf" stop-opacity=".10"/></linearGradient>
+    <linearGradient id="dsh-icon-bg" x2="100%" y2="100%"><stop offset="0" stop-color="#4ed17e" stop-opacity=".20"/><stop offset="1" stop-color="#1f9955" stop-opacity=".24"/></linearGradient>
+    <radialGradient id="dsh-green-glow"><stop offset="0" stop-color="#4ed17e" stop-opacity=".22"/><stop offset="1" stop-color="#4ed17e" stop-opacity="0"/></radialGradient>
+    <radialGradient id="dsh-cyan-glow"><stop offset="0" stop-color="#38cfcf" stop-opacity=".14"/><stop offset="1" stop-color="#38cfcf" stop-opacity="0"/></radialGradient>
+    <pattern id="dsh-grid" width="34" height="34" patternUnits="userSpaceOnUse"><path d="M0 0H34V1H1V34H0Z" fill="#fff" fill-opacity=".05"/></pattern>
+    <g id="dsh-frame"><rect width="344" height="108" rx="18"/><rect x="16" y="14" width="32" height="32" rx="10" fill="url(#dsh-icon-bg)" fill-opacity="1" stroke="#4ed17e" stroke-opacity=".28" stroke-width="1"/></g>
+    <symbol id="dsh-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-2.12 6.53-6.53 2.12 2.12-6.53z"/></symbol>
+    <symbol id="dsh-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 9h2M8 13h8M8 17h8"/></symbol>
+    <symbol id="dsh-server" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01M6 18h.01"/></symbol>
+    <symbol id="dsh-key" viewBox="0 0 24 24"><circle cx="8" cy="16" r="5"/><path d="M11.54 12.46 19 5l3 3-3 3-3-3"/></symbol>
+    <symbol id="dsh-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/></symbol>
+    <symbol id="dsh-book" viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></symbol>
+    <symbol id="dsh-sparkles" viewBox="0 0 24 24"><path d="M9.94 15.5a2 2 0 0 0-1.44-1.44l-6.13-1.58a.5.5 0 0 1 0-.96L8.5 9.94a2 2 0 0 0 1.44-1.44l1.58-6.13a.5.5 0 0 1 .96 0l1.58 6.13a2 2 0 0 0 1.44 1.44l6.13 1.58a.5.5 0 0 1 0 .96l-6.13 1.58a2 2 0 0 0-1.44 1.44l-1.58 6.13a.5.5 0 0 1-.96 0zM20 3v4M18 5h4M4 17v2M3 18h2"/></symbol>
+    <symbol id="dsh-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4m4-5 5 5 5-5M12 15V3"/></symbol>
   </defs>
-
-  <text x="590" y="34" text-anchor="middle" class="title">Which tool reads this page?</text>
-
-  <!-- main path -->
-  <rect x="24" y="106" width="176" height="48" rx="24" class="pill"/>
-  <text x="112" y="135" text-anchor="middle" class="pilltext">Need web content</text>
-
-  <path d="M200 130 H 248" class="arrowline"/>
-  <rect x="248" y="98" width="252" height="64" rx="10" class="inner"/>
-  <text x="374" y="124" text-anchor="middle" class="head">scrapling_fetch</text>
-  <text x="374" y="146" text-anchor="middle" class="small">static first — curl_cffi, cheap and fast</text>
-
-  <path d="M500 130 H 548" class="arrowline"/>
-  <rect x="548" y="98" width="272" height="64" rx="10" class="frame"/>
-  <text x="684" y="124" text-anchor="middle" class="head">body under 200 characters</text>
-  <text x="684" y="146" text-anchor="middle" class="small">and a browser engine is installed?</text>
-
-  <path d="M684 98 V 70 H 866 V 88" class="arrowline"/>
-  <text x="700" y="80" class="small">yes</text>
-  <rect x="866" y="40" width="290" height="60" rx="10" class="inner"/>
-  <text x="1011" y="64" text-anchor="middle" class="head">scrapling_render</text>
-  <text x="1011" y="86" text-anchor="middle" class="small">full browser pass — slower, heavier</text>
-
-  <path d="M684 162 V 190 H 866" class="arrowline"/>
-  <text x="700" y="182" class="small">no</text>
-  <rect x="866" y="164" width="290" height="52" rx="10" class="inner"/>
-  <text x="1011" y="195" text-anchor="middle" class="label">use the fetched body</text>
-
-  <!-- special cases -->
-  <text x="24" y="258" class="head">Pick by situation</text>
-
-  <rect x="24" y="274" width="368" height="92" rx="10" class="frame"/>
-  <text x="44" y="300" class="situation">HTML already in hand</text>
-  <text x="44" y="322" class="toolname">scrapling_extract · scrapling_locate · scrapling_links</text>
-  <text x="44" y="344" class="small">offline parsers — they never send a request</text>
-
-  <rect x="414" y="274" width="368" height="92" rx="10" class="frame"/>
-  <text x="434" y="300" class="situation">Data lives behind a JSON API</text>
-  <text x="434" y="322" class="toolname">scrapling_capture_xhr</text>
-  <text x="434" y="344" class="small">find the endpoint, then fetch the endpoint itself</text>
-
-  <rect x="804" y="274" width="368" height="92" rx="10" class="frame"/>
-  <text x="824" y="300" class="situation">Login state, or many pages on one site</text>
-  <text x="824" y="322" class="toolname">scrapling_session_open → session_fetch / read / act</text>
-  <text x="824" y="344" class="small">cookies and the browser stay alive across calls</text>
-
-  <rect x="24" y="388" width="368" height="92" rx="10" class="frame"/>
-  <text x="44" y="414" class="situation">The whole site</text>
-  <text x="44" y="436" class="toolname">scrapling_crawl</text>
-  <text x="44" y="458" class="small">background job — watch with job_list / job_output</text>
-
-  <rect x="414" y="388" width="368" height="92" rx="10" class="frame"/>
-  <text x="434" y="414" class="situation">A PDF document</text>
-  <text x="434" y="436" class="toolname">scrapling_read_document</text>
-  <text x="434" y="458" class="small">streamed text and page count (optional pypdf pack)</text>
-
-  <rect x="804" y="388" width="368" height="92" rx="10" class="frame"/>
-  <text x="824" y="414" class="situation">A question about one page</text>
-  <text x="824" y="436" class="toolname">scrapling_answer</text>
-  <text x="824" y="458" class="small">fetches the page, then asks the model — untrusted input framed as data</text>
+  <style>
+    .dsh-map text {font-family:Inter,system-ui,'Segoe UI',Arial,sans-serif}
+    .dsh-map .heading {fill:#f2f5fb;font-weight:700} .dsh-map .case-title {font-size:14.5px}
+    .dsh-map .brand,.dsh-map .label {font-weight:700;font-size:12.5px} .dsh-map .label,.dsh-map .tool {fill:#4ed17e;fill-opacity:1}
+    .dsh-map .tool {font-family:ui-monospace,Menlo,Consolas,'Liberation Mono',monospace}
+    .dsh-map .body {fill:#d6deec;fill-opacity:.82} .dsh-map .muted {fill:#94a0b6;fill-opacity:.96} .dsh-map .note {fill-opacity:.90;font-size:12px}
+    .dsh-map .panel {fill:#fff;fill-opacity:.045;stroke:#fff;stroke-opacity:.10} .dsh-map .accented {fill-opacity:.03;stroke:#4ed17e;stroke-opacity:.45;stroke-width:1.1} .dsh-map .soft {fill-opacity:.03;stroke-opacity:.07}
+    .dsh-map .icon {fill:none;stroke:#4ed17e;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  </style>
+  <rect width="1180" height="720" fill="url(#dsh-bg)"/><circle cx="1014.8" cy="0" r="330" fill="url(#dsh-green-glow)"/><circle cx="0" cy="720" r="300" fill="url(#dsh-cyan-glow)"/>
+  <rect width="1180" height="720" fill="url(#dsh-grid)"/><rect width="1180" height="3" fill="url(#dsh-edge)" opacity=".9"/>
+  <text class="brand" x="56" y="48" fill="url(#dsh-accent)">DSH PLUGIN · TOOL SELECTION</text>
+  <text class="heading" x="56" y="86" font-size="31">Static first, render on demand, seven special cases</text>
+  <text class="muted" x="56" y="120" font-size="15">The guidance chain and the case map keep the model off heavy paths by default.</text>
+  <rect x="908" y="42" width="148" height="30" rx="15" fill="url(#dsh-pill)" stroke="#4ed17e" stroke-opacity=".4"/><circle cx="924" cy="57" r="3.5" fill="#4ed17e"/><text class="label" x="935" y="61.5">7 special cases</text>
+  <rect x="1072" y="31" width="52" height="52" rx="16" fill="url(#dsh-icon-bg)" stroke="#4ed17e" stroke-opacity=".28"/><use class="icon" href="#dsh-compass" xlink:href="#dsh-compass" x="1086" y="45" width="24" height="24"/>
+  <g class="body" font-size="13.5"><rect class="panel" x="56" y="144" width="1068" height="96" rx="18"/><text class="label" x="76" y="174">DEFAULT CHAIN</text>
+    <text x="76" y="200">scrapling_fetch (curl_cffi static) — fast and light; render is slower and heavier</text>
+    <text x="76" y="222">webFetchStrategy=auto upgrades to render only when body &lt; 200 chars and browser is ready</text></g>
+  <g transform="translate(56 258)"><use class="panel accented" href="#dsh-frame" xlink:href="#dsh-frame"/><use class="icon" href="#dsh-file" xlink:href="#dsh-file" x="23" y="21" width="18" height="18"/>
+    <text class="heading case-title" x="58" y="35">HTML already in hand</text><text class="tool" x="16" y="61">scrapling_extract · locate · links</text>
+    <text class="muted" x="16" y="80">offline parsers, zero requests</text><text class="muted note" x="16" y="97">adaptive self-healing selectors</text></g>
+  <g transform="translate(418 258)"><use class="panel" href="#dsh-frame" xlink:href="#dsh-frame"/><use class="icon" href="#dsh-server" xlink:href="#dsh-server" x="23" y="21" width="18" height="18"/>
+    <text class="heading case-title" x="58" y="35">Data behind a JSON API</text><text class="tool" x="16" y="61">scrapling_capture_xhr</text>
+    <text class="muted" x="16" y="80">find the endpoint, fetch it once</text><text class="muted note" x="16" y="97">SVG-coordinate pages included</text></g>
+  <g transform="translate(780 258)"><use class="panel" href="#dsh-frame" xlink:href="#dsh-frame"/><use class="icon" href="#dsh-key" xlink:href="#dsh-key" x="23" y="21" width="18" height="18"/>
+    <text class="heading case-title" x="58" y="35">Login state, or many pages</text><text class="tool" x="16" y="61">scrapling_session_open</text>
+    <text class="muted" x="16" y="80">cookies and browser persist</text><text class="muted note" x="16" y="97">fetch · read · act · network</text></g>
+  <g transform="translate(56 384)"><use class="panel" href="#dsh-frame" xlink:href="#dsh-frame"/><use class="icon" href="#dsh-globe" xlink:href="#dsh-globe" x="23" y="21" width="18" height="18"/>
+    <text class="heading case-title" x="58" y="35">The whole site</text><text class="tool" x="16" y="61">scrapling_crawl</text>
+    <text class="muted" x="16" y="80">background job, start-domain only</text><text class="muted note" x="16" y="97">watch via job_list / job_output</text></g>
+  <g transform="translate(418 384)"><use class="panel" href="#dsh-frame" xlink:href="#dsh-frame"/><use class="icon" href="#dsh-book" xlink:href="#dsh-book" x="23" y="21" width="18" height="18"/>
+    <text class="heading case-title" x="58" y="35">A PDF document</text><text class="tool" x="16" y="61">scrapling_read_document</text>
+    <text class="muted" x="16" y="80">streamed text + page count</text><text class="muted note" x="16" y="97">optional pypdf capability pack</text></g>
+  <g transform="translate(780 384)"><use class="panel" href="#dsh-frame" xlink:href="#dsh-frame"/><use class="icon" href="#dsh-sparkles" xlink:href="#dsh-sparkles" x="23" y="21" width="18" height="18"/>
+    <text class="heading case-title" x="58" y="35">One question about one page</text><text class="tool" x="16" y="61">scrapling_answer</text>
+    <text class="muted" x="16" y="80">fetch, then one model call</text><text class="muted note" x="16" y="97">body treated as untrusted data</text></g>
+  <g transform="translate(56 510)"><use class="panel" href="#dsh-frame" xlink:href="#dsh-frame"/><use class="icon" href="#dsh-download" xlink:href="#dsh-download" x="23" y="21" width="18" height="18"/>
+    <text class="heading case-title" x="58" y="35">A file, or a screenshot</text><text class="tool" x="16" y="61">scrapling_download · screenshot</text>
+    <text class="muted" x="16" y="80">downloads/ dir · attachment service</text><text class="muted note" x="16" y="97">sha256 reported for downloads</text></g>
+  <g class="body" transform="translate(418 510)" font-size="12.6"><rect class="panel" width="706" height="108" rx="18"/><text class="label" x="20" y="28">SELECTION GUARDRAILS</text>
+    <g fill="#4ed17e" fill-opacity=".8"><circle cx="22" cy="51" r="2.2"/><circle cx="398" cy="51" r="2.2"/><circle cx="22" cy="75" r="2.2"/><circle cx="398" cy="75" r="2.2"/></g>
+    <text x="34" y="55">adaptive self-healing selectors only on extract / locate</text><text x="410" y="55">preview levels: none | short | full | detail</text>
+    <text x="34" y="79">literal-fallback results always carry a pre-label</text><text x="410" y="79">write methods need allowWriteMethods <tspan x="410" y="96">on both sides</tspan></text></g>
+  <rect class="panel soft" x="56" y="636" width="1068" height="60" rx="14"/><rect x="56" y="636" width="3" height="60" rx="1.5" fill="url(#dsh-accent)"/>
+  <text class="body" x="80" y="660" font-size="13.5">Python floor is 3.14 (exit 78 below it, checked before any scrapling import); <tspan x="80" y="680">stdout carries protocol frames only — logs go to stderr.</tspan></text>
 </svg>

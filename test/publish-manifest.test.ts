@@ -724,7 +724,7 @@ describe("构建产物可载入", () => {
       browser: true,
       remote: true,
       documents: true,
-      version: "0.5.1",
+      version: "0.5.2",
     };
     // 手写的只有这一处锚点：登记表换了数量，它要响，让人去核对 README 与设置卡文案。
     expect(artifact.TOOL_SPECS).toHaveLength(TOOL_COUNT_ANCHOR);

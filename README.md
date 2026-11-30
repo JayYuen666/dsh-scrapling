@@ -63,7 +63,7 @@ This package adds what the built-ins structurally cannot do:
 - **Structured extraction** — CSS/XPath selection returning data, not a wall of Markdown.
 - **Self-healing selectors** — Scrapling's `adaptive` mode relocates an element after the site's markup changes; a selector that returns `None` after a class rename returns the relocated element with `adaptive` on.
 
-Everything runs against **one long-lived Python process**. That is not an optimisation: Scrapling's session classes keep cookies, the browser engines keep a page pool, and `adaptive` keeps a SQLite fingerprint database — a process per call would throw all of that away. Tools are registered **conditionally**: the plugin probes what the environment can actually do at startup and registers only what will work, so the model never burns a turn on a tool that was guaranteed to fail. Every tool renders its result row through the official tool-call view slot. `scrapling_answer` is the only tool that spends **another model call**.
+Everything runs against **one long-lived Python process** — that persistence is the point, not an optimisation: a process per call would throw away exactly what makes the second call cheaper (cookies, page pools, the fingerprint database). Tools are registered **conditionally** — only what the environment can actually run, so the model never burns a turn on a tool that was guaranteed to fail. Every tool renders its result row through the official tool-call view slot. `scrapling_answer` is the only tool that spends **another model call**.
 
 ## Install
 
@@ -83,11 +83,13 @@ python -m patchright install chromium
 ```
 
 - **Why `rag` and not `fetchers`:** `rag` is `fetchers` plus `markdownify`, and the default `extractionType` is `markdown` — with plain `fetchers` the first fetch raises `ModuleNotFoundError` at the Markdown conversion.
-- **Version range:** developed and verified against Scrapling **0.5.1**, through interfaces that are not stable API surface (`Selector`, `Spider`, `SessionManager`, and the converter's noise-stripping helpers). The upper bound is pinned below `0.6`.
+- **Version range:** developed and verified against Scrapling **0.5.2**, through interfaces that are not stable API surface (`Selector`, `Spider`, `SessionManager`, and the converter's noise-stripping helpers). The upper bound is pinned below `0.6`.
 - **Without the installer, the browser engine is yours.** The optional CLI can install the verified macOS arm64 set; the plugin itself downloads nothing at load time. Without a browser it simply does not register the browser-dependent tools.
 - **No `@deepseek-ai/*` under `dependencies`.** Consumer profiles install with `nodeLinker: hoisted` and `autoInstallPeers: false`, so a host package there becomes a real second copy whose module-level state splits from the running host's. The host packages the artifact imports for value are required peers and stay externalized; `test/publish-manifest.test.ts` asserts that no host package body is inlined.
 - **The artifact is ESM-only and never committed** — `prepack` rebuilds it, so what ships is always what the current source produces.
 - If your profile pins `@jayyuen66/dsh-plugin-shared` with a pnpm `overrides` entry, that pin must be at least the version this package declares: a lower pin installs a copy without the names the sources use, and the host reports `N entries did not activate` with `does not provide an export named ...` at boot — the package installs fine and never loads.
+
+- Bundle order decides it too: from alpha.3 on, when several bundles insert the same `dsh-plugin-shared` row, the first bundle in `dsh.profile.bundles` that declares the dependency decides which copy loads. Keep that copy at or above the version this package declares, and upgrade mixed old/new plugin sets together. From this release on, the client stylesheets (`meta.stylesheets`) and `ProgressBar` require shared `0.3.2` or later; the `^0.3.1` range only keeps older plugins compatible, so treat `0.3.2` as the effective floor for releases and single-repository CI.
 
 ## Runtime packs (macOS arm64)
 
@@ -99,8 +101,9 @@ dsh-scrapling setup --feature browser --apply
 dsh-scrapling setup --status
 ```
 
-- `core` installs managed Python 3.14.9, Scrapling 0.5.1 and its pinned wheels; `browser` adds the full Chromium build. `search`, `media`, `documents`, `mcp` and `adaptive-redis` ride on `core`'s venv: `documents` adds pinned pypdf 7.2.0, `mcp` brings the official `scrapling-mcp` server that `official-mcp` mode needs, and `adaptive-redis` brings the `redis` client. The settings card reports each pack as `ready`, `missing`, `corrupt` or `installing` and can start the same install / repair / cancel actions as a background job.
+- `core` installs managed Python 3.14.9, Scrapling 0.5.2 and its pinned wheels; `browser` adds the full Chromium build. `search`, `media`, `documents`, `mcp` and `adaptive-redis` ride on `core`'s venv: `documents` adds pinned pypdf 7.2.0, `mcp` brings the official `scrapling-mcp` server that `official-mcp` mode needs, and `adaptive-redis` brings the `redis` client. The settings card reports each pack as `ready`, `missing`, `corrupt` or `installing` and can start the same install / repair / cancel actions as a background job.
 - `--feature` is a dry run by default; `--apply` writes. `--repair` re-installs without touching user data, and `--uninstall <pack> [--purge]` removes runtime files.
+- **After upgrading this plugin from an older release, repair the `core` pack** (`dsh-scrapling setup --feature core --repair --apply`): an existing venv keeps the Scrapling version it was built with, and the pack status only checks that the interpreter exists.
 - `--offline <dir>` installs with no network at all (Python archive + a hash-locked `wheels/` directory); a missing asset fails as `INSTALL_OFFLINE_ASSETS` instead of silently going online. `setup --status --profile <dir>` reads that profile's `pythonBin` / `dataDir` and reports the packs for that directory.
 - Only **macOS arm64** is verified. Windows, Linux and macOS x64 are blocked: every pack reports `blocked` and the installer refuses rather than guessing an asset path.
 
@@ -148,7 +151,9 @@ Twenty tools, behind sixteen settings switches (the nine session tools share fiv
 | `scrapling_crawl` | Scrapling Spider framework (`content` / `sitemap` / `feed` / `shopify`) as a job | no | serialised |
 | `scrapling_answer` | any fetch path plus `ctx.llm` | with `render: true` | serialised |
 
-![Tool selection: static first, render on demand, and six special cases](docs/images/tool-selection.svg)
+![Tool selection: static first, render on demand, and seven special cases](docs/images/tool-selection.svg)
+
+![Deployment shapes and boundaries: three integrationMode forms, the five-step interpreter rule, protocol floors, and MCP surface guards](docs/images/deploy-boundaries.svg)
 
 - **Quotas.** At most 8 open sessions (3 of them browser sessions), 2 crawls in flight, per-page bodies clipped by `*MaxOutputChars`, 8 MB per protocol frame, 16 queued frames. A ceiling answers with a specific code (`SESSION_LIMIT` / `CRAWL_BUSY` / `BAD_FRAME`) the model can back off from.
 - **`scrapling_crawl` returns a job id immediately.** Watch it with `job_list`, read it with `job_output`, stop it with `job_kill`; a profile without a jobs registry simply does not register it. The crawl has a wall-clock ceiling (`crawlMaxRuntimeSeconds`) and never leaves the start domain.
@@ -197,6 +202,8 @@ Search is split in two: **discovery** uses `searchBackend` (Tavily, Bing HTML, B
 | `mcp` | no native tools; the plugin serves the same tool table over MCP |
 | `official-mcp` | no native tools and no server from this plugin; it hooks the official `scrapling-mcp` — dynamically via `mcpManager` where mounted, otherwise a `dsh-mcp-client` entry. Its own process, its own sessions, **no URL guard from this plugin** |
 
+`browserExecutablePath` is forwarded as `SCRAPLING_EXECUTABLE_PATH` to this plugin's sidecar, to the dynamically registered official server, and to the `env:` block of the entry generated by `setup`. A manually edited entry that needs a custom Chromium must still set that variable itself.
+
 `mcpToolLoading` is deployment-only and defaults to `eager`, which puts the server's tools directly into the tool list. Set it to `on-demand` when those definitions are too large to send with every request: the prompt then lists each raw tool name with the first line of its description, and the model loads what it needs through `mcp__scrapling__load_tools`. Loaded tools join only the calling agent's list; subagents, forks and resumed sessions start empty. The value is passed to both dynamic registration and manual entries as `toolLoading`; changing it requires a restart, and manual entries must be regenerated with `setup --mode <mode> --profile <profileDir> --apply`.
 
 - **`mcp` mode** runs the server inside the plugin's own host process and calls the same sidecar — the URL guard, sessions, jobs and adaptive storage are the same ones the native tools use. Endpoint `http://127.0.0.1:<mcpPort>/mcp` (default `39217`), loopback only; a declared body over 1 MiB gets `413`, any other path gets `404`. Auth: set `DSH_SCRAPLING_MCP_TOKEN` and every request must carry `Authorization: Bearer <token>`; the token is only ever read from the environment. Tools are the same `ToolDefinition` objects native registers; `scrapling_answer` is not served (an external client has no session model), and a `search` tool exists only on this surface. MCP raw names drop the `scrapling_` prefix (`mcp__scrapling__fetch`, …).
@@ -243,8 +250,9 @@ What the card cannot tell you is the **split that decides when a change takes ef
 | `mcpToolLoading` | `eager` | `eager` registers MCP tools directly; `on-demand` loads them via `mcp__scrapling__load_tools`. Restart required |
 | `requestTimeoutSeconds` / `maxUrlLength` | `120` / `2048` | Python-side per-request ceiling; URL length cap aligned with the built-in fetch |
 | `allowWriteMethods` | `false` | Whether the model may change state on a remote host at all — see [Security](#security) |
-| `browserExecutablePath` / `browserInitScript` | `""` | Strong capabilities: they hand Chromium a file to execute, or inject a JS file into every page. Deployment config only, unreachable from model input |
+| `browserExecutablePath` / `browserInitScript` | `""` | Strong capabilities: they hand Chromium a file to execute, or inject a JS file into every page. The executable path is delivered as `SCRAPLING_EXECUTABLE_PATH` (Scrapling 0.5.2 reads it only from the environment); empty leaves the variable untouched. Deployment config only, unreachable from model input |
 | `browserCdpUrl` | `""` | CDP endpoint for `sessionType=remote`; accepts ws/wss/http/https. Empty hides remote sessions |
+| `browserRemoteReuseLogin` | `false` | Reuse the remote browser's existing default context (logins, cookies, open tabs) instead of creating an isolated one. Deployment-level strong capability: model tools inherit whatever that browser is signed into |
 | `browserRealChrome` / `browserDnsOverHttps` | `false` | Use the locally installed Google Chrome; route the browser's DNS over HTTPS (useful with a proxy to avoid DNS leaks) |
 | `recordRequests` / `maxRecordedRequests` | `false` / `100` | Whether browser sessions record network history by default, and how many entries a session keeps |
 | `sessionStateDir` | `""` | Directory for Playwright-compatible login-state files. The model can only pass a **plain file name**; empty disables the state save / load pair |
@@ -280,7 +288,7 @@ Where a fetch goes out, resolved in this order — **first hit wins**:
 | Intranet targets / internal Git | exclude with `proxyBypass` | exclude with `proxyBypass` |
 | PAC (auto-config script) | not followed; stderr says to set `proxyUrl` | followed natively by the browser |
 
-- **A proxy and synthetic DNS are two different problems.** A fake-IP proxy resolves every domain into a non-public range, which the gate would reject; the gate detects that class of resolver on its own and relaxes to the whole of the known pools, while private, loopback and link-local addresses stay blocked on a proxied machine. `syntheticDnsRanges` is the manual fallback for a self-built pool outside them.
+- **A proxy and synthetic DNS are two different problems.** A fake-IP proxy resolves every domain into a non-public range, which the gate would reject; the gate detects that class of resolver on its own and relaxes only `198.18.0.0/15`, while private, loopback and link-local addresses stay blocked on a proxied machine. Other ranges, including `100.64.0.0/10`, require an explicit `syntheticDnsRanges` entry.
 - **A browser session's proxy is fixed at `scrapling_session_open`** — switching it means a new context, which discards the session's cookies and login state. Static sessions decide per request.
 - **WebRTC leaks are closed whenever a proxy is in play** (`blockWebrtc` forced on, no model input involved).
 - **Credentials never reach a log or the capability frame**: the proxy summary echoes `scheme://host:port` plus which rung answered, and the installer's stderr and download URLs go through the same redaction gate.

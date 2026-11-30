@@ -1,0 +1,17 @@
+# Python 侧的开发期检查工具（主钉源文件）。装进跑测试的那个解释器即可：
+#
+#     pip install -r py/requirements-dev.txt
+#
+# 版本精确钉：这一侧没有 lockfile（不像 pnpm），而规则集会随版本漂移 —— 今天 0 处违规的
+# 规则集，升级一个大版本可能变成 200 处，那时「门禁红了」与「规则变了」分不开。
+# 升级是显式动作：改上面这五枚主钉，再用 uv 重新生成 requirements-dev.txt
+# （--generate-hashes 会把传递依赖闭包与全平台 wheel 哈希一并钉住——CI 的
+# --require-hashes 安装要求闭包里每一项都带哈希）：
+#
+#     uv pip compile py/requirements-dev.in --generate-hashes --universal -o py/requirements-dev.txt
+ruff==0.17.6
+mypy==2.4.1
+coverage==7.17.5
+bandit==1.9.4
+# PDF 是可选能力包；契约探针与 PDF 用例必须装上，否则 document.read 会在读取参数前退出。
+pypdf==7.2.0

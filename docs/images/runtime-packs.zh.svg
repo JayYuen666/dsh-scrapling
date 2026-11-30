@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" id="dsh-runtime" width="1180" height="720" viewBox="0 0 1180 720" preserveAspectRatio="xMidYMid meet"
+     role="img" aria-labelledby="dsh-runtime-title" aria-describedby="dsh-runtime-desc" xml:lang="zh-CN"
+     font-family="Inter, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif">
+  <title id="dsh-runtime-title">DSH 插件 · 运行时：两个来源，七块能力</title>
+  <desc id="dsh-runtime-desc">scrapling 的运行时来自自带 pythonBin 或可选能力包。七个能力包是 core、browser、search、media、documents、mcp、adaptive-redis。core 含 CPython 3.14.9、Scrapling 0.5.2 与钉版 wheel；browser 装 Chromium；documents 加 pypdf 7.2.0；mcp 与 adaptive-redis 共用 core venv；search 与 media 跟随 core 状态。能力包只在 macOS arm64 提供，其他平台报 blocked。</desc>
+  <defs>
+    <linearGradient id="dsh-runtime-bg" x2="100%" y2="100%"><stop offset="0" stop-color="#0a1310"/><stop offset="1" stop-color="#080f0c"/></linearGradient>
+    <linearGradient id="dsh-runtime-accent"><stop offset="0" stop-color="#4ed17e"/><stop offset="1" stop-color="#38cfcf"/></linearGradient>
+    <linearGradient id="dsh-runtime-stripe"><stop offset="0" stop-color="#4ed17e" stop-opacity=".55"/><stop offset=".5" stop-color="#38cfcf" stop-opacity=".55"/><stop offset="1" stop-color="#4ed17e" stop-opacity=".55"/></linearGradient>
+    <linearGradient id="dsh-runtime-chip"><stop offset="0" stop-color="#4ed17e" stop-opacity=".16"/><stop offset="1" stop-color="#38cfcf" stop-opacity=".10"/></linearGradient>
+    <linearGradient id="dsh-runtime-tile" x2="100%" y2="100%"><stop offset="0" stop-color="#4ed17e" stop-opacity=".20"/><stop offset="1" stop-color="#1f9955" stop-opacity=".24"/></linearGradient>
+    <radialGradient id="dsh-runtime-glow-a" gradientUnits="userSpaceOnUse" cx="1014.8" cy="0" r="330"><stop offset="0" stop-color="#4ed17e" stop-opacity=".22"/><stop offset="1" stop-color="#4ed17e" stop-opacity="0"/></radialGradient>
+    <radialGradient id="dsh-runtime-glow-b" gradientUnits="userSpaceOnUse" cx="0" cy="720" r="300"><stop offset="0" stop-color="#38cfcf" stop-opacity=".14"/><stop offset="1" stop-color="#38cfcf" stop-opacity="0"/></radialGradient>
+    <pattern id="dsh-runtime-grid" width="34" height="34" patternUnits="userSpaceOnUse"><path d="M34 .5H.5V34" fill="none" stroke="#fff" stroke-opacity=".05"/></pattern>
+  </defs>
+  <g aria-hidden="true">
+    <rect width="1180" height="720" fill="url(#dsh-runtime-bg)"/><rect width="1180" height="720" fill="url(#dsh-runtime-glow-a)"/><rect width="1180" height="720" fill="url(#dsh-runtime-glow-b)"/>
+    <rect width="1180" height="720" fill="url(#dsh-runtime-grid)"/><rect width="1180" height="3" fill="url(#dsh-runtime-stripe)" opacity=".9"/>
+  </g>
+  <g aria-hidden="true" fill="#fff" fill-opacity=".045" stroke="#fff" stroke-opacity=".10">
+    <rect x="56" y="144" width="544" height="392" rx="18"/><rect x="620" y="144" width="504" height="392" rx="18"/><rect x="56" y="552" width="1068" height="114" rx="18"/>
+  </g>
+  <g aria-hidden="true" fill="#fff" fill-opacity=".03" stroke="#fff" stroke-opacity=".07"><rect x="76" y="204" width="504" height="56" rx="10"/><rect x="76" y="268" width="504" height="56" rx="10"/></g>
+  <path aria-hidden="true" d="M76 332H580 M76 392H580 M76 456H580 M640 264H1104 M640 328H1104 M640 392H1104 M640 456H1104 M610 569V649" fill="none" stroke="#fff" stroke-opacity=".08"/>
+  <g aria-hidden="true" fill="url(#dsh-runtime-tile)" stroke="#4ed17e" stroke-opacity=".28">
+    <rect x="1072" y="34" width="52" height="52" rx="16"/><rect x="76" y="161" width="32" height="32" rx="10"/><rect x="640" y="161" width="32" height="32" rx="10"/>
+  </g>
+  <g aria-hidden="true" fill="none" stroke="#4ed17e" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <path transform="translate(1086 48)" d="M7.5 4.27l9 5.15 M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z M3.3 7 12 12l8.7-5 M12 22V12"/>
+    <g transform="translate(82 167) scale(.833333)"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M1 9h3M1 15h3M20 9h3M20 15h3"/></g>
+    <path transform="translate(646 167) scale(.833333)" d="M7.5 4.27l9 5.15 M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z M3.3 7 12 12l8.7-5 M12 22V12"/>
+  </g>
+  <text x="56" y="46" font-size="14" font-weight="700" fill="url(#dsh-runtime-accent)">DSH 插件 · 运行时</text>
+  <text x="56" y="87" font-size="34" font-weight="700" fill="#f2f5fb">两个来源，七块能力</text>
+  <text x="56" y="118" font-size="15" fill="#94a0b6" fill-opacity=".95">解释器、浏览器与文档由你或可选能力包提供；装载时什么都不下载。</text>
+  <g fill="#f2f5fb" font-size="18" font-weight="700"><text x="120" y="183">来源与状态</text><text x="684" y="183">能力包</text></g>
+  <g aria-hidden="true" fill="url(#dsh-runtime-chip)" stroke="#4ed17e" stroke-opacity=".4">
+    <rect x="492" y="164" width="88" height="26" rx="13"/><rect x="890" y="164" width="142" height="26" rx="13"/><rect x="1040" y="164" width="64" height="26" rx="13"/>
+    <rect x="448" y="211" width="120" height="22" rx="11"/><rect x="988" y="211" width="116" height="22" rx="11"/>
+    <rect x="448" y="275" width="120" height="22" rx="11"/><rect x="988" y="275" width="116" height="22" rx="11"/>
+    <rect x="448" y="339" width="120" height="22" rx="11"/><rect x="988" y="339" width="116" height="22" rx="11"/>
+    <rect x="448" y="403" width="120" height="22" rx="11"/><rect x="988" y="403" width="116" height="22" rx="11"/>
+    <rect x="448" y="467" width="120" height="22" rx="11"/><rect x="988" y="467" width="116" height="22" rx="11"/>
+  </g>
+  <circle aria-hidden="true" cx="905" cy="177" r="3.5" fill="#4ed17e"/>
+  <g fill="#4ed17e" font-size="12" font-weight="700" text-anchor="middle">
+    <text x="536" y="181.5">两条路</text><text x="918" y="181.5" font-size="13" text-anchor="start">macOS arm64</text><text x="1072" y="181.5">7 块</text>
+    <text x="508" y="226">macOS arm64</text><text x="1046" y="226">Python</text>
+    <text x="508" y="290">Python 3.14+</text><text x="1046" y="290">Chromium</text>
+    <text x="508" y="354">patchright</text><text x="1046" y="354">pypdf</text>
+    <text x="508" y="418">5 态</text><text x="1046" y="418">共用 venv</text>
+    <text x="508" y="482" font-family="Menlo, Consolas, 'Liberation Mono', monospace">--offline</text><text x="1046" y="482">跟随 core</text>
+  </g>
+  <g fill="#f2f5fb" font-size="15" font-weight="700">
+    <text x="90" y="226">托管安装</text><text x="90" y="290">自带解释器 <tspan font-family="Menlo, Consolas, 'Liberation Mono', monospace">pythonBin</tspan></text>
+    <text x="90" y="354">浏览器自装</text><text x="90" y="418">包状态</text><text x="90" y="482">离线安装</text>
+    <g font-family="Menlo, Consolas, 'Liberation Mono', monospace"><text x="640" y="226">core</text><text x="640" y="290">browser</text><text x="640" y="354">documents</text><text x="640" y="418">mcp / adaptive-redis</text><text x="640" y="482">search / media</text></g>
+  </g>
+  <g fill="#d6deec" fill-opacity=".90" font-size="13">
+    <text x="90" y="248">装进 dataDir/runtime；不碰系统 Python</text><text x="640" y="248">CPython 3.14.9 · Scrapling 0.5.2 · 钉版 wheel</text>
+    <text x="90" y="312">自带 Scrapling；插件绝不写你的系统解释器</text><text x="640" y="312">装进 dataDir/runtime/browsers；也可 patchright 自装</text>
+    <text x="90" y="376" font-family="Menlo, Consolas, 'Liberation Mono', monospace">python -m patchright install chromium</text><text x="640" y="376">PDF 文本；20 MiB / 200 页 / 200k 字符</text>
+    <text x="90" y="440" font-family="Menlo, Consolas, 'Liberation Mono', monospace">ready / missing / corrupt / installing / blocked</text><text x="640" y="440">官方 scrapling-mcp；Redis 客户端</text>
+    <text x="90" y="503">本地 Python 归档 + 钉版 wheels；<tspan x="90" y="520">缺资产报 <tspan font-family="Menlo, Consolas, 'Liberation Mono', monospace">INSTALL_OFFLINE_ASSETS</tspan></tspan></text><text x="640" y="504">没有独立 venv；状态跟着 core 走</text>
+  </g>
+  <g fill="#f2f5fb" font-size="15" font-weight="700"><text x="76" y="577">搜索 7 后端</text><text x="640" y="577">失败都有名字</text></g>
+  <g fill="#d6deec" fill-opacity=".90" font-size="13">
+    <text x="76" y="600">Tavily → SearXNG → 公共引擎（仅 searchPublicFallback 开）</text>
+    <text x="76" y="621">Tavily / Brave / Serper key · SearXNG URL · <tspan x="76" y="642">Bing / DDG 公开 · DeepSeek 宿主 auth</tspan></text>
+    <g font-family="Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5"><text x="640" y="600">SIDECAR_* · INSTALL_* · SEARCH_AUTH · JOBS_UNAVAILABLE</text><text x="640" y="621">SESSION_STATE_DISABLED · <tspan x="640" y="642">OFFICIAL_MCP_DISABLED · RISK_NOT_ACCEPTED</tspan></text></g>
+  </g>
+  <text x="590" y="696" text-anchor="middle" font-size="13" fill="#94a0b6" fill-opacity=".95">能力包只在 macOS arm64 提供；其他平台每个包报 blocked，解释器要自己给。</text>
+</svg>

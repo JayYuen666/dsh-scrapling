@@ -283,7 +283,7 @@ export function createDownloadTool(deps: ToolDeps): ToolDefinition {
       presentationMeta: (_args, value) => ({ url: value.path, statusCode: value.status }),
     },
     timeoutMs: toolTimeoutOf(settings),
-    isConcurrencySafe: () => true,
+    isConcurrencySafe: (args) => args["useBrowser"] !== true,
     async execute(args, exec: ToolRunContext) {
       // downloadMaxBytes 是部署侧的天花板，maxBytes 是模型可提的参数：后者只能在前者之内。
       // 只压上限，不动非法值（0 / 负数原样透下去，由 Python 侧 _max_bytes 报 BAD_ARGS）——

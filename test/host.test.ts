@@ -40,6 +40,7 @@ import {
   providerReadersOf,
   resolveDataDir,
   resolvePythonBin,
+  sidecarEnvOf,
   snapshotFlags,
   startMcpSurface,
   TOOL_SPECS,
@@ -71,6 +72,9 @@ function mkRef(value: string | number | boolean): Volatile<string | number | boo
 }
 
 const BROWSER_MISSING = "browser-missing";
+
+/** 相对路径的浏览器可执行体：验的是「按宿主 cwd 归一成绝对路径」这一条。 */
+const RELATIVE_CHROMIUM = "bin/chromium";
 
 /** 全开开关。 */
 const ALL_ON: ToolFlags = {
@@ -367,6 +371,7 @@ function makeConfig(overrides: Record<string, unknown> = {}): ConfigType {
     browserExecutablePath: plainText("browserExecutablePath", ""),
     browserInitScript: plainText("browserInitScript", ""),
     browserCdpUrl: plainText("browserCdpUrl", ""),
+    browserRemoteReuseLogin: plainFlag("browserRemoteReuseLogin", false),
     browserRealChrome: plainFlag("browserRealChrome", false),
     browserDnsOverHttps: plainFlag("browserDnsOverHttps", false),
     recordRequests: plainFlag("recordRequests", false),
@@ -543,6 +548,13 @@ describe("config schema", () => {
     expect(asRecord(configSchema({ browserCdpUrl: endpoint }))["browserCdpUrl"]).toBe(endpoint);
   });
 
+  it("browserRemoteReuseLogin 默认关闭且可部署开启", () => {
+    expect(asRecord(configSchema({}))["browserRemoteReuseLogin"]).toBe(false);
+    expect(
+      asRecord(configSchema({ browserRemoteReuseLogin: true }))["browserRemoteReuseLogin"],
+    ).toBe(true);
+  });
+
   it("pdf 默认上限与开关符合任务契约", () => {
     expect(volatileRef("documentsEnabled").get()).toBe(true);
     const config = asRecord(configSchema({}));
@@ -586,6 +598,18 @@ describe("volatile 快照", () => {
     expect(snapshotFlags(config).crawl).toBe(true);
     value = false;
     expect(snapshotFlags(config).crawl).toBe(false);
+  });
+});
+
+describe("sidecar 环境变量", () => {
+  it("未配置浏览器路径时不写 SCRAPLING_EXECUTABLE_PATH（不覆盖宿主已有值）", () => {
+    const env = sidecarEnvOf(makeConfig({ browserExecutablePath: "" }));
+    expect(env).not.toHaveProperty("SCRAPLING_EXECUTABLE_PATH");
+  });
+
+  it("配置后按宿主 cwd 归一成绝对路径", () => {
+    const env = sidecarEnvOf(makeConfig({ browserExecutablePath: RELATIVE_CHROMIUM }));
+    expect(env["SCRAPLING_EXECUTABLE_PATH"]).toBe(path.resolve(RELATIVE_CHROMIUM));
   });
 });
 
@@ -1565,9 +1589,9 @@ const CRAWL_SETTINGS = {
   crawlMaxItems: 10,
   // 爬虫用例跑本地站点，几十毫秒就结束；给一个宽到不会误触发的截止即可。
   crawlMaxRuntimeSeconds: 600,
-  browserExecutablePath: "",
   browserInitScript: "",
   browserCdpUrl: "",
+  browserRemoteReuseLogin: false,
   browserRealChrome: false,
   browserDnsOverHttps: false,
   recordRequests: false,
@@ -3107,10 +3131,40 @@ describe("mcp 模式的装配", () => {
       expect(calls).toHaveLength(1);
       expect(calls[0]?.entry["transport"]).toBe("stdio");
       expect(calls[0]?.entry["toolLoading"]).toBe(toolLoading);
+      expect(calls[0]?.entry).not.toHaveProperty("env");
       expect(harness.infos.join("\n")).toContain("官方 scrapling-mcp 已动态注册");
       await Promise.all(harness.disposers.map((dispose) => dispose()));
     },
   );
+
+  it("official-mcp 动态注册把浏览器路径写进 env", async () => {
+    const harness = degradedHarness();
+    const calls: { name: string; entry: Record<string, unknown> }[] = [];
+    (harness.ctx as { get: (name: string) => unknown }).get = (serviceName) =>
+      serviceName === "mcpManager"
+        ? {
+            register: (serverName: string, entry: Record<string, unknown>) => {
+              calls.push({ name: serverName, entry });
+              return (): void => undefined;
+            },
+          }
+        : undefined;
+    await apply(
+      harness.ctx,
+      makeConfig({
+        pythonBin: "",
+        failFastOnMissingPython: false,
+        integrationMode: OFFICIAL_MCP,
+        officialMcpEnabled: true,
+        browserExecutablePath: RELATIVE_CHROMIUM,
+      }),
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.entry["env"]).toStrictEqual({
+      SCRAPLING_EXECUTABLE_PATH: path.resolve(RELATIVE_CHROMIUM),
+    });
+    await Promise.all(harness.disposers.map((dispose) => dispose()));
+  });
 
   it.runIf(HAS_LOCAL_PYTHON)(
     "mcp 模式下真宿主、真 sidecar 与真 MCP 客户端能走通一次 fetch",

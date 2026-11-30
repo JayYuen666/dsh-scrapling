@@ -15,7 +15,7 @@
 // 只外置 shared 的**精确**子路径 `/client`，其余子路径内联。教训：曾按「包名段」外置
 // shared，读取器从 `shared/lib/typert-client` 取用，那个子路径也被放成运行时 require，而宿主
 // 模块表只物化供应行声明的 `/client` —— require 落空，整张设置卡不激活（host 0.2.2-rc.5
-// web profile 实测，报 "missed the module table"）。0.2.14 起旧子路径删除，规则仍只认精确
+// web profile 实测，报 "missed the module table"）。0.3.0 起旧子路径删除，规则仍只认精确
 // specifier；shared 的 `clientExternalPatterns` 对带子路径的登记项就是精确匹配。
 //
 // package.json 的 dsh.client.external 同步声明 `@jayyuen66/dsh-plugin-shared/client` 这一条，
@@ -29,6 +29,7 @@ import {
   REACT_RUNTIME_MODULES,
 } from "@jayyuen66/dsh-plugin-shared/lib/build-client";
 import { invokedDirectly, writeArtifact } from "@jayyuen66/dsh-plugin-shared/lib/build-artifacts";
+import { ROW_CSS } from "./src/client-styles.ts";
 
 export { singleEntryChunk } from "@jayyuen66/dsh-plugin-shared/lib/build-artifacts";
 export { REACT_RUNTIME_MODULES } from "@jayyuen66/dsh-plugin-shared/lib/build-client";
@@ -70,6 +71,7 @@ export async function buildClient() {
     parseAst: parseClientBody,
     entry: ENTRY,
     externals: CLIENT_EXTERNALS,
+    stylesheets: { "client.css": { text: () => ROW_CSS } },
     minify: true,
     header: HEADER,
   });

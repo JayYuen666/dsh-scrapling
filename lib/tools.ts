@@ -107,12 +107,12 @@ export interface ToolSettings {
    * 后台线程。到点由 Python 侧按引擎自己的停机通道收尾，不需要谁来杀它。
    */
   readonly crawlMaxRuntimeSeconds: number;
-  /** 浏览器二进制路径；空表示用引擎自带的。部署级，模型改不了。 */
-  readonly browserExecutablePath: string;
   /** 页面创建时注入的 JS 文件绝对路径。部署级，模型改不了。 */
   readonly browserInitScript: string;
   /** CDP 浏览器端点；留空不暴露 remote 会话。部署级，模型改不了。 */
   readonly browserCdpUrl: string;
+  /** remote 会话复用远端默认 context（已有登录态）；默认 false 即新建隔离 context。部署级。 */
+  readonly browserRemoteReuseLogin: boolean;
   /** 是否改用本机安装的 Google Chrome（而不是自带 Chromium）。部署级。 */
   readonly browserRealChrome: boolean;
   /** 是否让浏览器走 DNS-over-HTTPS（配代理时防 DNS 泄露）。部署级。 */
@@ -1802,10 +1802,10 @@ function browserPayload(
       ...(args["allowWebgl"] === false ? { allowWebgl: false } : {}),
       ...networkReadParams(method, args),
       // maxUrlLength 不往线上传：它是 Host 侧 URL 闸门自己的上限，Python 从不看。
-      // deployment 是部署级能力的专用命名空间：Python 侧只从这里读浏览器二进制路径、注入
-      // 脚本、真实 Chrome、DoH、网络记录的开关与容量、输出形态开关。
+      // deployment 是部署级能力的专用命名空间：Python 侧只从这里读注入脚本、真实 Chrome、
+      // DoH、网络记录的开关与容量、输出形态开关。浏览器二进制路径不在这里：它由 Host 在
+      // 拉起 sidecar 时写进 SCRAPLING_EXECUTABLE_PATH（Scrapling 0.5.2 起只认环境变量）。
       deployment: {
-        browserExecutablePath: settings.browserExecutablePath,
         browserInitScript: settings.browserInitScript,
         browserRealChrome: settings.browserRealChrome,
         browserDnsOverHttps: settings.browserDnsOverHttps,
@@ -2245,9 +2245,9 @@ export function createSessionOpenTool(deps: ToolDeps): ToolDefinition {
           timeoutMs: settings.pageTimeoutMs,
           blockAds: settings.blockAds,
           deployment: {
-            browserExecutablePath: settings.browserExecutablePath,
             browserInitScript: settings.browserInitScript,
             browserCdpUrl: settings.browserCdpUrl,
+            browserRemoteReuseLogin: settings.browserRemoteReuseLogin,
             browserRealChrome: settings.browserRealChrome,
             browserDnsOverHttps: settings.browserDnsOverHttps,
             recordRequests: settings.recordRequests,

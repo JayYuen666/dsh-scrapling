@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" id="dsh-settings" width="1180" height="720" viewBox="0 0 1180 720" preserveAspectRatio="xMidYMid meet" role="img" aria-labelledby="dsh-settings-title" aria-describedby="dsh-settings-desc" xml:lang="zh-CN"
+     font-family="Inter, system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif" font-size="13.5" fill="#d6deec">
+  <title id="dsh-settings-title">DSH 插件 · 设置卡：七组、五十四个字段</title>
+  <desc id="dsh-settings-desc">scrapling 设置卡共七组五十四个字段：解释器与目录三项、工具开关十六项、抽取与输出九项、浏览器行为五项、超时与回收三项、网络与安全十五项、页面问答三项。多数取值下一次工具调用生效；工具开关、provider 开关、pythonBin、dataDir、超时、闸门与 sidecar 环境需要重新装配。</desc>
+  <defs>
+    <linearGradient id="dsh-settings-bg" x2="100%" y2="100%"><stop offset="0" stop-color="#0a1310"/><stop offset="1" stop-color="#080f0c"/></linearGradient>
+    <linearGradient id="dsh-settings-accent"><stop offset="0" stop-color="#4ed17e"/><stop offset="1" stop-color="#38cfcf"/></linearGradient>
+    <linearGradient id="dsh-settings-stripe"><stop offset="0" stop-color="#4ed17e" stop-opacity=".55"/><stop offset=".5" stop-color="#38cfcf" stop-opacity=".55"/><stop offset="1" stop-color="#4ed17e" stop-opacity=".55"/></linearGradient>
+    <linearGradient id="dsh-settings-chip"><stop offset="0" stop-color="#4ed17e" stop-opacity=".16"/><stop offset="1" stop-color="#38cfcf" stop-opacity=".10"/></linearGradient>
+    <linearGradient id="dsh-settings-tile" x2="100%" y2="100%"><stop offset="0" stop-color="#4ed17e" stop-opacity=".20"/><stop offset="1" stop-color="#1f9955" stop-opacity=".24"/></linearGradient>
+    <radialGradient id="dsh-settings-glow-a" gradientUnits="userSpaceOnUse" cx="1014.8" cy="0" r="330"><stop offset="0" stop-color="#4ed17e" stop-opacity=".22"/><stop offset="1" stop-color="#4ed17e" stop-opacity="0"/></radialGradient>
+    <radialGradient id="dsh-settings-glow-b" gradientUnits="userSpaceOnUse" cx="0" cy="720" r="300"><stop offset="0" stop-color="#38cfcf" stop-opacity=".14"/><stop offset="1" stop-color="#38cfcf" stop-opacity="0"/></radialGradient>
+    <pattern id="dsh-settings-grid" width="34" height="34" patternUnits="userSpaceOnUse"><path d="M34 .5H.5V34" fill="none" stroke="#fff" stroke-opacity=".05"/></pattern>
+  </defs>
+  <g aria-hidden="true">
+    <rect width="1180" height="720" fill="url(#dsh-settings-bg)"/><rect width="1180" height="720" fill="url(#dsh-settings-glow-a)"/><rect width="1180" height="720" fill="url(#dsh-settings-glow-b)"/>
+    <rect width="1180" height="720" fill="url(#dsh-settings-grid)"/><rect width="1180" height="3" fill="url(#dsh-settings-stripe)" opacity=".9"/>
+  </g>
+  <g aria-hidden="true" fill="#fff" fill-opacity=".045" stroke="#fff" stroke-opacity=".10"><rect x="56" y="148" width="480" height="492" rx="18"/><rect x="560" y="148" width="564" height="492" rx="18"/></g>
+  <rect aria-hidden="true" x="580" y="292" width="524" height="110" rx="8" fill="#fff" fill-opacity=".03" stroke="#4ed17e" stroke-opacity=".45" stroke-width="1.1"/>
+  <path aria-hidden="true" d="M76 204.5h440m-440 56h440m-440 56h440m-440 56h440m-440 56h440m-440 56h440m-440 56h440m-440 56h440 M580 204.5h524 M596 443.5h492m-492 44h492m-492 44h492m-492 44h492 M56 657.5h1068" fill="none" stroke="#fff" stroke-opacity=".08"/>
+  <g aria-hidden="true" fill="url(#dsh-settings-tile)" stroke="#4ed17e" stroke-opacity=".28"><rect x="1072" y="44" width="52" height="52" rx="16"/><rect x="76" y="160" width="32" height="32" rx="8"/><rect x="580" y="160" width="32" height="32" rx="8"/></g>
+  <g aria-hidden="true" fill="none" stroke="#4ed17e" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <path transform="translate(1086 58)" d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>
+    <path transform="translate(83 167) scale(.75)" d="M12 2l9 5-9 5-9-5zM3 12l9 5 9-5M3 17l9 5 9-5"/>
+    <path transform="translate(587 167) scale(.75)" d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>
+  </g>
+  <g aria-hidden="true" fill="url(#dsh-settings-chip)" stroke="#4ed17e" stroke-opacity=".4">
+    <rect x="930" y="55" width="126" height="30" rx="15"/><rect x="452" y="164" width="64" height="24" rx="12"/><rect x="1040" y="164" width="64" height="24" rx="12"/>
+    <rect x="462" y="211" width="54" height="22" rx="11"/><rect x="462" y="267" width="54" height="22" rx="11"/><rect x="462" y="323" width="54" height="22" rx="11"/><rect x="462" y="379" width="54" height="22" rx="11"/>
+    <rect x="462" y="435" width="54" height="22" rx="11"/><rect x="462" y="491" width="54" height="22" rx="11"/><rect x="462" y="547" width="54" height="22" rx="11"/>
+    <rect x="1028" y="214" width="60" height="22" rx="11"/><rect x="1028" y="300" width="60" height="22" rx="11"/><rect x="1028" y="414" width="60" height="22" rx="11"/>
+  </g>
+  <text x="56" y="49" font-size="13" font-weight="700" fill="url(#dsh-settings-accent) #4ed17e">DSH 插件 · 设置卡</text>
+  <text x="56" y="85" font-size="32" font-weight="700" fill="#f2f5fb">七组、五十四个字段</text>
+  <text x="56" y="116" font-size="15" fill="#94a0b6" fill-opacity=".85">卡就是说明：每组一句「改了会怎样」，语言跟随宿主。</text>
+  <circle aria-hidden="true" cx="946" cy="70" r="3.5" fill="#4ed17e"/><text x="958" y="74.5" font-size="13" font-weight="700" fill="#4ed17e">54 字段 · 7 组</text>
+
+  <text x="120" y="182" font-size="18" font-weight="700" fill="#f2f5fb">分组</text><text x="484" y="180" text-anchor="middle" font-size="12" font-weight="700" fill="#4ed17e">7 组</text>
+  <g transform="translate(76 204)"><text y="22" font-size="15" font-weight="700" fill="#f2f5fb">解释器与目录</text><text x="413" y="22" text-anchor="middle" font-size="12" font-weight="700" fill="#4ed17e">3 项</text><text y="43" fill-opacity=".82">pythonBin 留空走探测链；dataDir 默认 ~/.dsh-scrapling</text></g>
+  <g transform="translate(76 260)"><text y="22" font-size="15" font-weight="700" fill="#f2f5fb">工具开关</text><text x="413" y="22" text-anchor="middle" font-size="12" font-weight="700" fill="#4ed17e">16 项</text><text y="43" fill-opacity=".82">20 个工具、16 个开关；关掉即不注册给模型</text></g>
+  <g transform="translate(76 316)"><text y="22" font-size="15" font-weight="700" fill="#f2f5fb">抽取与输出</text><text x="413" y="22" text-anchor="middle" font-size="12" font-weight="700" fill="#4ed17e">9 项</text><text y="43" fill-opacity=".82">markdown / html / text；上限 200k / 120k 字符</text></g>
+  <g transform="translate(76 372)"><text y="22" font-size="15" font-weight="700" fill="#f2f5fb">浏览器行为</text><text x="413" y="22" text-anchor="middle" font-size="12" font-weight="700" fill="#4ed17e">5 项</text><text y="43" fill-opacity=".82">headless true；blockAds true；wait attached</text></g>
+  <g transform="translate(76 428)"><text y="22" font-size="15" font-weight="700" fill="#f2f5fb">超时与回收</text><text x="413" y="22" text-anchor="middle" font-size="12" font-weight="700" fill="#4ed17e">3 项</text><text y="43" fill-opacity=".82">抓取 120s；握手 30s；退出宽限 5s</text></g>
+  <g transform="translate(76 484)"><text y="22" font-size="15" font-weight="700" fill="#f2f5fb">网络与安全</text><text x="413" y="22" text-anchor="middle" font-size="12" font-weight="700" fill="#4ed17e">15 项</text><text y="43" fill-opacity=".82">代理、SSRF 闸门、provider 接管与 7 个搜索后端</text></g>
+  <g transform="translate(76 540)"><text y="22" font-size="15" font-weight="700" fill="#f2f5fb">页面问答</text><text x="413" y="22" text-anchor="middle" font-size="12" font-weight="700" fill="#4ed17e">3 项</text><text y="43" fill-opacity=".82">provider / model 留空跟随会话；token 上限 2000</text></g>
+  <text x="76" y="621" font-size="13" fill="#94a0b6" fill-opacity=".85">卡顶状态：ready / missing / corrupt / installing / blocked。</text>
+
+  <text x="624" y="182" font-size="18" font-weight="700" fill="#f2f5fb">生效与配套</text><text x="1072" y="180" text-anchor="middle" font-size="12" font-weight="700" fill="#4ed17e">卡外</text>
+  <text x="596" y="230" font-size="15" font-weight="700" fill="#f2f5fb">下一次调用现读</text><text x="1058" y="229" text-anchor="middle" font-size="12" font-weight="700" fill="#4ed17e">多数</text>
+  <g fill-opacity=".82"><text x="596" y="254">输出上限、浏览器行为、代理、搜索 key、问答参数。</text><text x="596" y="275">保存后下一次工具调用生效。</text></g>
+  <text x="596" y="316" font-size="15" font-weight="700" fill="#f2f5fb">要重新装配</text><text x="1058" y="315" text-anchor="middle" font-size="12" font-weight="700" fill="#4ed17e">少数</text>
+  <g fill-opacity=".82"><text x="596" y="341">16 个工具开关、provideWebFetch / provideWebSearch、</text><text x="596" y="362">pythonBin / dataDir、超时、闸门与 sidecar 环境。</text><text x="596" y="383">改完让宿主重新装配。</text></g>
+  <text x="596" y="430" font-size="15" font-weight="700" fill="#f2f5fb">开关先要有底座</text><text x="1058" y="429" text-anchor="middle" font-size="12" font-weight="700" fill="#4ed17e">部署侧</text>
+  <g fill-opacity=".82">
+    <text x="596" y="461">provideWebFetch / <tspan x="596" y="479">provideWebSearch </tspan><tspan x="838" y="470" text-anchor="middle">←</tspan> <tspan x="860" y="470">fetchProvider / searchProvider</tspan></text>
+    <text x="596" y="514">sessionStateEnabled <tspan x="838" text-anchor="middle">←</tspan> <tspan x="860">sessionStateDir</tspan></text>
+    <text x="596" y="558">sessionActions / downloads <tspan x="838" text-anchor="middle">←</tspan> <tspan x="860" y="549">allowBrowserActions / </tspan><tspan x="860" y="567">allowFileDownloads</tspan></text>
+    <text x="596" y="602">browser / documents / crawl <tspan x="838" text-anchor="middle">←</tspan> <tspan x="860">能力包或作业后端</tspan></text>
+  </g>
+  <text x="590" y="683" text-anchor="middle" font-size="13" fill="#94a0b6" fill-opacity=".85">五十四项与 host schema 一一对账；卡外部署值不改这里。</text>
+</svg>

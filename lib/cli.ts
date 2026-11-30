@@ -279,6 +279,7 @@ function patchForMode(input: {
   readonly dataDir: string;
   readonly enabled: boolean;
   readonly toolLoading: McpToolLoading;
+  readonly executablePath: string;
 }): ModeOutput {
   if (input.mode === "native") {
     return {
@@ -306,6 +307,7 @@ function patchForMode(input: {
     enabled: input.enabled,
     acceptedRisk: input.acceptRisk,
     toolLoading: input.toolLoading,
+    executablePath: input.executablePath,
   });
   return { text: plan.patch, note: plan.risk, install: plan.installCommand };
 }
@@ -316,68 +318,8 @@ async function writePatch(file: string, text: string): Promise<void> {
 }
 
 /**
- * `setup --mode`：打印或写出条目文本，profile 本体一个字都不改。
- *
- * 宿主没有「安全写入 cordis.patch.yml」的 API（`--dump-config` 反而会把 profile 根配置重写一遍），
- * 所以 `--apply` 的位置是数据目录下一份可以自己并入的文件。
+ * 去掉行尾注释与成对引号。`#` 前面必须有空白才算注释（YAML 的规则），`true#x` 是值不是注释。
  */
-async function setupMode(flags: FlagMap, deps: CliDeps): Promise<number> {
-  const mode = modeValue(flags);
-  if (mode === null) {
-    deps.log(modeHint(flags));
-    return 2;
-  }
-  const given = portFlag(flags);
-  if (given.invalid) {
-    deps.log(`--port 要写 1 到 65535 之间的整数；现在给的是 ${String(stringFlag(flags, "port"))}`);
-    return 2;
-  }
-  const port = given.port ?? DEFAULT_MCP_PORT;
-  const profile = stringFlag(flags, "profile");
-  const snapshot = profile === undefined ? undefined : await readProfileSnapshot(profile);
-  const out = patchForMode({
-    mode,
-    port,
-    withAuth: flags.has("with-auth"),
-    acceptRisk: flags.has("accept-risk"),
-    dataDir: deps.dataDir,
-    enabled: snapshot?.officialMcpEnabled === true,
-    toolLoading: snapshot?.mcpToolLoading ?? DEFAULT_MCP_TOOL_LOADING,
-  });
-  deps.log(out.text);
-  deps.log(out.note);
-  if (out.install !== "") {
-    deps.log(`客户端没装就先跑：${out.install}`);
-    deps.log(
-      `只接受 ${MCP_CLIENT_PINS.join(" 或 ")}：npm 的 latest 比宿主线旧，宿主拒绝装载不匹配的对端。`,
-    );
-  }
-  const target = path.join(deps.dataDir, "mcp", modePatchFile(mode));
-  if (mode === "official-mcp") {
-    const binary = officialMcpBinary(deps.dataDir);
-    if (!existsSync(binary)) {
-      deps.log(
-        `${binary} 现在还不存在：先跑 setup --feature mcp --apply 把官方 server 装进托管 venv；` +
-          "在那之前这条条目连不上（failOnStartupError: true 会让宿主把这条报成红）。",
-      );
-    }
-  }
-  if (!shouldApply(flags)) {
-    deps.log(
-      dryRunNotice(flags, {
-        suppressed: `只打印条目，不写 ${target}`,
-        missingApply: `dry-run; add --apply to write ${target}`,
-      }),
-    );
-    return 0;
-  }
-  await writePatch(target, out.text);
-  deps.log(`wrote ${target}`);
-  deps.log("profile 不会被这条命令改写：把这段并进 <profile>/cordis.patch.yml，再重启宿主。");
-  return 0;
-}
-
-/** 去掉行尾注释与成对引号。`#` 前面必须有空白才算注释（YAML 的规则），`true#x` 是值不是注释。 */
 function bareScalar(raw: string): string {
   const trimmed = raw.trim();
   const quote = trimmed.charAt(0);
@@ -417,6 +359,72 @@ function patchScalar(text: string, key: string): string | undefined {
     .map((raw) => bareScalar(pattern.exec(raw)?.groups?.["value"] ?? ""))
     .filter((value) => value !== "");
   return values.at(-1);
+}
+
+/**
+ * `setup --mode`：打印或写出条目文本，profile 本体一个字都不改。
+ *
+ * 宿主没有「安全写入 cordis.patch.yml」的 API（`--dump-config` 反而会把 profile 根配置重写一遍），
+ * 所以 `--apply` 的位置是数据目录下一份可以自己并入的文件。
+ */
+async function setupMode(flags: FlagMap, deps: CliDeps): Promise<number> {
+  const mode = modeValue(flags);
+  if (mode === null) {
+    deps.log(modeHint(flags));
+    return 2;
+  }
+  const given = portFlag(flags);
+  if (given.invalid) {
+    deps.log(`--port 要写 1 到 65535 之间的整数；现在给的是 ${String(stringFlag(flags, "port"))}`);
+    return 2;
+  }
+  const port = given.port ?? DEFAULT_MCP_PORT;
+  const profile = stringFlag(flags, "profile");
+  const snapshot = profile === undefined ? undefined : await readProfileSnapshot(profile);
+  const out = patchForMode({
+    mode,
+    port,
+    withAuth: flags.has("with-auth"),
+    acceptRisk: flags.has("accept-risk"),
+    dataDir: deps.dataDir,
+    enabled: snapshot?.officialMcpEnabled === true,
+    toolLoading: snapshot?.mcpToolLoading ?? DEFAULT_MCP_TOOL_LOADING,
+    executablePath:
+      snapshot === undefined
+        ? ""
+        : (patchScalar(snapshot.patchText, "browserExecutablePath") ?? ""),
+  });
+  deps.log(out.text);
+  deps.log(out.note);
+  if (out.install !== "") {
+    deps.log(`客户端没装就先跑：${out.install}`);
+    deps.log(
+      `只接受 ${MCP_CLIENT_PINS.join(" 或 ")}：npm 的 latest 比宿主线旧，宿主拒绝装载不匹配的对端。`,
+    );
+  }
+  const target = path.join(deps.dataDir, "mcp", modePatchFile(mode));
+  if (mode === "official-mcp") {
+    const binary = officialMcpBinary(deps.dataDir);
+    if (!existsSync(binary)) {
+      deps.log(
+        `${binary} 现在还不存在：先跑 setup --feature mcp --apply 把官方 server 装进托管 venv；` +
+          "在那之前这条条目连不上（failOnStartupError: true 会让宿主把这条报成红）。",
+      );
+    }
+  }
+  if (!shouldApply(flags)) {
+    deps.log(
+      dryRunNotice(flags, {
+        suppressed: `只打印条目，不写 ${target}`,
+        missingApply: `dry-run; add --apply to write ${target}`,
+      }),
+    );
+    return 0;
+  }
+  await writePatch(target, out.text);
+  deps.log(`wrote ${target}`);
+  deps.log("profile 不会被这条命令改写：把这段并进 <profile>/cordis.patch.yml，再重启宿主。");
+  return 0;
 }
 
 function hasPatchValue(text: string, key: string): boolean {

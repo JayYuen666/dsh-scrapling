@@ -116,6 +116,7 @@ const MINIMAL_REPORT = {
     convertorPrivates: [],
     noiseTagsActuallyStripped: [],
     storageInitParams: [],
+    executableArgSupported: false,
     stealthArgCount: 0,
     stealthArgsTotal: 0,
     defaultArgsTotal: 0,

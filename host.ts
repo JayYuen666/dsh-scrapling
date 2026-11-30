@@ -239,7 +239,12 @@ export interface Config {
   /** 官方 MCP 模式的开关：宿主有 mcpManager 时它就是动态注册开关；没有时 setup 生成手工条目还要 --accept-risk 同一次表态。 */
   officialMcpEnabled: boolean;
   /**
-   * 浏览器二进制路径；留空表示用 Playwright 自带的 chromium。
+   * 浏览器二进制路径；留空表示不指定（用引擎自带的 Chromium，除非宿主环境已有
+   * `SCRAPLING_EXECUTABLE_PATH`）。
+   *
+   * Scrapling 0.5.2 起只从 `SCRAPLING_EXECUTABLE_PATH` 读这个路径，构造参数已删除；
+   * 本插件在拉起 sidecar 时把这里解析成绝对路径写进该环境变量，Python 侧再按安装的
+   * 上游版本决定是否转换成旧版参数。
    *
    * **安全相关**：等于让 Chromium 执行这个文件。只从部署配置来，模型入参到不了这里。
    */
@@ -257,6 +262,13 @@ export interface Config {
    * **安全相关**：能访问该端点就能控制远端浏览器。只从部署配置来，模型入参到不了这里。
    */
   browserCdpUrl: string;
+  /**
+   * remote 会话是否复用 CDP 浏览器已有的默认 context（登录态、cookie、已开标签页）。默认 false。
+   *
+   * **安全相关**：开着它等于把远端浏览器里已有的登录态交给模型工具使用，并可能留下模型打开的
+   * 标签页。只从部署配置来，模型入参到不了这里；隔离 context 仍是默认。
+   */
+  browserRemoteReuseLogin: boolean;
   /**
    * 是否改用本机安装的 Google Chrome 而不是引擎自带的 Chromium。部署级。
    *
@@ -384,8 +396,9 @@ export interface Config {
    * 手动追加的「代理合成地址段」（CIDR，逗号分隔）。默认空。
    *
    * 正常用不上：fake-ip 型解析器会被自动认出（见 lib/url-policy.ts 的 detectSyntheticResolver），
-   * 认出后放宽到 198.18.0.0/15 与 100.64.0.0/10 的**整段**。这一项是给自建池落在那两段之外的
-   * 场合兜底的。列进来的段等于放弃对它们的 SSRF 防护。
+   * 认出后只放宽到 198.18.0.0/15 的**整段**。这一项是给自建池落在这段之外的场合兜底的；
+   * 100.64.0.0/10 与真实内网重叠，也需要显式写在这里才放行。列进来的段等于放弃对它们的
+   * SSRF 防护。
    */
   syntheticDnsRanges: Volatile<string>;
   /**
@@ -423,8 +436,8 @@ const configSchema = Schema.object({
   networkEnabled: Schema.boolean().default(true).volatile(),
   sessionEnabled: Schema.boolean().default(true).volatile(),
   sessionStateEnabled: Schema.boolean().default(true).volatile(),
-  // crawl 默认开：它只依赖 scrapling 本身（不需要浏览器），而 profile 没有作业后端时
-  // startCrawlJob 会当场报 JOBS_UNAVAILABLE —— 缺东西是点名失败，不是一次静默的假成功。
+  // crawl 默认开：静态 Spider 不需要浏览器；profile 没有作业后端时 startCrawlJob 会明确报
+  // JOBS_UNAVAILABLE，而不是静默返回成功。
   crawlEnabled: Schema.boolean().default(true).volatile(),
   answerEnabled: Schema.boolean().default(true).volatile(),
   sessionReadEnabled: Schema.boolean().default(true).volatile(),
@@ -495,12 +508,14 @@ const configSchema = Schema.object({
   // 才生成手工条目。条数不写在这里：它随上游版本漂。
   officialMcpEnabled: Schema.boolean().default(false),
   // 浏览器二进制路径：给装在非标准位置的企业镜像 / 便携版 Chromium 用的。部署级强能力，
-  // 模型入参到不了这里。
+  // 模型入参到不了这里；拉起 sidecar 时以 SCRAPLING_EXECUTABLE_PATH 交给 Python。
   browserExecutablePath: Schema.string().default(""),
   // 页面创建时注入的 JS 文件路径：等于让页面执行这个文件，所以只从部署配置来。
   browserInitScript: Schema.string().default(""),
   // 已运行浏览器的 CDP 端点：强能力，只从部署配置来；空串不暴露 remote 会话。
   browserCdpUrl: Schema.string().default(""),
+  // remote 会话复用远端默认 context（已有登录态/标签页）：强能力，默认新建隔离 context。
+  browserRemoteReuseLogin: Schema.boolean().default(false),
   // 改用本机 Google Chrome 而不是自带 Chromium：要求这台机器装了 Chrome。
   browserRealChrome: Schema.boolean().default(false),
   // 走 DNS-over-HTTPS：配代理时防 DNS 泄露。
@@ -1677,6 +1692,8 @@ interface McpRegistrationEntry {
   args?: string[];
   url?: string;
   headers?: Record<string, string>;
+  /** stdio 进程的环境变量增量；宿主 schema 只允许 stdio 条目带它。 */
+  env?: Record<string, string>;
   toolCallTimeoutMs: number;
   /** 每次启动尝试的预算；缺省由宿主 schema 给 30s。 */
   startupTimeoutMs?: number;
@@ -1841,12 +1858,17 @@ async function registerSurface(args: SurfaceArgs, guidance: ToolGuidance): Promi
   if (config.integrationMode === "official-mcp") {
     const dataDir = resolveDataDir(config.dataDir.get());
     const command = officialMcpBinary(dataDir);
+    const executablePath = config.browserExecutablePath.trim();
     const registered =
       config.officialMcpEnabled &&
       registerMcpDynamic(ctx, {
         transport: "stdio",
         command,
         args: [],
+        // 官方 server 与 sidecar 一样，0.5.2 起只从环境变量读浏览器二进制。
+        ...(executablePath.length > 0
+          ? { env: { SCRAPLING_EXECUTABLE_PATH: path.resolve(executablePath) } }
+          : {}),
         toolCallTimeoutMs: 120_000,
         // 官方 server 是官方 CLI 起的 Python 子进程：托管 venv 首次冷启要 import
         // scrapling（含 scrapy / playwright 依赖链），慢机器上贴 30s 不是罕见事。
@@ -1949,9 +1971,9 @@ function readBaseSettings(config: Config, dataDir: string): BaseSettings {
     blockAds: config.blockAds.get(),
     crawlMaxItems: config.crawlMaxItems.get(),
     crawlMaxRuntimeSeconds: config.crawlMaxRuntimeSeconds,
-    browserExecutablePath: config.browserExecutablePath,
     browserInitScript: config.browserInitScript,
     browserCdpUrl: config.browserCdpUrl,
+    browserRemoteReuseLogin: config.browserRemoteReuseLogin,
     browserRealChrome: config.browserRealChrome,
     browserDnsOverHttps: config.browserDnsOverHttps,
     recordRequests: config.recordRequests,
@@ -1996,9 +2018,42 @@ export function settingsViewOf(config: Config, dataDir: string, toolName: string
 }
 
 /**
+ * sidecar 进程的环境变量表：两侧必须同解的策略项都在这里。
+ *
+ * `browserExecutablePath` 走 `SCRAPLING_EXECUTABLE_PATH` 而不是调用参数：Scrapling 0.5.2
+ * 起只从环境变量读它，空串则不写这一位（写空值会盖掉宿主环境里用户的同名设置）。
+ *
+ * @param config - 已解析的设置
+ * @returns 交给 `ctx.subprocess.spawn` 的环境变量增量
+ */
+export function sidecarEnvOf(config: Config): Record<string, string> {
+  const browserExecutablePath = config.browserExecutablePath.trim();
+  return {
+    // Scrapling 0.5.2 起浏览器二进制只从这一枚环境变量读；空串不出现，避免覆盖
+    // 宿主环境里已有的同名设置。路径按宿主 cwd 归一，sidecar 的 cwd 是 dataDir。
+    ...(browserExecutablePath.length > 0
+      ? { SCRAPLING_EXECUTABLE_PATH: path.resolve(browserExecutablePath) }
+      : {}),
+    DSH_SCRAPLING_ALLOWED_HOSTS: config.allowedHosts.get(),
+    // 自建 NAT64 前缀必须送到 Python 侧，否则藏在里面的私网 IPv4 会被当公网放行。
+    DSH_SCRAPLING_NAT64_PREFIXES: config.nat64Prefixes.get(),
+    // 合成段与代理都必须两侧同解，否则 Host 侧放行了、Python 侧守卫照样 abort 浏览器请求，
+    // 表现为 Page.goto: net::ERR_FAILED。
+    DSH_SCRAPLING_SYNTHETIC_RANGES: config.syntheticDnsRanges.get(),
+    DSH_SCRAPLING_PROXY: proxyOf(config),
+    DSH_SCRAPLING_PROXY_BYPASS: config.proxyBypass.get(),
+    // 写方法这一档同样两侧各判一次：这一份送过去让 Python 硬拒，而 Host 这边直接不把
+    // method/body 摆到模型可见前。给 "0" 而不是留空，是为了在进程环境里一眼读得出表态。
+    DSH_SCRAPLING_ALLOW_WRITE_METHODS: config.allowWriteMethods ? "1" : "0",
+    DSH_SCRAPLING_ALLOW_BROWSER_ACTIONS: config.allowBrowserActions ? "1" : "0",
+    DSH_SCRAPLING_ALLOW_FILE_DOWNLOADS: config.allowFileDownloads ? "1" : "0",
+  };
+}
+
+/**
  * 造 sidecar 客户端：解释器、桥接脚本、数据目录与两侧同解的环境变量都在这里对齐。
  *
- * 从 apply 抽出来是因为它自己就有一组不变量（三枚两侧同解的环境变量 + 回收路径），
+ * 从 apply 抽出来是因为它自己就有一组不变量（两侧同解的环境变量 + 回收路径），
  * 摊在 apply 里会让「卸载时收干净」这条与「注册哪些工具」混成一段读不下去的逻辑。
  *
  * @param options - 已解析好的解释器、配置、URL 闸门与爬虫事件路由
@@ -2022,21 +2077,7 @@ function makeSidecar(options: {
     // search provider 与 sidecar 共用同一个闸门：两边必须对同一个地址下同一个结论，
     // 否则「搜索结果里给了这个地址、抓它时又被拦下」。
     urlGate,
-    env: {
-      DSH_SCRAPLING_ALLOWED_HOSTS: config.allowedHosts.get(),
-      // 自建 NAT64 前缀必须送到 Python 侧，否则藏在里面的私网 IPv4 会被当公网放行。
-      DSH_SCRAPLING_NAT64_PREFIXES: config.nat64Prefixes.get(),
-      // 合成段与代理都必须两侧同解，否则 Host 侧放行了、Python 侧守卫照样 abort 浏览器请求，
-      // 表现为 Page.goto: net::ERR_FAILED。
-      DSH_SCRAPLING_SYNTHETIC_RANGES: config.syntheticDnsRanges.get(),
-      DSH_SCRAPLING_PROXY: proxyOf(config),
-      DSH_SCRAPLING_PROXY_BYPASS: config.proxyBypass.get(),
-      // 写方法这一档同样两侧各判一次：这一份送过去让 Python 硬拒，而 Host 这边直接不把
-      // method/body 摆到模型可见前。给 "0" 而不是留空，是为了在进程环境里一眼读得出表态。
-      DSH_SCRAPLING_ALLOW_WRITE_METHODS: config.allowWriteMethods ? "1" : "0",
-      DSH_SCRAPLING_ALLOW_BROWSER_ACTIONS: config.allowBrowserActions ? "1" : "0",
-      DSH_SCRAPLING_ALLOW_FILE_DOWNLOADS: config.allowFileDownloads ? "1" : "0",
-    },
+    env: sidecarEnvOf(config),
     log: (line) => {
       ctx.logger.debug(line);
     },

@@ -19,6 +19,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { CLIENT_EXTERNALS } from "../build-client.mjs";
 import { TOOL_SPECS } from "../host.ts";
 import { SEARCH_BACKENDS } from "../lib/search-backends.ts";
 import { SETTINGS_FIELDS } from "../src/settings-fields.ts";
@@ -29,6 +30,7 @@ const ZH = "README.zh-CN.md";
 const DETAIL_EN = "docs/DETAIL.md";
 const DETAIL_ZH = "docs/DETAIL.zh.md";
 const NOTICES = "THIRD_PARTY_NOTICES.md";
+const MANIFEST = "package.json";
 const HOST = "host.ts";
 
 /**
@@ -404,9 +406,7 @@ describe("文档里的工具计数跟着工具表走", () => {
 describe("第三方声明随包发出", () => {
   it("声明文件被两份 README 引用，并进了 files", async () => {
     const { en, zh } = await readPair();
-    const manifest = JSON.parse(
-      await readFile(path.join(pkgDir, "package.json"), "utf8"),
-    ) as unknown as {
+    const manifest = JSON.parse(await readFile(path.join(pkgDir, MANIFEST), "utf8")) as unknown as {
       files?: readonly string[];
     };
     // npm 只无条件附带 README* 与 LICENSE*，声明文件不在其列——不写进 files 就会在发布时
@@ -417,9 +417,7 @@ describe("第三方声明随包发出", () => {
   });
 
   it("package.json 的每一条运行期依赖都进声明表的表格行", async () => {
-    const manifest = JSON.parse(
-      await readFile(path.join(pkgDir, "package.json"), "utf8"),
-    ) as unknown as {
+    const manifest = JSON.parse(await readFile(path.join(pkgDir, MANIFEST), "utf8")) as unknown as {
       dependencies?: Record<string, string>;
     };
     const notices = await readFile(path.join(pkgDir, NOTICES), "utf8");
@@ -437,6 +435,61 @@ describe("第三方声明随包发出", () => {
       declared.filter((name) => !rows.has(name)),
       `${NOTICES} 的运行期依赖表少了这些包`,
     ).toStrictEqual([]);
+  });
+
+  it("精确钉版的运行期依赖与声明表版本逐字一致", async () => {
+    const manifest = JSON.parse(await readFile(path.join(pkgDir, MANIFEST), "utf8")) as unknown as {
+      dependencies?: Record<string, string>;
+    };
+    const notices = await readFile(path.join(pkgDir, NOTICES), "utf8");
+    const versions = new Map(
+      Array.from(
+        notices.matchAll(/^\| `(?<name>[^`]+)` \| (?<version>[^|]+?) \|/gmu),
+        (found) => [found.groups?.["name"] ?? "", found.groups?.["version"]?.trim() ?? ""] as const,
+      ),
+    );
+    for (const [name, dependencySpec] of Object.entries(manifest.dependencies ?? {}).filter(
+      ([, candidate]) => !candidate.startsWith("catalog:"),
+    )) {
+      expect(versions.get(name), `${NOTICES} 里 ${name} 的版本应与 package.json 一致`).toBe(
+        dependencySpec,
+      );
+    }
+  });
+
+  it("宿主 peer 清单与 package.json 的 peerDependencies 完全一致", async () => {
+    const manifest = JSON.parse(await readFile(path.join(pkgDir, MANIFEST), "utf8")) as unknown as {
+      peerDependencies?: Record<string, string>;
+    };
+    const notices = await readFile(path.join(pkgDir, NOTICES), "utf8");
+    const heading = "## Peer dependencies supplied by the host";
+    const section = notices.split(heading)[1]?.split("\n## ")[0] ?? "";
+    const rows = new Map(
+      Array.from(
+        section.matchAll(/^\| `(?<name>[^`]+)` \| (?<version>[^|]+?) \|/gmu),
+        (found) => [found.groups?.["name"] ?? "", found.groups?.["version"]?.trim() ?? ""] as const,
+      ),
+    );
+    expect(
+      [...rows.keys()].toSorted(),
+      `${NOTICES} 的 peer 清单与 package.json 不一致`,
+    ).toStrictEqual(Object.keys(manifest.peerDependencies ?? {}).toSorted());
+    for (const [name, range] of Object.entries(manifest.peerDependencies ?? {})) {
+      expect(rows.get(name), `${NOTICES} 里 ${name} 的范围应与 package.json 一致`).toBe(range);
+    }
+  });
+
+  it("客户端外置清单与 build-client.mjs 的 CLIENT_EXTERNALS 完全一致", async () => {
+    const notices = await readFile(path.join(pkgDir, NOTICES), "utf8");
+    const heading = "## Client externals";
+    const section = notices.split(heading)[1]?.split("\n## ")[0] ?? "";
+    const declared = Array.from(
+      section.matchAll(/^\| `(?<name>[^`]+)` \|/gmu),
+      (found) => found.groups?.["name"] ?? "",
+    ).toSorted();
+    expect(declared, `${NOTICES} 的 client externals 与构建清单不一致`).toStrictEqual(
+      [...CLIENT_EXTERNALS].toSorted(),
+    );
   });
 });
 

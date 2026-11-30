@@ -1,5 +1,5 @@
 // dsh-scrapling/test/settings-card.test.ts —— 设置卡：字段表与 host.ts 的 schema 对账，
-// 卡片那三个纯函数、locale 字典，以及样式挂载。
+// 卡片纯函数与 locale 字典。
 //
 // **最要紧的是第一条用例**：字段表（src/settings-fields.ts）与 host.ts 的 Config schema 是
 // 两份独立的声明，改了一边忘了另一边，用户看到的就会是「卡上有个输入框，填了没反应」或者
@@ -8,7 +8,7 @@
 // 字典那组用例同样重要：字段文案存在字段表里，真正显示出来的却是 locale 字典，两者一旦
 // 对不上，英文界面就会露出一半未翻译的标签。
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { Config as configSchema } from "../host.ts";
 import { FALLBACK_BUDGET_BYTES } from "../lib/output.ts";
 import {
@@ -30,19 +30,12 @@ import {
 } from "../src/settings-fields.ts";
 import type { FieldSpec } from "../src/settings-fields.ts";
 import {
-  browserDocument,
   buildOps,
   controlType,
   displayValue,
   draftAfterWrite,
-  installStyle,
-  installStyles,
   parseInput,
 } from "../src/settings-card.ts";
-import type { DocumentFace, StyleTag } from "../src/settings-card.ts";
-
-/** 「没找到」的一个返回：既非 null 也非 undefined 的第三种写法，正用它检验按真值判的分支。 */
-const noMatch = (): undefined => undefined;
 
 /** URL 字段的样例值：同一个字面量在断言里出现多次会被 sonarjs 的重复串规则盯上。 */
 const PROXY_HTTP_URL = "http://127.0.0.1:7890";
@@ -90,40 +83,6 @@ function fieldOf(key: string): FieldSpec {
     throw new Error(`字段表里没有 ${key}`);
   }
   return field;
-}
-
-/** 一段假的 document，只带本卡用到的那点 API。 */
-function fakeDocument(present: boolean): DocumentFace & {
-  readonly appended: { id: string }[];
-  readonly removed: unknown[];
-} {
-  const appended: { id: string }[] = [];
-  const removed: unknown[] = [];
-  return {
-    appended,
-    removed,
-    querySelector: (selector: string): unknown => {
-      // 「已经在文档里」有两种来源：测试预先摆一枚（present），或本卡自己刚注入过 ——
-      // 后一种才是 installStyle 幂等分支真正要判的那一档（产品侧靠真 DOM 的 querySelector）。
-      const id = selector.replace(/^#/u, "");
-      return appended.find((tag) => tag.id === id) ?? (present ? { id: "already" } : null);
-    },
-    createElement: () => {
-      const tag: StyleTag = {
-        id: "",
-        textContent: "",
-        remove: () => {
-          removed.push(tag);
-        },
-      };
-      return tag;
-    },
-    head: {
-      append: (node: unknown) => {
-        appended.push(node as { id: string });
-      },
-    },
-  };
 }
 
 describe("字段表与 schema 同解", () => {
@@ -492,79 +451,5 @@ describe("buildOps", () => {
 
   it("显式写成 undefined 的键不进操作串", () => {
     expect(buildOps({ headless: undefined })).toStrictEqual([]);
-  });
-});
-
-describe("样式挂载", () => {
-  it("首次挂载只注入共享样式，并交出摘掉它的函数", () => {
-    const doc = fakeDocument(false);
-    const dispose = installStyles(doc);
-    expect(doc.appended.map((tag) => tag.id)).toStrictEqual(["dsh-card-ui-css"]);
-    const [shared] = doc.appended;
-    dispose();
-    expect(doc.removed).toStrictEqual([shared]);
-  });
-
-  it("同一 id 注入两次只留一套：第二个 disposer 不抢第一个的活", () => {
-    const doc = fakeDocument(false);
-    const first = installStyles(doc);
-    const second = installStyles(doc);
-    expect(doc.appended).toHaveLength(1);
-    const [shared] = doc.appended;
-    second();
-    expect(doc.removed).toStrictEqual([]);
-    first();
-    expect(doc.removed).toStrictEqual([shared]);
-  });
-
-  it("已经在文档里就跳过，不重复注入，摘除函数也不该动别人的东西", () => {
-    const doc = fakeDocument(true);
-    const dispose = installStyles(doc);
-    expect(doc.appended).toHaveLength(0);
-    dispose();
-    expect(doc.removed).toHaveLength(0);
-  });
-
-  it("querySelector 返回 undefined 时照样装得上 —— 按真值判而不是只比 null", () => {
-    const doc = fakeDocument(false);
-    const undefinedDoc: DocumentFace = { ...doc, querySelector: noMatch };
-    installStyle(undefinedDoc, "x", "body{}");
-    expect(doc.appended).toHaveLength(1);
-  });
-});
-
-describe("browserDocument", () => {
-  // `Reflect.deleteProperty` 是删掉而不是还原：环境本身提供 document 时（happy-dom 那类
-  // 渲染用例就在同一个 worker 里跑），它会被永久摘走。stubGlobal 记下原值、unstubAllGlobals
-  // 负责放回，这才叫还原。
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("没有 document 时返回 undefined，而不是抛错", () => {
-    expect(browserDocument()).toBeUndefined();
-  });
-
-  it("有 document 时交出它", () => {
-    const doc = fakeDocument(false);
-    vi.stubGlobal("document", doc);
-    expect(browserDocument()).toBe(doc);
-  });
-
-  it("像个对象但缺方法的不算 document", () => {
-    vi.stubGlobal("document", { querySelector: () => null });
-    expect(browserDocument()).toBeUndefined();
-    vi.stubGlobal("document", null);
-    expect(browserDocument()).toBeUndefined();
-  });
-
-  it("head 不是可用对象的不算 document —— 否则 installStyles 会在 doc.head 上炸掉", () => {
-    const partial = fakeDocument(false) as { head?: unknown };
-    vi.stubGlobal("document", { ...partial, head: undefined });
-    expect(browserDocument()).toBeUndefined();
-    vi.stubGlobal("document", { ...partial, head: "not-an-object" });
-    expect(browserDocument()).toBeUndefined();
-    vi.stubGlobal("document", { ...partial, head: { append: "not-a-function" } });
-    expect(browserDocument()).toBeUndefined();
   });
 });

@@ -370,7 +370,7 @@ jobs:
   # （`scrapling[rag]>=0.5,<0.6`），而插件真正拿去用的是 `py/runtime-requirements.txt`
   # ——逐枚精确版本、每枚一个 sha256，由 lib/installer.ts 的托管 venv 路径消费。range 解析得开
   # 不等于这 49 枚哈希闭包装得起来，所以这条腿判的是「出货的那棵树」而不是「现场解出来的一棵」。
-  # 它只能落在 macos：那些哈希对应的就是 macOS 轮子（实测 lxml==6.1.3 那枚哈希 =
+  # 它只能落在 macos：那些哈希对应的就是 macOS 轮子（实测 lxml==6.2.1 那枚哈希 =
   # cp314-cp314-macosx_10_15_universal2.whl，greenlet 同理），放进 ubuntu / windows 两格会红在
   # 「找不到匹配哈希的产物」上，那是平台事实而不是缺陷。装完还要真 import：`pip check` 只保证
   # 依赖图自洽，导入名写错或某个 extra 不再带出 patchright 那一类，只有 import 认得出。

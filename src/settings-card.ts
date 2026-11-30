@@ -45,6 +45,7 @@ import {
   CardForm,
   Field,
   LogPanel,
+  ProgressBar,
   SaveBar,
   Section,
   SecretField,
@@ -55,7 +56,6 @@ import {
   ToggleField,
   ToggleGrid,
   asDisplayText,
-  ensureCardUiCss,
   splitHint,
 } from "@jayyuen66/dsh-plugin-shared/client";
 import type { DotTone } from "@jayyuen66/dsh-plugin-shared/client";
@@ -281,93 +281,6 @@ const JOB_STATUS_TEXT_KEYS = {
   stopping: "runtime.job.stopping",
   running: "runtime.job.running",
 } as const satisfies Record<RuntimeJobStatus, string>;
-
-/**
- * 本卡用到的 `document` 面。
- *
- * 窄声明而不是 `Document`：`src/**` 也会被 Node 版 tsconfig 编译（`test/client.test.ts`
- * 经 client-entry.ts 把整个 src 拉进那个程序），那边的 lib 里没有 DOM 全局，写
- * `document.querySelector` 会直接编译不过。声明自己用到的那几个成员，两套 lib 下都成立。
- */
-export interface DocumentFace {
-  readonly querySelector: (selector: string) => unknown;
-  readonly createElement: (tag: string) => StyleTag;
-  readonly head: { readonly append: (node: unknown) => void };
-}
-
-/** 注入的 style 元素：只需要设 id 与正文，以及摘掉自己。 */
-export interface StyleTag {
-  id: string;
-  textContent: string;
-  remove: () => void;
-}
-
-/** 这个值是不是一个带本卡所需那点 API 的 document。类型守卫而不是断言。 */
-function isDocumentFace(value: unknown): value is DocumentFace {
-  if (typeof value !== "object" || value === null) {
-    return false;
-  }
-  const head: unknown = Reflect.get(value, "head");
-  return (
-    typeof Reflect.get(value, "querySelector") === "function" &&
-    typeof Reflect.get(value, "createElement") === "function" &&
-    typeof head === "object" &&
-    head !== null &&
-    typeof Reflect.get(head, "append") === "function"
-  );
-}
-
-/** 宿主浏览器里的 document；Node 侧（测试、打包）没有，返回 undefined。
- *
- * 导出是为了能被直接测：这一层的两条分支（是 / 不是 document）在真浏览器里各要一次挂载
- * 才走得到，而把它藏在组件里就只能靠渲染来覆盖。`test/settings-card.test.ts` 直接打它。
- */
-export function browserDocument(): DocumentFace | undefined {
-  // 用类型守卫而不是断言：断言会把「可能是什么」写成「一定是」，而这里要的恰恰是
-  // 「不是就算没有」——非浏览器环境（Node、打包期）里这个值本来就常常不存在。
-  const candidate: unknown = Reflect.get(globalThis, "document");
-  return isDocumentFace(candidate) ? candidate : undefined;
-}
-
-/**
- * 把一段样式挂进文档，返回摘掉它的函数。同一 id 只会有一段，重复调用是空操作。
- *
- * **由 apply 注册在 ctx.effect 里，不在组件的 render 里调**：渲染期改 DOM 是 React 明令
- * 禁止的副作用，并发渲染与 StrictMode 的双调用都会让注入时机不可预测，而同一段 `<style>`
- * 重复注入就会叠两份规则。文档里已经有它时返回的函数也就不该把别人的摘掉。
- *
- * 导出是为了能被直接测 —— 同 :func:`browserDocument` 的理由。
- *
- * @param doc - 宿主文档
- * @param id - 样式元素的 id，也是「已经挂过没有」的判据
- * @param css - 样式正文
- * @returns 摘掉本次注入的样式；没有注入时是空操作
- */
-export function installStyle(doc: DocumentFace, id: string, css: string): () => void {
-  // 显式比 null 与 undefined 两个「没找到」的写法：本模块声明的返回类型是 unknown，只比
-  // 其中一个的话，在一个返回 undefined 的实现上会永远短路，样式一次都装不上。
-  const present = doc.querySelector(`#${id}`);
-  if (present !== undefined && present !== null) {
-    return (): void => undefined;
-  }
-  const tag = doc.createElement("style");
-  tag.id = id;
-  tag.textContent = css;
-  doc.head.append(tag);
-  return (): void => {
-    tag.remove();
-  };
-}
-
-/**
- * 把设置卡的样式挂进文档。
- *
- * @param doc - 宿主文档
- * @returns 摘掉本次注入的样式
- */
-export function installStyles(doc: DocumentFace): () => void {
-  return ensureCardUiCss(doc);
-}
 
 /**
  * 文本类控件的 input type。
@@ -789,7 +702,12 @@ function renderRuntimeJob(t: Translate, job: RuntimeJobView, running: boolean): 
     : t("runtimeJobEnded", { status: jobEndText });
   return statusLine(
     jobStatusTone(job.status),
-    createElement("p", { className: STATUS_CLASS }, jobText),
+    createElement(
+      "div",
+      null,
+      createElement("p", { className: STATUS_CLASS }, jobText),
+      running ? createElement(ProgressBar, { label: jobText }) : null,
+    ),
     "runtime-job",
   );
 }

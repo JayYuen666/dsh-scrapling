@@ -322,6 +322,7 @@ describe("resultMetaOf", () => {
 
 const BUNDLE_CONFIG_SLOT = "plugins.bundle.config";
 const TOOLVIEW_SLOT = "tool.call.toolview";
+const SESSION_PANEL_SLOT = "conversation.session.panel.section";
 /** 设置页一级分区与它的导航图标：两个槽名独立声明（不引实现里的常量），改名时这条才红得住。 */
 const SECTION_SLOT = "settings.section";
 const SECTION_ICON_SLOT = "settings.section.icon";
@@ -392,8 +393,10 @@ function harness(names: readonly string[] = ["slots", "configForms", "locale"]):
   asked: string[];
   disposed: string[];
   effectDisposers: (() => void)[];
+  injectDisposers: Map<string, () => void>;
 } {
   const effectDisposers: (() => void)[] = [];
+  const injectDisposers = new Map<string, () => void>();
   const registered: SlotRegistration[] = [];
   const disposed: string[] = [];
   const dictionaries: { ns: string; locale: string }[] = [];
@@ -439,8 +442,11 @@ function harness(names: readonly string[] = ["slots", "configForms", "locale"]):
   };
   const services: Record<string, unknown> = {
     slots: {
-      inject: (_slot: string, register: () => void): void => {
-        register();
+      inject: (slot: string, register: () => unknown): void => {
+        const dispose = register();
+        if (typeof dispose === "function") {
+          injectDisposers.set(slot, dispose as () => void);
+        }
       },
       register: (
         options: {
@@ -460,7 +466,7 @@ function harness(names: readonly string[] = ["slots", "configForms", "locale"]):
           render as (props: unknown) => unknown,
         );
         return (): void => {
-          disposed.push(`slot:${options.key ?? options.name}`);
+          disposed.push(`slot:${options.id ?? options.key ?? options.name}`);
         };
       },
     },
@@ -499,7 +505,16 @@ function harness(names: readonly string[] = ["slots", "configForms", "locale"]):
       });
     }
   }
-  return { ctx, registered, renderers, dictionaries, asked, disposed, effectDisposers };
+  return {
+    ctx,
+    registered,
+    renderers,
+    dictionaries,
+    asked,
+    disposed,
+    effectDisposers,
+    injectDisposers,
+  };
 }
 
 /**
@@ -519,6 +534,7 @@ function applyWith(names: readonly string[] = ["slots", "configForms", "locale"]
   asked: string[];
   disposed: string[];
   effectDisposers: (() => void)[];
+  injectDisposers: Map<string, () => void>;
 } {
   const result = harness(names);
   resetApplyFlag();
@@ -589,6 +605,14 @@ describe("apply", () => {
     expect(icon).toStrictEqual([
       { name: SECTION_ICON_SLOT, id: EXPECTED_SECTION_ID, order: EXPECTED_SECTION_ORDER },
     ]);
+  });
+
+  it("会话侧栏把 register disposer 交回 inject，卸载时注销该小节", () => {
+    const { disposed, injectDisposers } = applyWith();
+    const dispose = injectDisposers.get(SESSION_PANEL_SLOT);
+    expect(dispose, "会话侧栏 inject 回调必须返回 register 的 disposer").toBeTypeOf("function");
+    dispose?.();
+    expect(disposed).toContain("slot:scrapling-runtime");
   });
 
   it("同一位次与 id 在两条注册里同源：改一处漏另一处的症状是「图标永远不出现」", async () => {
@@ -703,9 +727,9 @@ describe("apply", () => {
 
   it("effect 交回的清理函数撤掉字典与结果行的登记（宿主卸载插件那一步）", () => {
     const { disposed, effectDisposers } = applyWith();
-    // 四条：claimApply 复位 HMR 标记的那一条，加上本包的样式、字典+结果行、设置卡三条。
-    // 少任何一条，卸载时就有一批登记或标记撤不掉。
-    expect(effectDisposers).toHaveLength(4);
+    // 三条：claimApply 复位 HMR 标记，加上字典+结果行、设置卡两条 effect。
+    // 样式由宿主 meta.stylesheets 管理，不再占插件 effect。
+    expect(effectDisposers).toHaveLength(3);
     for (const dispose of effectDisposers) {
       dispose();
     }

@@ -100,7 +100,7 @@ jobs:
       - name: 备 sidecar 解释器（Python 门禁的前提）
         run: |
           python -m venv _env/.venv
-          _env/.venv/bin/python -m pip install "scrapling[rag]>=0.5,<0.6"
+          _env/.venv/bin/python -m pip install --require-hashes -r py/runtime-requirements.txt
           _env/.venv/bin/python -c "import scrapling; print('scrapling', scrapling.__version__)"
       # Python 侧的静态检查。版本在 py/requirements-dev.txt 里精确钉：规则集随版本漂移，
       # 不钉的话「升级 ruff」与「新写一处违规」在门禁上长得一模一样。
@@ -111,7 +111,7 @@ jobs:
       # 调用 `python3` 的写法解析到装了 ruff 与 scrapling 的这一支，而不是 hostedtoolcache。
       - name: 备 Python 检查工具
         run: |
-          _env/.venv/bin/python -m pip install -r py/requirements-dev.txt
+          _env/.venv/bin/python -m pip install --require-hashes -r py/requirements-dev.txt
           echo "${GITHUB_WORKSPACE}/_env/.venv/bin" >> "$GITHUB_PATH"
       - name: 装 Chromium（Python 浏览器档）
         run: _env/.venv/bin/python -m patchright install --with-deps chromium

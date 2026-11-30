@@ -11,7 +11,6 @@ from cancellation import raise_if_cancelled
 DEFAULT_MAX_BYTES = 20 * 1024 * 1024
 DEFAULT_MAX_PAGES = 200
 DEFAULT_MAX_OUTPUT_CHARS = 200_000
-PYPDF_VERSION = "7.1.1"
 
 
 def available() -> bool:
@@ -64,7 +63,7 @@ def read(args: dict[str, Any]) -> dict[str, Any]:
     if not available():
         raise _error(
             "DEPENDENCY_MISSING",
-            f"pypdf {PYPDF_VERSION} is not installed; run dsh-scrapling setup --feature documents --apply",
+            "pypdf is not installed; run dsh-scrapling setup --feature documents --apply",
         )
     url = _url(args)
     allowed, reason = guard.url_allowed(url)
@@ -95,7 +94,7 @@ def read(args: dict[str, Any]) -> dict[str, Any]:
         try:
             from pypdf import PdfReader
         except ImportError as error:
-            raise _error("DEPENDENCY_MISSING", f"pypdf {PYPDF_VERSION} is not installed") from error
+            raise _error("DEPENDENCY_MISSING", "pypdf is not installed") from error
         try:
             reader = PdfReader(downloaded["path"])
             if reader.is_encrypted:

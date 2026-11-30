@@ -85,8 +85,11 @@ describe("indexKeys：站点重复记录就抛，不后写覆盖前写", () => {
   });
 });
 
+/** stealth 会话开场站点名：本文件按它取键集三次以上。 */
+const STEALTH_OPEN_SITE = "session.open.stealth";
+
 /** 会话开场两侧都要点到的站点名。 */
-const SESSION_OPEN_SITES = ["session.open.static", "session.open.stealth"];
+const SESSION_OPEN_SITES = ["session.open.static", STEALTH_OPEN_SITE];
 
 describe("上游 Scrapling 契约：适配器发出的关键字必须被上游读到", () => {
   it("探针确实驱动了全部引擎调用点（驱动退化就是真空通过）", () => {
@@ -114,11 +117,11 @@ describe("上游 Scrapling 契约：适配器发出的关键字必须被上游�
     // capture.fetch 与 session.fetch.stealth 从 11 掉到 9：那两个默认键（blocked_domains /
     // disable_resources）不再被无条件预置——调用方没显式给就整条不发，否则等于替调用方
     // 覆盖上游默认（两键都在 FETCH_LEVEL_KEYS 里，所以两条会话路径各掉两格）。下限跟着
-    // 实测值走；若真有驱动退化，掉破的仍是这一条。browser.render 从 20 掉到 19：本包撤掉了
-    // CDP 端点那枚旋钮（Scrapling 0.5.1 把 cdp_url 收归 RemoteSession，递给 StealthSession
-    // 会 TypeError），少发一枚键是预期结果，不是驱动退化。
+    // 实测值走；若真有驱动退化，掉破的仍是这一条。browser.render 从 19 掉到 18：Scrapling
+    // 0.5.2 把 executable_path 从会话参数面删掉，本包改走 SCRAPLING_EXECUTABLE_PATH；少发
+    // 一枚键是预期结果，不是驱动退化。
     const FLOORS: Record<string, number> = {
-      "browser.render": 19,
+      "browser.render": 18,
       "capture.open": 10,
       "capture.fetch": 9,
       "session.open.stealth": 10,
@@ -174,25 +177,30 @@ describe("上游 Scrapling 契约：适配器发出的关键字必须被上游�
     for (const site of SESSION_OPEN_SITES) {
       expect(open.get(site), `${site} 没被记录`).toBeDefined();
     }
+    const stealthOpen = [
+      "headless",
+      "timeout",
+      "block_ads",
+      "locale",
+      "timezone_id",
+      "useragent",
+      // 下面三条是**只有构造期才认**的反检测启动 flag：漏了就是「代理已开但 WebRTC
+      // 仍泄露真实出口 IP」那一类静默失败。
+      //
+      // `solve_cloudflare` **不在**这一组：它是 fetch 层认得的键，逐次 fetch 传也生效，
+      // 所以上游把它挡在会话构造参数之外（见 py/adapters.py 的 SESSION_ONLY_KEYS）。
+      "hide_canvas",
+      "block_webrtc",
+      "allow_webgl",
+    ];
+    // executable_path 是 0.5.1 及更早才存在的构造参数；0.5.2 起改由
+    // SCRAPLING_EXECUTABLE_PATH 直达引擎。两边各判一次，而不是简单地放过这一枚。
+    if (report.facts.executableArgSupported) {
+      stealthOpen.push("executable_path");
+    }
     const WANTED: Record<string, string[]> = {
       "session.open.static": ["impersonate", "timeout"],
-      "session.open.stealth": [
-        "headless",
-        "timeout",
-        "block_ads",
-        "executable_path",
-        "locale",
-        "timezone_id",
-        "useragent",
-        // 下面三条是**只有构造期才认**的反检测启动 flag：漏了就是「代理已开但 WebRTC
-        // 仍泄露真实出口 IP」那一类静默失败。
-        //
-        // `solve_cloudflare` **不在**这一组：它是 fetch 层认得的键，逐次 fetch 传也生效，
-        // 所以上游把它挡在会话构造参数之外（见 py/adapters.py 的 SESSION_ONLY_KEYS）。
-        "hide_canvas",
-        "block_webrtc",
-        "allow_webgl",
-      ],
+      [STEALTH_OPEN_SITE]: stealthOpen,
     };
     for (const [site, wanted] of Object.entries(WANTED)) {
       const keys = open.get(site);
@@ -200,6 +208,10 @@ describe("上游 Scrapling 契约：适配器发出的关键字必须被上游�
         expect(keys?.has(key), `${site} 缺 ${key}`).toBe(true);
       }
     }
+    expect(
+      open.get(STEALTH_OPEN_SITE)?.has("executable_path"),
+      "0.5.2 起不该再发 executable_path（它只会被静默丢弃），旧版上游则必须发",
+    ).toBe(report.facts.executableArgSupported);
   });
 
   it("stealth 路径的三条不变量都成立（不发 extra_flags、走代理时 block_webrtc 为真、参数仍在）", () => {

@@ -708,6 +708,43 @@ describe("scrapling 设置卡：渲染结构", () => {
     expect(text).not.toContain("runtime.via.");
   });
 
+  it("运行中的作业显示不确定进度，落定作业不显示进度条", async () => {
+    const job = {
+      id: "job-0123456789abcdef",
+      pack: "browser",
+      status: "running",
+      output: "",
+    } as const;
+    const status = {
+      ok: true,
+      packs: { core: "ready", browser: "installing" },
+      python: MANAGED_PYTHON,
+      dataDir: CARD_DATA_DIR,
+      jobsReady: true,
+      job,
+    } satisfies RuntimeStatusResult;
+    let current: RuntimeStatusResult = status;
+    const reader: RuntimeReader = {
+      status: () => Promise.resolve(current),
+      install: actionMustNotRun,
+      repair: actionMustNotRun,
+      cancel: actionMustNotRun,
+    };
+    const { form } = formOf({});
+    const card = mountCard({ ...PAGE, t, form, runtime: reader });
+    await flush();
+    const progress = hostNodes(card.tree()).find((node) => node.type === "progress");
+    expect(progress?.props.role).toBe("progressbar");
+    expect(progress?.props.value).toBeUndefined();
+
+    runCleanups();
+    resetBox();
+    current = { ...status, job: { ...job, status: "completed" } };
+    const completedCard = mountCard({ ...PAGE, t, form, runtime: reader });
+    await flush();
+    expect(hostNodes(completedCard.tree()).some((node) => node.type === "progress")).toBe(false);
+  });
+
   it("运行环境三类检查行都带状态点，且状态映射与语义一致", async () => {
     const status = {
       ok: true,

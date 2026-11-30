@@ -31,6 +31,12 @@ export interface OfficialMcpOptions {
   /** 部署配置里的 `mcpToolLoading`；缺席保持 eager。 */
   readonly toolLoading?: McpToolLoading | undefined;
   /**
+   * 部署配置里的 `browserExecutablePath`；缺席 / 空串表示不写 `env`。
+   *
+   * 必须是绝对路径：这一位同样会被写进 patch 的 `env`，而相对路径按**宿主进程**的 cwd 解析。
+   */
+  readonly executablePath?: string | undefined;
+  /**
    * setup 这一次调用有没有带 `--accept-risk`。
    *
    * 生成接入配置这件事只属于 setup 那条命令行：`--accept-risk` 是命令行列旗标，不是插件设置
@@ -162,6 +168,14 @@ export function officialMcpPlan(options: OfficialMcpOptions): OfficialMcpPlan {
     );
   }
   const command = officialMcpBinary(options.dataDir);
+  const executablePath = options.executablePath?.trim() ?? "";
+  if (executablePath.length > 0 && !path.isAbsolute(executablePath)) {
+    throw new OfficialMcpError(
+      "OFFICIAL_MCP_EXECUTABLE_PATH",
+      `浏览器路径要绝对路径才能写进 patch 的 env：现在给的是 ${JSON.stringify(executablePath)}。` +
+        "相对路径会被宿主按它自己的 cwd 解析。",
+    );
+  }
   // patch 从这几个字段派生，而不是各写一遍：两份 `args` 字面量迟早漂移，而 patch 才是
   // 用户真正应用的那份。这里用 JSON.stringify 落 `[]` / 带引号的参数数组 —— 形态与 YAML 的
   // 流式序列一致，且字符串会按 JSON 规则转义（YAML 1.2 的流式集合是 JSON 的超集）。
@@ -182,6 +196,10 @@ export function officialMcpPlan(options: OfficialMcpOptions): OfficialMcpPlan {
       `        transport: ${MCP_TRANSPORT_STDIO}`,
       `        command: ${yamlScalar(command)}`,
       `        args: ${JSON.stringify(args)}`,
+      // 官方 server 0.5.2 起只从环境变量读浏览器二进制；与动态注册、sidecar 同源。
+      ...(executablePath.length > 0
+        ? ["        env:", `          SCRAPLING_EXECUTABLE_PATH: ${yamlScalar(executablePath)}`]
+        : []),
       // 与动态注册用同一个值（见 mcp-contract 的说明）：官方 server 是 Python 子进程，
       // 托管 venv 冷启在慢机器上会超过客户端那条 30s 默认预算。
       `        startupTimeoutMs: ${String(OFFICIAL_MCP_STARTUP_TIMEOUT_MS)}`,

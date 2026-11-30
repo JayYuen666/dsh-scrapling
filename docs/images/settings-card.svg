@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" id="dsh-settings" width="1180" height="720" viewBox="0 0 1180 720" preserveAspectRatio="xMidYMid meet" role="img" aria-labelledby="dsh-settings-title" aria-describedby="dsh-settings-desc" xml:lang="en" font-family="Inter, system-ui, -apple-system, 'Segoe UI', Arial, sans-serif" font-size="13">
+  <title id="dsh-settings-title">DSH plugin · Settings card: seven groups, fifty-four fields</title>
+  <desc id="dsh-settings-desc">The scrapling settings card has seven groups and fifty-four fields: three for interpreter and data, sixteen tool switches, nine for extraction and output, five for browser behaviour, three for timeouts and teardown, fifteen for network and safety, and three for page Q&amp;A. Most values are read on every call; tool switches, provider switches, pythonBin, dataDir, timeouts, guard and sidecar environment need reassembly.</desc>
+  <defs>
+    <linearGradient id="dsh-settings-bg" x2="100%" y2="100%"><stop offset="0" stop-color="#0a1310"/><stop offset="1" stop-color="#080f0c"/></linearGradient>
+    <linearGradient id="dsh-settings-accent"><stop offset="0" stop-color="#4ed17e"/><stop offset="1" stop-color="#38cfcf"/></linearGradient>
+    <linearGradient id="dsh-settings-stripe"><stop offset="0" stop-color="#4ed17e" stop-opacity=".55"/><stop offset=".5" stop-color="#38cfcf" stop-opacity=".55"/><stop offset="1" stop-color="#4ed17e" stop-opacity=".55"/></linearGradient>
+    <linearGradient id="dsh-settings-chip"><stop offset="0" stop-color="#4ed17e" stop-opacity=".16"/><stop offset="1" stop-color="#38cfcf" stop-opacity=".10"/></linearGradient>
+    <linearGradient id="dsh-settings-tile" x2="100%" y2="100%"><stop offset="0" stop-color="#4ed17e" stop-opacity=".20"/><stop offset="1" stop-color="#1f9955" stop-opacity=".24"/></linearGradient>
+    <radialGradient id="dsh-settings-glow-a" gradientUnits="userSpaceOnUse" cx="1014.8" cy="0" r="330"><stop offset="0" stop-color="#4ed17e" stop-opacity=".22"/><stop offset="1" stop-color="#4ed17e" stop-opacity="0"/></radialGradient>
+    <radialGradient id="dsh-settings-glow-b" gradientUnits="userSpaceOnUse" cx="0" cy="720" r="300"><stop offset="0" stop-color="#38cfcf" stop-opacity=".14"/><stop offset="1" stop-color="#38cfcf" stop-opacity="0"/></radialGradient>
+    <pattern id="dsh-settings-grid" width="34" height="34" patternUnits="userSpaceOnUse"><path d="M34 .5H.5V34" fill="none" stroke="#fff" stroke-opacity=".05"/></pattern>
+  </defs>
+  <style type="text/css">
+    #dsh-settings .strong { fill:#f2f5fb; font-weight:700; }
+    #dsh-settings .copy { fill:#d6deec; fill-opacity:.82; }
+    #dsh-settings .muted { fill:#94a0b6; fill-opacity:.85; }
+    #dsh-settings .panel { fill:#fff; fill-opacity:.045; stroke:#fff; stroke-opacity:.10; }
+    #dsh-settings .rule { fill:none; stroke:#fff; stroke-opacity:.08; }
+    #dsh-settings .chip { fill:url(#dsh-settings-chip); stroke:#4ed17e; stroke-opacity:.4; }
+    #dsh-settings .badge { fill:#4ed17e; font-weight:700; }
+    #dsh-settings .tile { fill:url(#dsh-settings-tile); stroke:#4ed17e; stroke-opacity:.28; }
+    #dsh-settings .icon { fill:none; stroke:#4ed17e; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
+  </style>
+  <g aria-hidden="true">
+    <rect width="1180" height="720" fill="url(#dsh-settings-bg)"/>
+    <circle cx="1014.8" cy="0" r="330" fill="url(#dsh-settings-glow-a)"/><circle cx="0" cy="720" r="300" fill="url(#dsh-settings-glow-b)"/>
+    <rect width="1180" height="720" fill="url(#dsh-settings-grid)"/><rect width="1180" height="3" fill="url(#dsh-settings-stripe)" opacity=".9"/>
+  </g>
+  <text x="56" y="46" fill="url(#dsh-settings-accent)" font-weight="700">DSH PLUGIN · SETTINGS CARD</text>
+  <text x="56" y="89" class="strong" font-size="32">Seven groups, fifty-four fields</text>
+  <text x="56" y="120" class="muted" font-size="15">The card is the reference: one line per group on what changes, in the host's language.</text>
+  <rect x="886" y="53" width="172" height="32" rx="16" class="chip"/><circle cx="902" cy="69" r="3.5" fill="#4ed17e"/><text x="913" y="74" class="badge">54 fields · 7 groups</text>
+  <rect x="1072" y="43" width="52" height="52" rx="16" class="tile"/><path class="icon" transform="translate(1086 57)" d="M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6"/>
+  <rect x="56" y="148" width="524" height="484" rx="16" class="panel"/><rect x="600" y="148" width="524" height="484" rx="16" class="panel"/>
+  <path class="rule" d="M68 200.5H568 M68 256.5H568 M68 312.5H568 M68 368.5H568 M68 424.5H568 M68 480.5H568 M68 536.5H568 M68 592.5H568 M612 200.5H1112 M56 654.5H1124"/>
+
+  <g transform="translate(68 160)">
+    <rect width="32" height="32" rx="8" class="tile"/><path class="icon" transform="translate(7 7) scale(.75)" d="M12 2 21 7 12 12 3 7Z M3 12l9 5 9-5 M3 17l9 5 9-5"/><text x="44" y="22" class="strong" font-size="17">Groups</text>
+    <rect x="384" y="3" width="100" height="26" rx="13" class="chip"/><text x="434" y="20" class="badge" text-anchor="middle" font-size="12">7 groups</text>
+    <g transform="translate(0 41)"><text x="16" y="22" class="strong" font-size="15">Interpreter &amp; data</text><rect x="436" y="7" width="48" height="22" rx="11" class="chip"/><text x="460" y="22" class="badge" text-anchor="middle" font-size="11.5">3</text><text x="16" y="43" class="copy">pythonBin blank follows the probe; dataDir defaults to ~/.dsh-scrapling</text></g>
+    <g transform="translate(0 97)"><text x="16" y="22" class="strong" font-size="15">Tools</text><rect x="436" y="7" width="48" height="22" rx="11" class="chip"/><text x="460" y="22" class="badge" text-anchor="middle" font-size="11.5">16</text><text x="16" y="43" class="copy">20 tools behind 16 switches; off means unregistered</text></g>
+    <g transform="translate(0 153)"><text x="16" y="22" class="strong" font-size="15">Extraction &amp; output</text><rect x="436" y="7" width="48" height="22" rx="11" class="chip"/><text x="460" y="22" class="badge" text-anchor="middle" font-size="11.5">9</text><text x="16" y="43" class="copy">markdown / html / text; caps 200k / 120k chars</text></g>
+    <g transform="translate(0 209)"><text x="16" y="22" class="strong" font-size="15">Browser behaviour</text><rect x="436" y="7" width="48" height="22" rx="11" class="chip"/><text x="460" y="22" class="badge" text-anchor="middle" font-size="11.5">5</text><text x="16" y="43" class="copy">headless true; blockAds true; wait attached</text></g>
+    <g transform="translate(0 265)"><text x="16" y="22" class="strong" font-size="15">Timeouts &amp; teardown</text><rect x="436" y="7" width="48" height="22" rx="11" class="chip"/><text x="460" y="22" class="badge" text-anchor="middle" font-size="11.5">3</text><text x="16" y="43" class="copy">fetch 120s; handshake 30s; grace 5s</text></g>
+    <g transform="translate(0 321)"><text x="16" y="22" class="strong" font-size="15">Network &amp; safety</text><rect x="436" y="7" width="48" height="22" rx="11" class="chip"/><text x="460" y="22" class="badge" text-anchor="middle" font-size="11.5">15</text><text x="16" y="43" class="copy">Proxy, SSRF guard, providers, 7 search backends</text></g>
+    <g transform="translate(0 377)"><text x="16" y="22" class="strong" font-size="15">Page Q&amp;A</text><rect x="436" y="7" width="48" height="22" rx="11" class="chip"/><text x="460" y="22" class="badge" text-anchor="middle" font-size="11.5">3</text><text x="16" y="43" class="copy">provider / model blank follows the session; cap 2000</text></g>
+    <text x="16" y="457" class="muted" font-size="12.5">Card status: ready / missing / corrupt / installing / blocked.</text>
+  </g>
+
+  <g transform="translate(612 160)">
+    <rect width="32" height="32" rx="8" class="tile"/><path class="icon" transform="translate(7 7) scale(.75)" d="M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6"/><text x="44" y="22" class="strong" font-size="17">Effect &amp; pairing</text>
+    <rect x="384" y="3" width="100" height="26" rx="13" class="chip"/><text x="434" y="20" class="badge" text-anchor="middle" font-size="12">off-card</text>
+    <g transform="translate(0 41)">
+      <text x="16" y="22" class="strong" font-size="15">Read per call</text><rect x="384" y="7" width="100" height="22" rx="11" class="chip"/><text x="434" y="22" class="badge" text-anchor="middle" font-size="11.5">most</text>
+      <g class="copy"><text x="16" y="47">Output caps, browser behaviour, proxy, search keys, Q&amp;A.</text><text x="16" y="71">Saved values apply on the next tool call.</text></g>
+    </g>
+    <g transform="translate(0 132)">
+      <rect width="500" height="120" rx="8" fill="#fff" fill-opacity=".03" stroke="#4ed17e" stroke-opacity=".45" stroke-width="1.1"/>
+      <text x="16" y="22" class="strong" font-size="15">Reassemble</text><rect x="384" y="7" width="100" height="22" rx="11" class="chip"/><text x="434" y="22" class="badge" text-anchor="middle" font-size="11.5">few</text>
+      <g class="copy"><text x="16" y="48">16 tool switches, provideWebFetch / provideWebSearch,</text><text x="16" y="72">pythonBin / dataDir, timeouts, guard and sidecar env.</text><text x="16" y="96">Reassemble the host after saving.</text></g>
+    </g>
+    <g transform="translate(0 269)">
+      <text x="16" y="22" class="strong" font-size="15">Switch needs a base</text><rect x="384" y="7" width="100" height="22" rx="11" class="chip"/><text x="434" y="22" class="badge" text-anchor="middle" font-size="11.5">deployment</text>
+      <path class="rule" d="M16 66.5H484 M16 106.5H484 M16 146.5H484"/>
+      <g class="copy" font-size="12.5"><text x="16" y="51">provideWebFetch / provideWebSearch ← fetchProvider / searchProvider</text><text x="16" y="91">sessionStateEnabled ← sessionStateDir</text><text x="16" y="131">sessionActions / downloads ← allowBrowserActions / allowFileDownloads</text><text x="16" y="171">browser / documents / crawl ← capability pack or jobs backend</text></g>
+    </g>
+  </g>
+  <text x="590" y="681" text-anchor="middle" class="muted">All 54 fields are reconciled with the host schema; deployment values stay off this card.</text>
+</svg>

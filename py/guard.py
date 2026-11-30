@@ -44,11 +44,10 @@ NAT64_PREFIXES_ENV = "DSH_SCRAPLING_NAT64_PREFIXES"
 
 # 放行「代理软件合成的 DNS 答案」的环境变量。默认不设 ⇒ 自动判定，判定不出来时最严。
 #
-# fake-IP 模式的代理不返回真实地址：每个域名都落进 198.18.0.0/15（RFC 2544 基准测试段），
-# 另一批客户端落在 100.64.0.0/10（CGNAT）。Python 的 ipaddress 把两段都算 is_private，
-# 于是守卫会把**每一个** URL 判否——开了代理反而全都抓不了。自动识别认出这一类解析器后
-# 才放宽；列在环境变量里的是识别失灵时的手动兜底。放宽只对**解析结果**生效：URL 里写死
-# 的 IP 字面量照旧严格判定。
+# fake-IP 模式的代理不返回真实地址：每个域名都落进 198.18.0.0/15（RFC 2544 基准测试段）。
+# Python 的 ipaddress 把这一段算 is_private，于是守卫会把**每一个** URL 判否——开了代理反而
+# 全都抓不了。自动识别认出这一类解析器后才放宽；列在环境变量里的是识别失灵时的手动兜底。
+# 放宽只对**解析结果**生效：URL 里写死的 IP 字面量照旧严格判定。
 SYNTHETIC_RANGES_ENV = "DSH_SCRAPLING_SYNTHETIC_RANGES"
 
 # 抓取走的代理地址与它的绕过清单，逗号分隔的清单项形如 NO_PROXY。判定顺序是
@@ -80,15 +79,12 @@ ALLOW_FILE_DOWNLOADS: bool = False
 # 手动追加的合成段（CIDR）。默认空 —— 自动检测是主路径。
 SYNTHETIC_NETWORKS: tuple[ipaddress.IPv4Network, ...] = ()
 
-# 已知的 fake-IP 落池，检测到合成解析器时放宽到它们的**整段**。与 Host 侧
+# 已知的 fake-IP 落池，检测到合成解析器时放宽到它的**整段**。与 Host 侧
 # lib/url-policy.ts 的 SYNTHETIC_POOLS 是同一份清单，两边必须同解。
 #
-# 198.18.0.0/15 是 RFC 2544 基准测试段（clash / mihomo 默认），100.64.0.0/10 是 RFC 6598
-# CGNAT 段（部分 TUN 客户端）。私网、回环、链路本地一个都不在表内——那正是 SSRF 要打的。
-SYNTHETIC_POOLS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
-    ipaddress.ip_network("198.18.0.0/15"),
-    ipaddress.ip_network("100.64.0.0/10"),
-)
+# 198.18.0.0/15 是 RFC 2544 基准测试段（clash / mihomo 默认）。100.64.0.0/10 与真实内网
+# 重叠，不自动放宽；私网、回环、链路本地也一个都不在表内——那正是 SSRF 要打的。
+SYNTHETIC_POOLS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (ipaddress.ip_network("198.18.0.0/15"),)
 
 # 抓取走的代理（部署设置）。留空表示依次跟随环境里的代理变量与操作系统的代理设置。
 PROXY_URL = ""
@@ -519,8 +515,9 @@ def default_proxy() -> str:
 def split_proxy(raw: str) -> dict[str, str] | None:
     """把代理地址拆成 Playwright 认的 ``{server, username, password}``。
 
-    自己拆而不是交给 Scrapling 的 ``construct_proxy_dict``：那份丢掉 IPv6 字面量的方括号
-    （``socks5://[::1]:1080`` 会变成 ``socks5://::1``），而代理软件确实会用回环监听。
+    自己拆而不是交给 Scrapling 的 ``construct_proxy_dict``：上游 0.5.2 已补上 IPv6 方括号，
+    但这里还要把 ``socks5h`` 折成 Chromium 认识的 ``socks5``、统一解掉凭据的 percent-encoding，
+    并保证地址不可用时返回 None 而不是抛 —— 三条取舍放在一处。
     路径、查询串与片段一并丢掉 —— 代理地址里出现它们没有任何意义。
 
     :param raw: 代理地址
@@ -761,9 +758,8 @@ def detect_synthetic_resolver() -> ipaddress.IPv4Network | None:
     www.apple.com 全部落在 198.18.0.0/15 内且互不相同，而 IP 字面量原样不动。
 
     每个控制域名都要有答案，且全部答案落在**同一个**已知池里；跨池分流或有一枚落在池外都
-    判否。100.64.0.0/10 同时是 Tailscale 等真实内网常用的 CGNAT 段，拿另一个池的检测结果
-    把这一整段放宽，会让指向真实 ``100.64.x.x`` 的域名通过闸门。判否只让守卫维持最严，
-    不会误放行。
+    判否。100.64.0.0/10 同时是 Tailscale 等真实内网常用的 CGNAT 段，不能仅凭控制答案把
+    这一整段放宽；需要时由部署方显式配置。判否只让守卫维持最严，不会误放行。
 
     :returns: 认出的合成池；判否时 None
     """
@@ -808,7 +804,7 @@ def _acceptable_resolved(item: ipaddress.IPv4Address | ipaddress.IPv6Address) ->
     """判定一个**解析得到**的地址能否放行。
 
     与字面量口径的唯一差别在这里：认出合成解析器时，**落在已知合成池整段内**的答案算通过
-    （198.18.0.0/15 与 100.64.0.0/10，与 Host 侧 lib/url-policy.ts 是同一份清单）。
+    （198.18.0.0/15，与 Host 侧 lib/url-policy.ts 是同一份清单）。
     字面量走 :func:`is_public_address` 里另一条分支，拿不到这份放宽。
 
     刻意**不**是「检测到就放行任意 IPv4」：私网、回环、链路本地一个都不在池子里，而那正是

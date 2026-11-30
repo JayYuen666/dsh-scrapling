@@ -213,6 +213,7 @@ def run_adapter_fixes(check: Any) -> None:
         _run_p4(check)
         _run_p5(adapters, check)
         _run_p6(adapters, check)
+        _run_p7(adapters, check)
     finally:
         setattr(adapters, "Fetcher", saved_fetcher)  # noqa: B010
         guard.url_allowed = saved_url_allowed
@@ -484,6 +485,35 @@ def _run_p6(adapters: Any, check: Any) -> None:
     finally:
         adapters._SESSIONS.pop("fix", None)
     check("extraHeaders 非对象被拒", error is not None and "extraHeaders" in str(error), repr(error))
+
+
+def _run_p7(adapters: Any, check: Any) -> None:
+    """常见凭据响应头全部脱敏，普通响应头原样保留。"""
+    headers = {
+        "Content-Type": "application/json",
+        "X-Request-Id": "request-1",
+        "Set-Cookie": "sid=secret",
+        "Cookie": "sid=secret",
+        "Authorization": "Bearer secret",
+        "Proxy-Authorization": "Basic secret",
+        "X-API-Key": "secret",
+        "Api-Key": "secret",
+        "X-Auth-Token": "secret",
+        "X-Access-Token": "secret",
+        "X-Session-Id": "secret",
+        "X-Session-Token": "secret",
+        "X-CSRF-Token": "secret",
+        "X-XSRF-Token": "secret",
+        "X-Amz-Security-Token": "secret",
+        "X-Goog-Api-Key": "secret",
+    }
+    safe = adapters._safe_headers(headers)
+    check(
+        "常见凭据响应头全部脱敏",
+        safe == {"Content-Type": "application/json", "X-Request-Id": "request-1"},
+        repr(safe),
+    )
+    check("普通响应头保留", safe.get("X-Request-Id") == "request-1", repr(safe))
 
 
 def _run_p4(check: Any) -> None:

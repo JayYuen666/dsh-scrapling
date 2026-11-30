@@ -6,6 +6,31 @@
 标准六类之外的小节（本仓的 `Boundaries` 收各版本的验证范围与能力边界，即哪些平台/档位真跑过、
 哪些只到本地夹具为止）。
 
+## 0.2.1
+
+### Changed
+
+- **Python 依赖改为哈希锁定安装**：新增 `py/requirements-dev.in` 作为开发工具主钉源，`py/requirements-dev.txt` 改由 `uv pip compile --generate-hashes --universal` 生成完整传递闭包与全平台 wheel 哈希；发布工作流的 sidecar 与检查工具安装都改用 `--require-hashes`，不再用未锁定范围的 `pip install "scrapling[rag]>=0.5,<0.6"`。
+- **Scrapling 抬到 0.5.2 并重生成运行时闭包**：新增 `py/runtime-requirements.in` 作为托管 venv 的主钉源，`py/runtime-requirements.txt` 改由 `uv pip compile --generate-hashes --python-version 3.14 --upgrade` 生成（49 个包）。这次抬版连带 `lxml 6.2.1`、`curl_cffi 0.17.0`、`patchright 1.64.4`、`playwright 1.65.2`、`msgspec 0.23.0`、`markdownify 1.2.4`、`apify-fingerprint-datapoints 0.16.0` 与 `w3lib 2.6.0`（后者以 `frostwork` 替代 `six`）；干净 venv 的 `--require-hashes` 安装、`uv pip check` 与关键导入都已复验。
+- **`browserExecutablePath` 改走 `SCRAPLING_EXECUTABLE_PATH`**：Scrapling 0.5.2 删除了构造参数 `executable_path`，只从环境变量读浏览器二进制。Host 在拉起 sidecar 时把部署值解析成绝对路径写进该变量，空串不写以免覆盖宿主已有值；Python 侧按安装的上游版本决定是否再转成旧的构造参数，0.5.0/0.5.1 因此继续可用，0.5.2 不再收到必然被丢弃的键。能力探测也改为用同一路径启动，只装了自定义 Chromium 的机器不再把浏览器能力误报为 false。
+- **文档与配图同步**：中英 README、DETAIL 与架构 / 部署边界 / 工具选型 SVG 更新，部署边界图新增随包发布版本；README、DETAIL、THIRD_PARTY_NOTICES 的 Scrapling 与相关 wheel 版本同步到 0.5.2 闭包。
+- `MCP_SERVER_VERSION` 对齐包版本 `0.2.1`，`publish-manifest` 的版本同值判据恢复。
+
+- 客户端的样式注入迁到 `meta.stylesheets`；能力包安装的运行时作业补不确定态 `ProgressBar`。
+
+### Fixed
+
+- **PDF 依赖缺失的回执报了一个过期的版本号**：`py/document.py` 里写死的 `pypdf 7.1.1` 与能力包实际钉的 7.2.0 不一致。回执改为只点名包与安装命令，不再维护第二份会漂移的版本常量。
+- **official-mcp 也拿到部署浏览器路径**：动态注册的官方 server 与 `setup --mode official-mcp` 生成的条目都会写 `env.SCRAPLING_EXECUTABLE_PATH`；空配置不写，相对路径在生成时按 `OFFICIAL_MCP_EXECUTABLE_PATH` 拒绝，避免宿主按自己的 cwd 解析到另一份文件。
+- **新增部署开关 `browserRemoteReuseLogin`**：默认 `false` 仍为每个 remote 会话新建隔离 context；开启后 `RemoteSession(new_context=False)` 复用远端浏览器已有的默认 context（登录态、cookie、已开标签页）。这是部署级强能力，只从 profile 来，模型入参到不了；非布尔值直接 `BAD_ARGS`。
+- **契约探针与门禁随 0.5.2 调整**：`py/tests/contract_probe.py` 不再把浏览器路径放进 `deployment`，改为设置 `SCRAPLING_EXECUTABLE_PATH`；`test/contract-scrapling.test.ts` 的 `browser.render` 键数下限由 19 调到 18，并按上游是否仍声明 `executable_path` 分别断言“旧版必须发、0.5.2 必须不发”。
+
+### Boundaries
+
+- 本轮在 0.5.1 与 0.5.2 两套解释器环境各跑了一次 `py/tests/test_bridge.py`：均为 1241 passed / 0 failed（浏览器档）。契约探针在 0.5.1 上报 `executableArgSupported=true`、0.5.2 上报 `false`，两边 `violations` 都是空集。
+- 新闭包在 `/tmp` 的干净 venv 用 `--require-hashes` 安装通过，`uv pip check` 报 49 个包全部兼容，`markdownify / mcp / patchright / playwright / redis / scrapling` 均可导入。
+- 真宿主回路没有在本轮重跑；`~/.dsh/profiles/web` 上的工具调用与设置卡验收仍是 0.2.0 的记录。
+
 ## 0.2.0
 
 ### Added

@@ -47,20 +47,12 @@ import {
   SETTINGS_ENTRY_ID,
   localeDictionaries,
 } from "./settings-fields.ts";
-import { SettingsCard, browserDocument, installStyle, installStyles } from "./settings-card.ts";
+import { SettingsCard } from "./settings-card.ts";
 import { createRuntimeReader } from "./runtime-reader.ts";
-import { SCRAPLING_LOGO_ACCENT_URI, SCRAPLING_LOGO_BODY_URI } from "./scrapling-icon.ts";
 import type { RuntimeReader } from "./runtime-reader.ts";
 import type { RuntimeStatusResult } from "../lib/runtime-shape.ts";
 import { RUNTIME_PACKS, pythonViaKey } from "../lib/runtime-shape.ts";
-import type {
-  CardProps,
-  DocumentFace,
-  FormSource,
-  FormState,
-  PathOp,
-  Translate,
-} from "./settings-card.ts";
+import type { CardProps, FormSource, FormState, PathOp, Translate } from "./settings-card.ts";
 
 /** 一行要展示的一项信息。label 是字典键而不是文案本身：可见文字统一走 locale 服务。 */
 /** 结果行字段的文案键：多处复用，抽一份免得字面量散落。 */
@@ -362,14 +354,6 @@ export function resultMetaOf(props: ToolCallViewProps): unknown {
   return props.phase === "result" ? props.block.meta : undefined;
 }
 
-/** 结果行自己的样式。跟着宿主的语义色走，明暗两套主题都成立。 */
-const ROW_CSS = `
-.dsh-scrapling-page{padding:4px 0 8px}
-.dsh-scrapling-icon{position:relative;display:inline-block;flex:none}
-.dsh-scrapling-iconLayer{position:absolute;inset:0;background-color:currentColor;-webkit-mask-size:100% 100%;mask-size:100% 100%;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-image:url(${SCRAPLING_LOGO_BODY_URI});mask-image:url(${SCRAPLING_LOGO_BODY_URI})}
-.dsh-scrapling-iconAccent{position:absolute;inset:0;background-color:#B3FB2A;-webkit-mask-size:100% 100%;mask-size:100% 100%;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-image:url(${SCRAPLING_LOGO_ACCENT_URI});mask-image:url(${SCRAPLING_LOGO_ACCENT_URI})}
-`;
-
 /**
  * 一行结果的渲染。
  *
@@ -480,7 +464,7 @@ const inject = ["slots", "configForms", "locale"];
  */
 interface ClientFace {
   readonly slots: {
-    inject: (slot: string, register: () => void) => void;
+    inject: (slot: string, register: () => () => void) => void;
     register: (
       // `key` 是 keyed 槽（`plugins.bundle.config`）的寻址位，`id` 是 list 槽
       // （`settings.section` / `settings.section.icon`）的寻址位；`order` 与 `label` 只有 list 槽要。
@@ -618,20 +602,6 @@ function apply(ctx: ClientFace): void {
     return;
   }
 
-  // 样式在 apply 里挂一次、卸载时摘掉。挂在组件的 render 里是 React 明令禁止的渲染期副作用。
-  ctx.effect(() => {
-    const doc: DocumentFace | undefined = browserDocument();
-    if (doc === undefined) {
-      return (): void => undefined;
-    }
-    const disposeCard = installStyles(doc);
-    const disposeRow = installStyle(doc, "dsh-scrapling-row-css", ROW_CSS);
-    return (): void => {
-      disposeCard();
-      disposeRow();
-    };
-  }, "dsh-scrapling: client styles");
-
   // 字典整个插件只注册一份：结果行与设置卡共用同一个命名空间、各自 bind，
   // 两处各注册一次会让后一次悄悄盖掉前一次。
   ctx.effect(() => {
@@ -643,6 +613,7 @@ function apply(ctx: ClientFace): void {
     let disposeRows: (() => void) | undefined;
     ctx.slots.inject("tool.call.toolview", () => {
       disposeRows = registerToolViews(ctx);
+      return disposeRows;
     });
     return (): void => {
       disposeRows?.();
@@ -670,16 +641,18 @@ function apply(ctx: ClientFace): void {
     const cardInject = (): CardInject => ({ t, form: source, runtime });
 
     let disposeCard: (() => void) | undefined;
+    let disposePanel: (() => void) | undefined;
     ctx.slots.inject("plugins.bundle.config", () => {
       disposeCard = ctx.slots.register(
         { name: "plugins.bundle.config", key: BUNDLE_PACKAGE_NAME, locale: LOCALE_NS },
         (props: CardProps) => createElement(SettingsCard, { ...props, ...cardInject() }),
       );
+      return disposeCard;
     });
 
     // 会话侧栏小节：runtime 与卡片同一份读取器；读不到就整段缺席。
     ctx.slots.inject("conversation.session.panel.section", () => {
-      ctx.slots.register(
+      disposePanel = ctx.slots.register(
         {
           name: "conversation.session.panel.section",
           id: "scrapling-runtime",
@@ -689,6 +662,7 @@ function apply(ctx: ClientFace): void {
         },
         ScraplingPanelSection,
       );
+      return disposePanel;
     });
 
     // 设置页左侧一级分区。`label` 给的是 thunk 而不是字符串：宿主每次读导航行都重新求值，
@@ -706,6 +680,7 @@ function apply(ctx: ClientFace): void {
         },
         ScraplingSection,
       );
+      return disposeSection;
     });
 
     // 导航图标：id 必须与上面那条 `settings.section` 的 id 逐字相同，对不上时宿主一条都不渲染
@@ -716,10 +691,12 @@ function apply(ctx: ClientFace): void {
         { name: "settings.section.icon", id: SECTION_ID, order: SECTION_ORDER },
         ScraplingSectionIcon,
       );
+      return disposeIcon;
     });
 
     return (): void => {
       disposeCard?.();
+      disposePanel?.();
       disposeSection?.();
       disposeIcon?.();
     };

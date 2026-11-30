@@ -2714,20 +2714,48 @@ def run_remote_session_units() -> None:
                     "deployment": {
                         "browserCdpUrl": endpoint,
                         "browserRealChrome": True,
-                        "browserExecutablePath": sys.executable,
                     }
                 },
             )
             remote = captured.get("remote", {})
             check("remote 使用 RemoteSession", bool(remote), repr(captured))
             check("remote 收到 CDP 端点", remote.get("cdp_url") == endpoint, repr(remote))
-            check("remote 固定创建独立 context", remote.get("new_context") is True, repr(remote))
+            check("remote 默认新建隔离 context", remote.get("new_context") is True, repr(remote))
             check(
                 "remote 不传本机启动参数",
                 "real_chrome" not in remote and "executable_path" not in remote,
                 repr(remote),
             )
             check("remote 没有误用 StealthySession", "stealth" not in captured, repr(captured))
+
+            adapters._make_session(
+                "remote",
+                {
+                    "deployment": {
+                        "browserCdpUrl": endpoint,
+                        "browserRemoteReuseLogin": True,
+                    }
+                },
+            )
+            reused = captured.get("remote", {})
+            check(
+                "remote 按部署表态复用远端默认 context",
+                reused.get("new_context") is False,
+                repr(reused),
+            )
+            try:
+                adapters._make_session(
+                    "remote",
+                    {
+                        "deployment": {
+                            "browserCdpUrl": endpoint,
+                            "browserRemoteReuseLogin": "yes",
+                        }
+                    },
+                )
+                check("remote 复用表态类型校验", False, "放行")
+            except adapters.AdapterError as error:
+                check("remote 复用表态类型校验", error.code == "BAD_ARGS", error.code)
         except Exception as error:  # noqa: BLE001 —— RED 期要看到缺失功能的失败而不是中断整套
             check("remote 会话构造", False, repr(error))
 
@@ -6405,6 +6433,7 @@ def run_synthetic_pools() -> None:
     拿它当前提的断言在别的机器上就证伪不了任何事。
     """
     sys.path.insert(0, str(PY_DIR))
+    import ipaddress
     import socket
 
     import guard
@@ -6412,6 +6441,7 @@ def run_synthetic_pools() -> None:
     answers: dict[str, list[str]] = {}
     real_getaddrinfo = guard.socket.getaddrinfo
     real_cache = guard._SYNTHETIC_POOL
+    real_networks = guard.SYNTHETIC_NETWORKS
 
     def fake_lookup(host: str, *_args: object, **_kwargs: object) -> list[tuple]:
         """顶掉 getaddrinfo，按脚本回答。"""
@@ -6447,7 +6477,7 @@ def run_synthetic_pools() -> None:
             allowed, why = guard.url_allowed("https://target.test/")
             check(f"合成模式下 {answer} 仍判拒（私网不在池子里）", not allowed, why)
 
-        # CGNAT 池：控制答案落在 100.64/10 时，放宽到那一整段。
+        # CGNAT 与真实内网重合，不再作为自动合成池；只有显式配置才放行。
         answers.update(
             {
                 "example.com": ["100.64.1.1"],
@@ -6458,12 +6488,17 @@ def run_synthetic_pools() -> None:
         )
         guard._SYNTHETIC_POOL = None
         guard._dns_cache_clear()
-        check("认出 CGNAT 池的合成解析器", guard.detect_synthetic_resolver() is not None)
+        check("CGNAT 控制答案不判为合成模式", not guard.detect_synthetic_resolver())
         allowed, why = guard.url_allowed("https://target.test/")
-        check("CGNAT 池整段放行（含段尾）", allowed, why)
+        check("未显式配置时 CGNAT 段尾仍判拒", not allowed, why)
 
-        # 控制域名分散在**两个不同的池**里：不构成单一合成池，判否；池内目标照旧拒。
-        # 100.64.0.0/10 同时是真实 CGNAT 段，跨池放宽会让指向真实内网的域名借道通过。
+        guard.SYNTHETIC_NETWORKS = (ipaddress.IPv4Network("100.64.0.0/10"),)
+        guard._dns_cache_clear()
+        allowed, why = guard.url_allowed("https://target.test/")
+        check("显式 syntheticDnsRanges 才放行 CGNAT", allowed, why)
+        guard.SYNTHETIC_NETWORKS = real_networks
+
+        # 控制域名分散在已知池与 CGNAT 时同样不构成单一合成池，判否；池内目标照旧拒。
         answers.update(
             {
                 "example.com": ["198.18.0.1"],
@@ -6506,6 +6541,7 @@ def run_synthetic_pools() -> None:
     finally:
         guard.socket.getaddrinfo = real_getaddrinfo
         guard._SYNTHETIC_POOL = real_cache
+        guard.SYNTHETIC_NETWORKS = real_networks
         answers.clear()
         guard._dns_cache_clear()
 
@@ -7992,6 +8028,8 @@ def _select_with_deployment(args: dict[str, Any], deployment: dict[str, Any]) ->
 def run_inprocess_adapters() -> None:
     """进程内直接驱动 adapters 的参数统一处理与工具函数（让它们被覆盖率下限那条腿量到）。"""
     sys.path.insert(0, str(PY_DIR))
+    from unittest.mock import patch
+
     import adapters
     import guard
 
@@ -8203,7 +8241,6 @@ def run_inprocess_adapters() -> None:
             "waitMs": 50,
             "extraHeaders": {"A": "b"},
             "deployment": {
-                "browserExecutablePath": "/usr/bin/true",
                 "browserInitScript": str(Path(tempfile.gettempdir()) / "x.js"),
                 "browserRealChrome": True,
                 "browserDnsOverHttps": True,
@@ -8227,7 +8264,6 @@ def run_inprocess_adapters() -> None:
     for key, want in expected.items():
         check(f"_browser_params 带上 {key}", full.get(key) == want, repr(full.get(key)))
     for key in (
-        "executable_path",
         "init_script",
         "real_chrome",
         "dns_over_https",
@@ -8235,6 +8271,34 @@ def run_inprocess_adapters() -> None:
         "max_recorded_requests",
     ):
         check(f"_browser_params 落部署旋钮 {key}", key in full, repr(full.get(key)))
+
+    # 浏览器二进制走环境变量：旧版上游再转成构造参数，0.5.2 起只让引擎自己读。
+    saved_executable = os.environ.get(adapters.EXECUTABLE_ENV)
+    os.environ[adapters.EXECUTABLE_ENV] = "/usr/bin/true"
+    try:
+        with patch.object(adapters, "_executable_path_arg_supported", lambda: True):
+            old = adapters._browser_params({}, "https://example.com/")
+            check(
+                "旧版上游从环境变量转出 executable_path",
+                old.get("executable_path") == "/usr/bin/true",
+                repr(old.get("executable_path")),
+            )
+            old_session = adapters._session_browser_params({})
+            check(
+                "_session_browser_params 保留旧版 executable_path",
+                old_session.get("executable_path") == "/usr/bin/true",
+                repr(old_session.get("executable_path")),
+            )
+        with patch.object(adapters, "_executable_path_arg_supported", lambda: False):
+            new = adapters._browser_params({}, "https://example.com/")
+            check("0.5.2 不向引擎发 executable_path", "executable_path" not in new, repr(new))
+            fetched = adapters._browser_params({}, "https://example.com/", level="fetch")
+            check("fetch 层不把 executable_path 发下去", "executable_path" not in fetched, repr(fetched))
+    finally:
+        if saved_executable is None:
+            os.environ.pop(adapters.EXECUTABLE_ENV, None)
+        else:
+            os.environ[adapters.EXECUTABLE_ENV] = saved_executable
     wrong = adapters._browser_params(
         {"deployment": {"maxRecordedRequests": "10", "browserRealChrome": "yes"}}, "https://example.com/"
     )

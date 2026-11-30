@@ -536,9 +536,8 @@ describe("自动识别合成解析器", () => {
     expect(reasonOf(verdict)).toBe(PRIVATE);
   });
 
-  it("控制域名非公网但不落在任何已知池里时不误判", async () => {
-    // 这一格与「落在池里」正好相反：同样是合成指纹（全部非公网、互不相同），但位置不在
-    // 198.18.0.0/15 也不在 100.64.0.0/10 —— 那就不是已知的合成池，维持最严。
+  it("控制域名非公网但不落在已知池里时不误判", async () => {
+    // 同样是非公网且互不相同的答案，但位置不在 198.18.0.0/15 —— 那就不是已知的合成池。
     const policy = detectingPolicy({
       "example.com": ["192.168.2.1"],
       "www.iana.org": ["192.168.2.2"],
@@ -615,14 +614,13 @@ describe("自动识别合成解析器", () => {
     expect(reasonOf(await policy.verify(TARGET_URL))).toBe(PRIVATE);
   });
 
-  it("控制答案分散在两个池时不判为合成解析器", async () => {
-    // 100.64.0.0/10 同时是 Tailscale 等真实内网常用的 CGNAT 段。分散在两个池时若把两段
-    // 都放宽，一条指向真实 100.64.x.x 的域名就会借 198.18 的检测结果通过闸门。
+  it("控制答案只落在 CGNAT 时不判为合成解析器", async () => {
+    // 100.64.0.0/10 同时是 Tailscale 等真实内网常用的 CGNAT 段，不能仅凭控制答案自动放宽。
     const policy = detectingPolicy({
-      "example.com": ["198.18.0.1"],
-      "www.iana.org": [CGNAT],
-      "www.wikipedia.org": [FAKE_IP],
-      [TARGET_HOST]: ["100.64.0.9"],
+      "example.com": ["100.64.1.1"],
+      "www.iana.org": ["100.70.2.2"],
+      "www.wikipedia.org": ["100.90.3.3"],
+      [TARGET_HOST]: ["100.127.255.254"],
     });
     expect(reasonOf(await policy.verify(TARGET_URL))).toBe(PRIVATE);
   });
@@ -780,5 +778,51 @@ describe("redactUrlSecrets：展示层脱敏", () => {
 
   it("协议相对但 @ 前有路径分隔的是普通路径，不动", () => {
     expect(redactUrlSecrets("//example.com/users/@me")).toBe("//example.com/users/@me");
+  });
+
+  it("查询串里的凭据按参数名脱敏，普通参数与原分隔符保留", () => {
+    expect(redactUrlSecrets("https://example.test/api?page=2&access_token=secret-value;ok=1")).toBe(
+      "https://example.test/api?page=2&access_token=<redacted>;ok=1",
+    );
+    expect(redactUrlSecrets("https://example.test/api?token=&page=2")).toBe(
+      "https://example.test/api?token=<redacted>&page=2",
+    );
+    expect(redactUrlSecrets("https://example.test/api?token&page=2")).toBe(
+      "https://example.test/api?token&page=2",
+    );
+  });
+
+  it("片段里的 OAuth 令牌与路由查询串都脱敏", () => {
+    expect(redactUrlSecrets("https://example.test/cb#access_token=secret-value&state=ok")).toBe(
+      "https://example.test/cb#access_token=<redacted>&state=ok",
+    );
+    expect(redactUrlSecrets("https://example.test/#!/list?api_key=secret-value&page=2")).toBe(
+      "https://example.test/#!/list?api_key=<redacted>&page=2",
+    );
+  });
+
+  it("参数名归一与 Python 侧一致：大小写、连字符、下划线与驼峰都命中", () => {
+    expect(
+      redactUrlSecrets(
+        "https://example.test/?X-API-Key=a&clientSecret=b&sessionId=c&xAmzSecurityToken=d",
+      ),
+    ).toBe(
+      "https://example.test/?X-API-Key=<redacted>&clientSecret=<redacted>&sessionId=<redacted>&xAmzSecurityToken=<redacted>",
+    );
+  });
+
+  it("userinfo 与查询凭据同时出现时两处都脱敏", () => {
+    expect(redactUrlSecrets("https://user:pw@example.test/api?refresh_token=secret-value")).toBe(
+      "https://***@example.test/api?refresh_token=<redacted>",
+    );
+  });
+
+  it("日志句子里的 URL 与畸形 URL 也不会漏掉查询凭据", () => {
+    expect(redactUrlSecrets('failed: "https://example.test/api?password=secret-value" retry')).toBe(
+      'failed: "https://example.test/api?password=<redacted>" retry',
+    );
+    expect(redactUrlSecrets("http://user:pw@[::1/x?token=secret-value")).toBe(
+      "http://***@[::1/x?token=<redacted>",
+    );
   });
 });

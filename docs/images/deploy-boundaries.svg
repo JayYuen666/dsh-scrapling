@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" id="dsh-db" width="1180" height="720" viewBox="0 0 1180 720" role="img" aria-labelledby="dsh-db-title" aria-describedby="dsh-db-desc" xml:lang="en" fill="#4ed17e" font-family="Inter, system-ui, -apple-system, 'Segoe UI', sans-serif">
+  <title id="dsh-db-title">DSH PLUGIN · DEPLOY &amp; BOUNDARIES — Three MCP modes, one interpreter rule, hard edges</title>
+  <desc id="dsh-db-desc">Deployment-level config is read once at assembly; visibility follows the interpreter.</desc>
+  <defs>
+    <linearGradient id="dsh-db-bg" x2="100%" y2="100%"><stop offset="0" stop-color="#0a1310"/><stop offset="1" stop-color="#080f0c"/></linearGradient>
+    <linearGradient id="dsh-db-accent"><stop offset="0" stop-color="#4ed17e"/><stop offset="1" stop-color="#38cfcf"/></linearGradient>
+    <linearGradient id="dsh-db-top"><stop offset="0" stop-color="#4ed17e" stop-opacity=".55"/><stop offset=".5" stop-color="#38cfcf" stop-opacity=".55"/><stop offset="1" stop-color="#4ed17e" stop-opacity=".55"/></linearGradient>
+    <linearGradient id="dsh-db-pill"><stop offset="0" stop-color="#4ed17e" stop-opacity=".16"/><stop offset="1" stop-color="#38cfcf" stop-opacity=".10"/></linearGradient>
+    <linearGradient id="dsh-db-tile" x2="100%" y2="100%"><stop offset="0" stop-color="#4ed17e" stop-opacity=".20"/><stop offset="1" stop-color="#1f9955" stop-opacity=".24"/></linearGradient>
+    <linearGradient id="dsh-db-step" x2="0%" y2="100%"><stop offset="0" stop-color="#4ed17e"/><stop offset="1" stop-color="#1f9955"/></linearGradient>
+    <radialGradient id="dsh-db-green-glow"><stop offset="0" stop-color="#4ed17e" stop-opacity=".22"/><stop offset="1" stop-color="#4ed17e" stop-opacity="0"/></radialGradient>
+    <radialGradient id="dsh-db-cyan-glow"><stop offset="0" stop-color="#38cfcf" stop-opacity=".14"/><stop offset="1" stop-color="#38cfcf" stop-opacity="0"/></radialGradient>
+    <pattern id="dsh-db-grid" width="34" height="34" patternUnits="userSpaceOnUse"><path d="M34 0.5H0.5V34" fill="none" stroke="#fff" stroke-opacity=".05"/></pattern>
+    <symbol id="dsh-db-server" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01 M6 18h.01"/></symbol>
+    <symbol id="dsh-db-cpu" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v2 M15 2v2 M9 20v2 M15 20v2 M2 9h2 M2 15h2 M20 9h2 M20 15h2"/></symbol>
+    <symbol id="dsh-db-plug" viewBox="0 0 24 24"><path d="M12 22v-5 M9 8V2 M15 8V2 M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></symbol>
+  </defs>
+  <style>
+    #dsh-db .mono { font-family: ui-monospace, 'SF Mono', Menlo, Monaco, Consolas, 'Liberation Mono', monospace; }
+    #dsh-db .heading { font-size: 12px; font-weight: 720; letter-spacing: 1.6px; }
+    #dsh-db .panel { fill: #fff; fill-opacity: .045; stroke: #fff; stroke-opacity: .10; }
+    #dsh-db .soft { fill: #fff; fill-opacity: .03; stroke: #fff; stroke-opacity: .07; }
+    #dsh-db .priority { fill: #fff; fill-opacity: .03; stroke: #4ed17e; stroke-opacity: .45; stroke-width: 1.1; }
+    #dsh-db .body { fill: #d6deec; fill-opacity: .82; } #dsh-db .muted { fill: #94a0b6; fill-opacity: .85; }
+    #dsh-db .option { fill: #d6deec; fill-opacity: .85; } #dsh-db .tile { fill: url(#dsh-db-tile); stroke: #4ed17e; stroke-opacity: .28; }
+    #dsh-db .icon { fill: none; stroke: #4ed17e; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    #dsh-db .step { fill: url(#dsh-db-step); fill-opacity: .92; } #dsh-db .digit { fill: #0b0d12; font-size: 13.5px; font-weight: 750; text-anchor: middle; }
+  </style>
+
+  <g aria-hidden="true"><rect width="1180" height="720" fill="url(#dsh-db-bg)"/><circle cx="1014.8" cy="0" r="330" fill="url(#dsh-db-green-glow)"/><circle cx="0" cy="720" r="300" fill="url(#dsh-db-cyan-glow)"/><rect width="1180" height="720" fill="url(#dsh-db-grid)"/><rect width="1180" height="3" fill="url(#dsh-db-top)" opacity=".9"/></g>
+  <text x="56" y="48" font-size="12.5" font-weight="700" letter-spacing="2.4" fill="url(#dsh-db-accent)">DSH PLUGIN · DEPLOY &amp; BOUNDARIES</text>
+  <text x="56" y="86" font-size="31" font-weight="720" fill="#f2f5fb">Three MCP modes, one interpreter rule, hard edges</text>
+  <text x="56" y="120" font-size="15" class="muted">Deployment-level config is read once at assembly; visibility follows the interpreter.</text>
+  <rect x="896" y="45" width="160" height="30" rx="15" fill="url(#dsh-db-pill)" stroke="#4ed17e" stroke-opacity=".4"/><circle cx="912" cy="60" r="3.5"/><text x="924" y="64.5" font-size="12.5" font-weight="650">loopback + bearer</text>
+  <g aria-hidden="true"><rect x="1072" y="34" width="52" height="52" rx="16" class="tile"/><use href="#dsh-db-server" xlink:href="#dsh-db-server" x="1086" y="48" width="24" height="24" class="icon"/></g>
+
+  <g transform="translate(56 152)">
+    <rect width="520" height="300" rx="18" class="panel"/><text x="20" y="32" class="heading">integrationMode (deploy-level)</text>
+    <text x="20" y="62" font-size="12.6" class="mono">integrationMode · mcpPort 39217 · allowWriteMethods</text>
+    <path d="M26 72V250H44 M26 114H44 M26 182H44" fill="none" stroke="#4ed17e" stroke-opacity=".4" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"/>
+    <g transform="translate(44 84)"><rect width="456" height="60" rx="12" class="soft"/><rect x="12" y="15" width="30" height="30" rx="9" class="tile"/><use href="#dsh-db-cpu" xlink:href="#dsh-db-cpu" x="19.5" y="22.5" width="15" height="15" class="icon" aria-hidden="true"/><text x="54" y="25" font-size="13.2" class="mono">native (default)</text><text x="54" y="46" font-size="11.8" class="body">up to 20 native tools registered by plan</text></g>
+    <g transform="translate(44 152)"><rect width="456" height="60" rx="12" class="soft"/><rect x="12" y="15" width="30" height="30" rx="9" class="tile"/><use href="#dsh-db-server" xlink:href="#dsh-db-server" x="19.5" y="22.5" width="15" height="15" class="icon" aria-hidden="true"/><text x="54" y="25" font-size="13.2" class="mono">mcp</text><text x="54" y="46" font-size="11.8" class="body">zero native tools; own server on loopback, bare names</text></g>
+    <g transform="translate(44 220)"><rect width="456" height="60" rx="12" class="soft"/><rect x="12" y="15" width="30" height="30" rx="9" class="tile"/><use href="#dsh-db-plug" xlink:href="#dsh-db-plug" x="19.5" y="22.5" width="15" height="15" class="icon" aria-hidden="true"/><text x="54" y="25" font-size="13.2" class="mono">official-mcp</text><text x="54" y="46" font-size="11.8" class="body">scrapling-mcp from the capability pack, dynamic attach</text></g>
+  </g>
+
+  <g transform="translate(604 152)" font-size="12.4">
+    <rect width="520" height="300" rx="18" class="panel"/><text x="20" y="32" class="heading">INTERPRETER RESOLUTION (always announced)</text>
+    <g transform="translate(20 44)"><rect width="480" height="36" rx="10" class="priority"/><circle cx="20" cy="18" r="12" class="step"/><text x="20" y="23" class="digit">1</text><text x="42" y="22" class="mono">pythonBin (explicit)</text></g>
+    <g transform="translate(20 86)"><rect width="480" height="36" rx="10" class="soft"/><circle cx="20" cy="18" r="12" class="step"/><text x="20" y="23" class="digit">2</text><text x="42" y="22" class="mono option" xml:space="preserve">managed venv  runtime/venv/bin/python3</text></g>
+    <g transform="translate(20 128)"><rect width="480" height="36" rx="10" class="soft"/><circle cx="20" cy="18" r="12" class="step"/><text x="20" y="23" class="digit">3</text><text x="42" y="22" class="mono option" xml:space="preserve">managed python  runtime/python/&lt;ver&gt;/</text></g>
+    <g transform="translate(20 170)"><rect width="480" height="36" rx="10" class="soft"/><circle cx="20" cy="18" r="12" class="step"/><text x="20" y="23" class="digit">4</text><text x="42" y="22" class="mono option">repo _env/.venv/bin/python</text></g>
+    <g transform="translate(20 212)"><rect width="480" height="36" rx="10" class="soft"/><circle cx="20" cy="18" r="12" class="step"/><text x="20" y="23" class="digit">5</text><text x="42" y="22" class="mono option">PATH python3 (win32: python)</text></g>
+    <g class="muted" font-size="11.6"><text x="20" y="268">venv installs go staging dir → rewriteShebangs → atomic rename</text><text x="20" y="286">capability packs: core / browser / search / media / documents / mcp</text></g>
+  </g>
+
+  <g transform="translate(56 476)">
+    <rect width="520" height="144" rx="18" class="panel"/><text x="20" y="32" class="heading">PROTOCOL &amp; FLOORS</text>
+    <g fill-opacity=".8" aria-hidden="true"><circle cx="22" cy="56" r="2.2"/><circle cx="22" cy="82" r="2.2"/><circle cx="22" cy="108" r="2.2"/></g>
+    <g class="body" font-size="12.2"><text x="36" y="60">stdout = protocol frames only; all logs on stderr</text><text x="36" y="86">Python 3.14 floor enforced before any scrapling import (exit 78)</text><text x="36" y="112">write methods need allowWriteMethods + double gate on both sides</text></g>
+  </g>
+  <g transform="translate(604 476)">
+    <rect width="520" height="144" rx="18" class="panel"/><text x="20" y="32" class="heading" fill="#f7ad31">MCP SURFACE GUARDS</text>
+    <g fill-opacity=".8" aria-hidden="true"><circle cx="22" cy="56" r="2.2"/><circle cx="22" cy="82" r="2.2"/><circle cx="22" cy="108" r="2.2"/></g>
+    <g class="body" font-size="12.2"><text x="36" y="60">non-loopback bind without token refuses to listen</text><text x="36" y="86">no DSH_SCRAPLING_MCP_TOKEN → unauthenticated notice on stderr</text><text x="36" y="112">visible tool count follows the resolved interpreter</text></g>
+  </g>
+  <g transform="translate(56 644)"><rect width="1068" height="52" rx="14" class="soft"/><rect x="12" y="12" width="3" height="28" rx="1.5" fill="url(#dsh-db-accent)"/><text x="28" y="31" font-size="13.5" class="body">Python floor is 3.14 (exit 78 below it, checked before any scrapling import); stdout carries protocol frames only — logs go to stderr.</text></g>
+</svg>

@@ -70,7 +70,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - 版本：伞根 catalog 4.6.7（`package.json` 写作 `catalog:`）
 
 `bin/dsh-scrapling.mjs` 由 `build-cli.mjs` 用 rolldown 打成单文件、只外置 `node:` 内置模块，
-因此 zod 的实现被内联进该产物；host 侧的 `client.js` 按宿主 `PLATFORM_MODULES` 外置 zod。
+因此 zod 的实现被内联进该产物；`client.js` 按宿主 `PLATFORM_MODULES` 外置 zod。
 所以 zod 既是运行期依赖，也是 CLI 产物里的一份第三方代码，此处保留其版权与许可声明。
 
 ## CLI 单文件产物内联的 ipaddr.js
@@ -111,13 +111,13 @@ THE SOFTWARE.
 - 上游项目：`Scrapling`
 - 上游仓库：https://github.com/D4Vinci/Scrapling
 - 上游许可：BSD 3-Clause，Copyright (c) 2024 Karim Shoair
-- 验证版本：0.5
+- 验证版本：0.5.2
 
 本包**使用**而非**包含**以下接口：
 
 | 接口 | 用途 |
 | --- | --- |
-| `Fetcher` / `StealthyFetcher` / `FetcherSession` / `StealthySession` / `Selector` / `Spider` / `SessionManager` | 各工具的抓取与抽取实现 |
+| `Fetcher` / `StealthyFetcher` / `FetcherSession` / `StealthySession` / `RemoteSession` / `Selector` / `Spider` / `SessionManager` | 各工具的抓取与抽取实现 |
 | `Convertor._strip_noise_tags`、`Convertor._sanitize_for_ai` | 反注入清洗；`html` 路径的输出不再是字节级原始文档，代价在此 |
 
 这些都不是稳定 API 面。README 把 Scrapling 版本上界钉在 `0.6` 之前，正是为了守住这一组接口：
@@ -130,15 +130,15 @@ THE SOFTWARE.
 | 依赖 | 版本 | 许可 | 引入方 |
 | --- | --- | --- | --- |
 | `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.3.1） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
-| `scrapling` | 0.5.1 | BSD-3-Clause | Python sidecar |
+| `scrapling` | 0.5.2 | BSD-3-Clause | Python sidecar |
 | `pypdf` | 7.2.0 | BSD-3-Clause | 可选 `documents` 能力包的 PDF 文本读取 |
 | `browserforge` | 1.2.4 | MIT | Scrapling 静态抓取的浏览器头生成 |
-| `apify-fingerprint-datapoints` | 0.15.0 | Apache-2.0 | browserforge 的指纹数据 |
-| `playwright` | 1.64.1 | Apache-2.0（Microsoft） | 网络守卫 |
-| `patchright` | 1.64.2 | Apache-2.0（Microsoft，patch 由 Kaliiiiiiiiii-Vinyzu 提供） | 浏览器渲染与网络守卫 |
+| `apify-fingerprint-datapoints` | 0.16.0 | Apache-2.0 | browserforge 的指纹数据 |
+| `playwright` | 1.65.2 | Apache-2.0（Microsoft） | 网络守卫 |
+| `patchright` | 1.64.4 | Apache-2.0（Microsoft，patch 由 Kaliiiiiiiiii-Vinyzu 提供） | 浏览器渲染与网络守卫 |
 | `@modelcontextprotocol/sdk` | 1.32.2 | MIT | `lib/mcp-server.ts` 的 MCP server 实现 |
 | `ipaddr.js` | 2.5.0 | MIT | Host 侧 URL 策略的地址分类；CLI 单文件产物也内联了它 |
-| `fs-native-extensions` | 1.5.4 | Apache-2.0 | `lib/installer.ts` 的安装锁：OS 级 `flock`/`LockFileEx` 互斥，进程退出自动释放 |
+| `fs-native-extensions` | 1.5.5 | Apache-2.0 | `lib/installer.ts` 的安装锁：OS 级 `flock`/`LockFileEx` 互斥，进程退出自动释放 |
 | `zod` | catalog（伞根 4.6.7） | MIT | Host 侧 `lib/runtime.ts` / `lib/sidecar.ts` 的形状校验走本包 dependencies 里的 zod；设置卡 `src/runtime-reader.ts`、`src/settings-card.ts` 的 strict codec 由宿主 `PLATFORM_MODULES` 提供；CLI 单文件产物内联 |
 
 其余随 venv 安装的固定版本（含 `click`、`protego`、`curl_cffi`、`lxml` 等）见
@@ -163,12 +163,39 @@ THE SOFTWARE.
 `patchright` 是 Playwright 的补丁分支，与 `playwright` 并存安装：两者是不同的 Python 包，
 本包按能力探测判断浏览器抓取能不能用。
 
-dsh 宿主族包里本仓声明为 peer 的有 `@deepseek-ai/dsh`、`@deepseek-ai/dsh-error`、
-`@deepseek-ai/dsh-fs-patch`、`@deepseek-ai/dsh-output-retention`、`@deepseek-ai/dsh-tools`、
-`@deepseek-ai/dsh-typert-protocol`、`@deepseek-ai/dsh-web` 与 `@deepseek-ai/schemastery`，
-由宿主提供、不随本包分发。产物里 `host.js` 运行期按值 import 的是六枚：
-`@deepseek-ai/dsh-error`、`@deepseek-ai/dsh-output-retention`、`@deepseek-ai/dsh-tools`、
+## Peer dependencies supplied by the host
+
+这些包由 dsh 宿主提供，不随本包分发；范围与 `package.json` 的 `peerDependencies` 逐项一致。
+
+| 包 | 声明范围 |
+| --- | --- |
+| `@deepseek-ai/dsh` | ^0.2.3-alpha.3 |
+| `@deepseek-ai/dsh-error` | ^0.2.3-alpha.3 |
+| `@deepseek-ai/dsh-output-retention` | ^0.2.3-alpha.3 |
+| `@deepseek-ai/dsh-tools` | ^0.2.3-alpha.3 |
+| `@deepseek-ai/dsh-typert-protocol` | ^0.2.3-alpha.3 |
+| `@deepseek-ai/dsh-web` | ^0.2.3-alpha.3 |
+| `@deepseek-ai/schemastery` | ^3.20.0-alpha.2 |
+| `react` | ^19.3.1 |
+| `react-dom` | ^19.3.1 |
+
+产物里 `host.js` 运行期按值 import 的是六枚：`@deepseek-ai/dsh-error`、
+`@deepseek-ai/dsh-output-retention`、`@deepseek-ai/dsh-tools`、
 `@deepseek-ai/dsh-typert-protocol`、`@deepseek-ai/dsh-web` 与 `@deepseek-ai/schemastery`；
-`@deepseek-ai/dsh` 与 `@deepseek-ai/dsh-fs-patch` 只用于类型与装载契约，`client.js` 只外置
-`react` 与 `zod`。其余 `@deepseek-ai/*` 是本仓 devDependencies，只用于类型检查与客户端构建，
-产物里没有对它们的运行期 import。
+`@deepseek-ai/dsh` 只用于类型与装载契约。其余 `@deepseek-ai/*` 是本仓 devDependencies，
+只用于类型检查与客户端构建，产物里没有对它们的运行期 import。
+
+## Client externals
+
+`client.js` 的外置清单与 `build-client.mjs` 的 `CLIENT_EXTERNALS` 逐项一致：
+
+| 说明符 | 供应方 |
+| --- | --- |
+| `react` | 宿主 `PLATFORM_MODULES` |
+| `react/jsx-runtime` | 宿主 `PLATFORM_MODULES` |
+| `react-dom` | 宿主 `PLATFORM_MODULES` |
+| `react-dom/client` | 宿主 `PLATFORM_MODULES` |
+| `zod` | 宿主 `PLATFORM_MODULES` |
+| `@jayyuen66/dsh-plugin-shared/client` | `cordis.patch.yml` 插入的固定 id `dsh-plugin-shared` 供应行 |
+
+shared 只外置精确的 `/client` 子路径；其余 shared 子路径仍由构建器内联。

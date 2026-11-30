@@ -48,12 +48,48 @@ import { managedPythonPath, runtimeManifest } from "../lib/runtime.ts";
 
 // 还原阶段的 rename 会被单独打开：只有「从 .tmp/venv-previous-* 出发」的那一次失败，
 // 其余文件操作全走真实实现。判的是「还原失败时旧 venv 不被收尾清理删掉」。
-const renameGate = vi.hoisted(() => ({ failRestore: false, failCopy: false }));
+const renameGate = vi.hoisted(() => ({ failRestore: false, failCopy: false, failPromote: false }));
+const fsGate = vi.hoisted(() => ({
+  failRm: "",
+  failStat: "",
+  failRead: "",
+  failWrite: "",
+}));
+const COPY_FAILURE = "simulated copy failure";
 const documentsReaddirGate = vi.hoisted(() => ({ fail: false }));
+
+function matchesPath(value: unknown, part: string): boolean {
+  return typeof value === "string" && value.includes(part);
+}
+
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    rm: async (...args: Parameters<typeof actual.rm>) => {
+      if (fsGate.failRm !== "" && matchesPath(args[0], fsGate.failRm)) {
+        throw new Error("simulated rm failure");
+      }
+      return actual.rm(...args);
+    },
+    stat: async (...args: Parameters<typeof actual.stat>) => {
+      if (fsGate.failStat !== "" && matchesPath(args[0], fsGate.failStat)) {
+        throw new Error("simulated stat failure");
+      }
+      return actual.stat(...args);
+    },
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      if (fsGate.failRead !== "" && matchesPath(args[0], fsGate.failRead)) {
+        throw new Error("simulated read failure");
+      }
+      return actual.readFile(...args);
+    },
+    writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+      if (fsGate.failWrite !== "" && matchesPath(args[0], fsGate.failWrite)) {
+        throw new Error("simulated write failure");
+      }
+      return actual.writeFile(...args);
+    },
     readdir: async (...args: Parameters<typeof actual.readdir>) => {
       if (documentsReaddirGate.fail && String(args[0]).endsWith(path.join("runtime", "venv"))) {
         throw new Error("simulated documents readdir failure");
@@ -75,7 +111,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         const staging = String(to);
         await actual.mkdir(staging, { recursive: true });
         await actual.writeFile(path.join(staging, "half-copied-python"), "partial\n");
-        throw new Error("simulated copy failure");
+        throw new Error(COPY_FAILURE);
       }
       await actual.cp(from, to, options);
     },
@@ -85,6 +121,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ) => {
       if (renameGate.failRestore && String(from).includes("venv-previous-")) {
         throw new Error("simulated restore failure");
+      }
+      if (renameGate.failPromote && String(from).includes(".new-")) {
+        throw new Error("simulated promote failure");
       }
       await actual.rename(from, to);
     },
@@ -125,6 +164,8 @@ const STORAGE_DB = "elements_storage.db";
 const CHROMIUM_DIR = "chromium-1";
 const CHROME_MAC = "chrome-mac";
 const ASSET_URL = "https://example.invalid/asset";
+const ARCHIVE_NAME = "python.tar.gz";
+const NEW_PYTHON = "new-python\n";
 const DOCUMENTS_REQUIREMENTS_FILE = "documents-requirements.txt";
 const DOCUMENTS_MARKER = "pypdf-7.2.0.dist-info";
 const PYTHON_VERSION_DIR = "python3.14";
@@ -132,6 +173,10 @@ const DOCUMENTS_SITE = path.join("lib", PYTHON_VERSION_DIR, "site-packages");
 const DOCUMENTS_REQUIREMENTS =
   "pypdf==7.2.0 --hash=sha256:5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1\n";
 const INSTALL_LOCK = "install.lock";
+const REPLACEMENT_JOURNAL = ".replacement.json";
+const OLD_PYTHON = "old-python\n";
+const BACKUP_FIXTURE = "python-previous-fixture";
+const STAGING_FIXTURE = "python-staging-fixture";
 const OLD_MARKER = "old-marker";
 const OLD_MARKER_BODY = "still installed\n";
 
@@ -149,6 +194,7 @@ const missingCurlRun: RunStep = async () => ({
   stdout: "",
   stderr: "spawn curl ENOENT",
 });
+const curlTooLargeRun: RunStep = async () => ({ code: 63, stdout: "", stderr: "" });
 
 /**
  * 关掉测试用的 HTTP 服务并等到句柄真的释放。
@@ -186,8 +232,29 @@ function writePackState(dataDir: string, packs: unknown): void {
   writeFileSync(path.join(dataDir, "runtime", STATE_FILE), JSON.stringify({ packs }));
 }
 
+/** 造一份中断后的替换日志；路径相对 runtime/，与生产恢复协议一致。 */
+function writeReplacementJournal(
+  dataDir: string,
+  paths: { target: string; backup: string; staging: string },
+  phase: "prepared" | "promoted" = "prepared",
+): void {
+  const runtimeDir = path.join(dataDir, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+  writeFileSync(
+    path.join(runtimeDir, REPLACEMENT_JOURNAL),
+    JSON.stringify({ version: 1, ...paths, phase }),
+  );
+}
+
 function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
+}
+
+/** 新的 InstallerIO 契约：把夹具字节直接写到调用方给出的目标文件。 */
+function downloadTo(bytes: Uint8Array): InstallerIO["download"] {
+  return async (_url, destination) => {
+    await writeFile(destination, bytes);
+  };
 }
 
 function installableAsset(): typeof runtimeManifest.darwinArm64 {
@@ -195,15 +262,46 @@ function installableAsset(): typeof runtimeManifest.darwinArm64 {
   return { ...runtimeManifest.darwinArm64, sha256: sha256(bytes) };
 }
 
+function pythonTarget(dataDir: string): string {
+  return path.dirname(path.dirname(managedPythonPath(dataDir)));
+}
+
+function preparedJournal(dataDir: string, phase: "prepared" | "promoted"): void {
+  const runtimeDir = path.join(dataDir, "runtime");
+  const backup = path.join(runtimeDir, ".tmp", BACKUP_FIXTURE);
+  const staging = path.join(runtimeDir, ".tmp", STAGING_FIXTURE);
+  mkdirSync(path.join(backup, "bin"), { recursive: true });
+  writeFileSync(path.join(backup, "bin", "python3"), OLD_PYTHON, { mode: 0o755 });
+  mkdirSync(staging, { recursive: true });
+  writeReplacementJournal(
+    dataDir,
+    {
+      target: path.relative(runtimeDir, pythonTarget(dataDir)),
+      backup: path.relative(runtimeDir, backup),
+      staging: path.relative(runtimeDir, staging),
+    },
+    phase,
+  );
+}
+
 function fakeIO(overrides: Partial<InstallerIO> = {}): InstallerIO {
   return {
-    download: async () => new Uint8Array(),
+    download: downloadTo(new Uint8Array()),
     extract: async () => {
       await Promise.resolve();
     },
     spawn: async () => ({ code: 0, stdout: "", stderr: "" }),
     ...overrides,
   };
+}
+
+function pythonIO(): InstallerIO {
+  return fakeIO({
+    download: downloadTo(new TextEncoder().encode("archive")),
+    extract: async (_archive, destination) => {
+      await stagePythonBin(destination);
+    },
+  });
 }
 
 function markDocumentsInstall(argv: readonly string[]): void {
@@ -255,7 +353,7 @@ function browserSpawner(): InstallerIO["spawn"] {
  * 下面两条用例钉的是 curl 的旗标组合（`--fail` 不吞 200、503 报 INSTALL_NETWORK），而
  * `createCurlDownloader` 在 curl 非零时退回 fetch：没有 curl 的机器上这两条走的是 fetch
  * 分支，断言照样绿而 curl 一次没跑。curl 缺不缺不是这条用例的判据，静默换路才是。
- * 四个分支本身由 `describe("createCurlDownloader")` 用假 runner 逐条钉住。
+ * 分支本身由 `describe("createCurlDownloader")` 用假 runner 逐条钉住。
  *
  * @param io - 用哪一份 IO 去问
  */
@@ -270,11 +368,12 @@ describe("defaultInstallerIO", () => {
     drainCreatedDirs();
   });
 
-  it("download 走系统 curl 成功读回字节", async () => {
+  it("download 走系统 curl 直接写入目标文件", async () => {
     // 真起一次本地 HTTP 服务：这一条钉的是旗标组合本身（--fail 不吞 200、--location
     // 不破坏本地回显），假 runner 的那组测不到它。
     await expectCurlAvailable(defaultInstallerIO);
     const bytes = new TextEncoder().encode("payload");
+    const destination = path.join(tempDir(), "asset.bin");
     const server = http.createServer((_request, response) => {
       response.writeHead(200, { "content-type": "application/octet-stream" });
       response.end(bytes);
@@ -283,10 +382,12 @@ describe("defaultInstallerIO", () => {
     await once(server, "listening");
     try {
       const { port } = server.address() as AddressInfo;
-      const downloaded = await defaultInstallerIO.download(
+      await defaultInstallerIO.download(
         `http://127.0.0.1:${String(port)}/asset`,
+        destination,
+        bytes.length,
       );
-      expect(Buffer.from(downloaded).equals(Buffer.from(bytes))).toBe(true);
+      expect(Buffer.from(readFileSync(destination)).equals(Buffer.from(bytes))).toBe(true);
     } finally {
       await closeHttpServer(server);
     }
@@ -294,6 +395,7 @@ describe("defaultInstallerIO", () => {
 
   it("download 遇 HTTP 错误报 INSTALL_NETWORK", async () => {
     await expectCurlAvailable(defaultInstallerIO);
+    const destination = path.join(tempDir(), "asset.bin");
     const server = http.createServer((_request, response) => {
       response.writeHead(503);
       response.end();
@@ -303,9 +405,10 @@ describe("defaultInstallerIO", () => {
     try {
       const { port } = server.address() as AddressInfo;
       const error = await defaultInstallerIO
-        .download(`http://127.0.0.1:${String(port)}/asset`)
+        .download(`http://127.0.0.1:${String(port)}/asset`, destination, 1024)
         .catch((error_: unknown) => error_);
       expect((error as InstallError).code).toBe("INSTALL_NETWORK");
+      expect(existsSync(destination)).toBe(false);
     } finally {
       await closeHttpServer(server);
     }
@@ -400,50 +503,66 @@ describe("createCurlDownloader", () => {
     drainCreatedDirs();
   });
 
-  it("curl 成功时读回文件字节并清掉临时文件", async () => {
+  it("curl 成功时直接写入目标文件", async () => {
     const bytes = new Uint8Array([1, 2, 3]);
-    let written = "";
+    const destination = path.join(tempDir(), "asset.bin");
     const runStep: RunStep = async (argv) => {
-      written = argv[argv.indexOf("--output") + 1] ?? "";
-      writeFileSync(written, bytes);
+      const output = argv[argv.indexOf("--output") + 1] ?? "";
+      expect(output).toBe(destination);
+      expect(argv[argv.indexOf("--max-filesize") + 1]).toBe("3");
+      writeFileSync(output, bytes);
       return { code: 0, stdout: "", stderr: "" };
     };
-    const downloaded = await createCurlDownloader(runStep)(ASSET_URL);
-    expect(Buffer.from(downloaded).equals(Buffer.from(bytes))).toBe(true);
-    expect(existsSync(written)).toBe(false);
+    await createCurlDownloader(runStep)(ASSET_URL, destination, bytes.length);
+    expect(Buffer.from(readFileSync(destination)).equals(Buffer.from(bytes))).toBe(true);
   });
 
   it("curl 退非零报 INSTALL_NETWORK，不再改走 fetch", async () => {
     const fetchSpy = vi.fn<typeof fetch>();
     vi.stubGlobal("fetch", fetchSpy);
-    const error = await createCurlDownloader(failedCurlRun)(ASSET_URL).catch(
+    const destination = path.join(tempDir(), "asset.bin");
+    const error = await createCurlDownloader(failedCurlRun)(ASSET_URL, destination, 1024).catch(
       (error_: unknown) => error_,
     );
     expect((error as InstallError).code).toBe("INSTALL_NETWORK");
     expect(fetchSpy).not.toHaveBeenCalled();
+    expect(existsSync(destination)).toBe(false);
   });
 
-  it("curl 不在（spawn 失败）时退回 fetch", async () => {
+  it("curl 不在（spawn 失败）时退回 fetch 并写文件", async () => {
     const bytes = new Uint8Array([9]);
+    const destination = path.join(tempDir(), "asset.bin");
     vi.stubGlobal("fetch", async () => new Response(bytes, { status: 200 }));
-    const downloaded = await createCurlDownloader(missingCurlRun)(ASSET_URL);
-    expect(Buffer.from(downloaded).equals(Buffer.from(bytes))).toBe(true);
+    await createCurlDownloader(missingCurlRun)(ASSET_URL, destination, bytes.length);
+    expect(Buffer.from(readFileSync(destination)).equals(Buffer.from(bytes))).toBe(true);
   });
 
   it("curl 不在且 fetch 非 2xx 时报 INSTALL_NETWORK", async () => {
+    const destination = path.join(tempDir(), "asset.bin");
     vi.stubGlobal("fetch", async () => new Response("", { status: 503 }));
-    const error = await createCurlDownloader(missingCurlRun)(ASSET_URL).catch(
+    const error = await createCurlDownloader(missingCurlRun)(ASSET_URL, destination, 1024).catch(
       (error_: unknown) => error_,
     );
     expect((error as InstallError).code).toBe("INSTALL_NETWORK");
     expect((error as Error).message).toContain("503");
+    expect(existsSync(destination)).toBe(false);
+  });
+
+  it("fetch 流超过字节上限时报 INSTALL_ASSET_TOO_LARGE 并删掉半份文件", async () => {
+    const destination = path.join(tempDir(), "asset.bin");
+    vi.stubGlobal("fetch", async () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 }));
+    const error = await createCurlDownloader(missingCurlRun)(ASSET_URL, destination, 3).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as InstallError).code).toBe("INSTALL_ASSET_TOO_LARGE");
+    expect(existsSync(destination)).toBe(false);
   });
 });
 
 describe("installPython", () => {
   it("哈希不符时报 INSTALL_HASH_MISMATCH 且不留临时目录", async () => {
     const dataDir = tempDir();
-    const io = fakeIO({ download: async () => new Uint8Array([1, 2, 3]) });
+    const io = fakeIO({ download: downloadTo(new Uint8Array([1, 2, 3])) });
     const error = await installPython(runtimeManifest.darwinArm64, dataDir, io).catch(
       (error_: unknown) => error_,
     );
@@ -452,13 +571,179 @@ describe("installPython", () => {
     expect(existsSync(path.join(dataDir, "runtime", ".tmp"))).toBe(false);
   });
 
+  it("下载直接落到临时文件，并收到清单的字节上限", async () => {
+    const dataDir = tempDir();
+    const bytes = new TextEncoder().encode("archive");
+    const asset = { ...runtimeManifest.darwinArm64, sha256: sha256(bytes) };
+    const calls: unknown[][] = [];
+    const io = fakeIO({
+      download: async (...args: unknown[]) => {
+        calls.push(args);
+        const [, destination] = args;
+        if (typeof destination === "string") {
+          await writeFile(destination, bytes);
+        }
+      },
+      extract: async (_archive, destination) => {
+        await stagePythonBin(destination);
+      },
+    });
+    await installPython(asset, dataDir, io);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.[0]).toBe(asset.url);
+    expect(calls[0]?.[1]).toContain(".tmp");
+    expect(calls[0]?.[2]).toBe(asset.sizeBytes);
+  });
+
+  it("哈希读取下载文件，不信任 download 的返回值", async () => {
+    const dataDir = tempDir();
+    const bytes = new TextEncoder().encode("archive");
+    const asset = { ...runtimeManifest.darwinArm64, sha256: sha256(bytes) };
+    const io = fakeIO({
+      download: downloadTo(bytes),
+      extract: async (_archive, destination) => {
+        await stagePythonBin(destination);
+      },
+    });
+    await expect(installPython(asset, dataDir, io)).resolves.toMatchObject({
+      pythonPath: managedPythonPath(dataDir),
+    });
+  });
+
+  it("下载文件超过 asset.sizeBytes 时报 INSTALL_ASSET_TOO_LARGE", async () => {
+    const dataDir = tempDir();
+    const bytes = new TextEncoder().encode("12345");
+    const asset = { ...runtimeManifest.darwinArm64, sizeBytes: 4, sha256: sha256(bytes) };
+    const io = fakeIO({
+      download: downloadTo(bytes),
+      extract: async (_archive, destination) => {
+        await stagePythonBin(destination);
+      },
+    });
+    const error = await installPython(asset, dataDir, io).catch((error_: unknown) => error_);
+    expect((error as InstallError).code).toBe("INSTALL_ASSET_TOO_LARGE");
+    expect(existsSync(managedPythonPath(dataDir))).toBe(false);
+  });
+
+  it("替换晋升失败时从 backup 还原旧解释器", async () => {
+    const dataDir = tempDir();
+    const target = path.dirname(path.dirname(managedPythonPath(dataDir)));
+    mkdirSync(path.join(target, "bin"), { recursive: true });
+    writeFileSync(path.join(target, "bin", "python3"), OLD_PYTHON, { mode: 0o755 });
+    const bytes = new TextEncoder().encode("archive");
+    const asset = { ...runtimeManifest.darwinArm64, sha256: sha256(bytes) };
+    const io = fakeIO({
+      download: downloadTo(bytes),
+      extract: async (_archive, destination) => {
+        await stagePythonBin(destination);
+      },
+    });
+    renameGate.failPromote = true;
+    try {
+      const error = await installPython(asset, dataDir, io).catch((error_: unknown) => error_);
+      expect((error as InstallError).code).toBe("INSTALL_FAILED");
+    } finally {
+      renameGate.failPromote = false;
+    }
+    expect(readFileSync(path.join(target, "bin", "python3"), "utf8")).toBe(OLD_PYTHON);
+    expect(existsSync(path.join(dataDir, "runtime", REPLACEMENT_JOURNAL))).toBe(false);
+  });
+
+  it("中断在 backup 就位后时，下一次安装先恢复旧解释器", async () => {
+    const dataDir = tempDir();
+    const target = path.dirname(path.dirname(managedPythonPath(dataDir)));
+    const runtimeDir = path.join(dataDir, "runtime");
+    const backup = path.join(runtimeDir, ".tmp", BACKUP_FIXTURE);
+    const staging = path.join(runtimeDir, ".tmp", STAGING_FIXTURE);
+    mkdirSync(path.join(backup, "bin"), { recursive: true });
+    writeFileSync(path.join(backup, "bin", "python3"), OLD_PYTHON, { mode: 0o755 });
+    mkdirSync(staging, { recursive: true });
+    writeReplacementJournal(dataDir, {
+      target: path.relative(runtimeDir, target),
+      backup: path.relative(runtimeDir, backup),
+      staging: path.relative(runtimeDir, staging),
+    });
+    const download = downloadTo(new Uint8Array([1]));
+    const error = await installPython(
+      runtimeManifest.darwinArm64,
+      dataDir,
+      fakeIO({ download }),
+    ).catch((error_: unknown) => error_);
+    expect((error as InstallError).code).toBe("INSTALL_HASH_MISMATCH");
+    const restoredPython = path.join(target, "bin", "python3");
+    expect(existsSync(restoredPython), "中断恢复应把 backup 还原到托管位置").toBe(true);
+    expect(readFileSync(restoredPython, "utf8")).toBe(OLD_PYTHON);
+    expect(existsSync(backup)).toBe(false);
+    expect(existsSync(staging)).toBe(false);
+    expect(existsSync(path.join(runtimeDir, REPLACEMENT_JOURNAL))).toBe(false);
+  });
+
+  it("中断在晋升后、校验前时按 prepared 日志回滚旧解释器", async () => {
+    const dataDir = tempDir();
+    const target = path.dirname(path.dirname(managedPythonPath(dataDir)));
+    const runtimeDir = path.join(dataDir, "runtime");
+    const backup = path.join(runtimeDir, ".tmp", BACKUP_FIXTURE);
+    mkdirSync(path.join(target, "bin"), { recursive: true });
+    writeFileSync(path.join(target, "bin", "python3"), "unvalidated-new-python\n", {
+      mode: 0o755,
+    });
+    mkdirSync(path.join(backup, "bin"), { recursive: true });
+    writeFileSync(path.join(backup, "bin", "python3"), OLD_PYTHON, { mode: 0o755 });
+    writeReplacementJournal(dataDir, {
+      target: path.relative(runtimeDir, target),
+      backup: path.relative(runtimeDir, backup),
+      staging: path.relative(runtimeDir, path.join(runtimeDir, ".tmp", "missing-staging")),
+    });
+    const download = downloadTo(new Uint8Array([1]));
+    const error = await installPython(
+      runtimeManifest.darwinArm64,
+      dataDir,
+      fakeIO({ download }),
+    ).catch((error_: unknown) => error_);
+    expect((error as InstallError).code).toBe("INSTALL_HASH_MISMATCH");
+    const restoredPython = path.join(target, "bin", "python3");
+    expect(readFileSync(restoredPython, "utf8")).toBe(OLD_PYTHON);
+    expect(existsSync(backup)).toBe(false);
+    expect(existsSync(path.join(runtimeDir, REPLACEMENT_JOURNAL))).toBe(false);
+  });
+
+  it("中断在新目录已晋升时保新目录并清理 backup 与日志", async () => {
+    const dataDir = tempDir();
+    const target = path.dirname(path.dirname(managedPythonPath(dataDir)));
+    const runtimeDir = path.join(dataDir, "runtime");
+    const backup = path.join(runtimeDir, ".tmp", BACKUP_FIXTURE);
+    mkdirSync(path.join(target, "bin"), { recursive: true });
+    writeFileSync(path.join(target, "bin", "python3"), NEW_PYTHON, { mode: 0o755 });
+    mkdirSync(path.join(backup, "bin"), { recursive: true });
+    writeFileSync(path.join(backup, "bin", "python3"), OLD_PYTHON, { mode: 0o755 });
+    writeReplacementJournal(
+      dataDir,
+      {
+        target: path.relative(runtimeDir, target),
+        backup: path.relative(runtimeDir, backup),
+        staging: path.relative(runtimeDir, path.join(runtimeDir, ".tmp", "missing-staging")),
+      },
+      "promoted",
+    );
+    const download = downloadTo(new Uint8Array([1]));
+    const error = await installPython(
+      runtimeManifest.darwinArm64,
+      dataDir,
+      fakeIO({ download }),
+    ).catch((error_: unknown) => error_);
+    expect((error as InstallError).code).toBe("INSTALL_HASH_MISMATCH");
+    expect(readFileSync(path.join(target, "bin", "python3"), "utf8")).toBe(NEW_PYTHON);
+    expect(existsSync(backup)).toBe(false);
+    expect(existsSync(path.join(runtimeDir, REPLACEMENT_JOURNAL))).toBe(false);
+  });
+
   it("校验通过后解压到托管路径", async () => {
     const dataDir = tempDir();
     const bytes = new TextEncoder().encode("archive");
     const asset = { ...runtimeManifest.darwinArm64, sha256: sha256(bytes) };
     let extracted = "";
     const io = fakeIO({
-      download: async () => bytes,
+      download: downloadTo(bytes),
       extract: async (_archive, destination) => {
         extracted = destination;
         await stagePythonBin(destination);
@@ -479,7 +764,7 @@ describe("installPython", () => {
     const bytes = new TextEncoder().encode("archive");
     const asset = { ...runtimeManifest.darwinArm64, sha256: sha256(bytes) };
     const io = fakeIO({
-      download: async () => bytes,
+      download: downloadTo(bytes),
       extract: async (_archive, destination) => {
         const bin = path.join(destination, "bin");
         await mkdir(bin, { recursive: true });
@@ -495,7 +780,7 @@ describe("installPython", () => {
     const bytes = new TextEncoder().encode("archive");
     const asset = { ...runtimeManifest.darwinArm64, sha256: sha256(bytes) };
     const io = fakeIO({
-      download: async () => bytes,
+      download: downloadTo(bytes),
       extract: async (_archive, destination) => {
         const bin = path.join(destination, "python", "bin");
         await mkdir(bin, { recursive: true });
@@ -522,7 +807,7 @@ describe("installPython", () => {
       sha256: sha256(bytes),
     };
     const io = fakeIO({
-      download: async () => bytes,
+      download: downloadTo(bytes),
       extract: async (_archive, destination) => {
         await stagePythonBin(destination);
       },
@@ -540,7 +825,7 @@ describe("installPython", () => {
     const bytes = new TextEncoder().encode("archive");
     const asset = { ...runtimeManifest.darwinArm64, sha256: sha256(bytes) };
     const io = fakeIO({
-      download: async () => bytes,
+      download: downloadTo(bytes),
       extract: async (_archive, destination) => {
         await stagePythonBin(destination);
       },
@@ -548,7 +833,7 @@ describe("installPython", () => {
     renameGate.failCopy = true;
     try {
       const error = await installPython(asset, dataDir, io).catch((error_: unknown) => error_);
-      expect((error as Error).message).toContain("simulated copy failure");
+      expect((error as Error).message).toContain(COPY_FAILURE);
     } finally {
       renameGate.failCopy = false;
     }
@@ -567,7 +852,7 @@ describe("installPython", () => {
     const error = await installPython(
       asset,
       dataDir,
-      fakeIO({ download: async () => bytes }),
+      fakeIO({ download: downloadTo(bytes) }),
     ).catch((error_: unknown) => error_);
     expect((error as InstallError).code).toBe("INSTALL_FAILED");
   });
@@ -579,7 +864,7 @@ describe("installPython", () => {
     const bytes = new TextEncoder().encode("archive");
     const asset = { ...runtimeManifest.darwinArm64, sha256: sha256(bytes) };
     const io = fakeIO({
-      download: async () => bytes,
+      download: downloadTo(bytes),
       extract: async (_archive, destination) => {
         await stagePythonBin(destination);
       },
@@ -612,7 +897,7 @@ describe("installPython", () => {
   function installableIO(): InstallerIO {
     const bytes = new TextEncoder().encode("archive");
     return fakeIO({
-      download: async () => bytes,
+      download: downloadTo(bytes),
       ...usableExtract,
     });
   }
@@ -1212,7 +1497,7 @@ describe("installCore", () => {
       url: "https://example.test/python.tar.gz",
       sha256: sha256(bytes),
     };
-    writeFileSync(path.join(assets, "python.tar.gz"), bytes);
+    writeFileSync(path.join(assets, ARCHIVE_NAME), bytes);
     const io = fakeIO({
       download: async () => {
         throw new Error("offline");
@@ -1590,7 +1875,7 @@ describe("installCapabilityPack", () => {
       repoRoot: requirementsRepoRoot(),
       asset,
       io: fakeIO({
-        download: async () => bytes,
+        download: downloadTo(bytes),
         spawn: venvSpawner(calls, { code: 0, stdout: "", stderr: "" }),
         extract: async (_archive, destination) => {
           await stagePythonBin(destination);
@@ -1678,7 +1963,7 @@ describe("installCapabilityPack", () => {
     const bytes = new TextEncoder().encode("python-archive");
     const asset = { ...runtimeManifest.darwinArm64, sha256: sha256(bytes) };
     const io = fakeIO({
-      download: async () => bytes,
+      download: downloadTo(bytes),
       extract: async (_archive, destination) => {
         await stagePythonBin(destination);
       },
@@ -1843,5 +2128,279 @@ describe("uninstallCapabilityPack", () => {
     });
     expect(result).toBe("uninstalled");
     expect(existsSync(path.join(dataDir, "runtime", "venv"))).toBe(false);
+  });
+});
+
+describe("installer failure boundaries", () => {
+  afterEach(() => {
+    fsGate.failRm = "";
+    fsGate.failStat = "";
+    fsGate.failRead = "";
+    fsGate.failWrite = "";
+    renameGate.failRestore = false;
+    renameGate.failCopy = false;
+    renameGate.failPromote = false;
+    vi.unstubAllGlobals();
+    drainCreatedDirs();
+  });
+
+  it("下载文件读不到时报告 INSTALL_FAILED，而不是当成空归档", async () => {
+    fsGate.failStat = ARCHIVE_NAME;
+    const error = await installPython(installableAsset(), tempDir(), pythonIO()).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as InstallError).code).toBe("INSTALL_FAILED");
+    expect((error as Error).message).toContain("cannot stat");
+  });
+
+  it("fetch 响应头先声明超限时直接拒绝，不读 body", async () => {
+    const destination = path.join(tempDir(), "asset.bin");
+    vi.stubGlobal(
+      "fetch",
+      async () => new Response(null, { status: 200, headers: { "content-length": "99" } }),
+    );
+    const error = await createCurlDownloader(missingCurlRun)(ASSET_URL, destination, 10).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as InstallError).code).toBe("INSTALL_ASSET_TOO_LARGE");
+    expect(existsSync(destination)).toBe(false);
+  });
+
+  it("fetch 空 body 落成空文件并通过大小复核", async () => {
+    const destination = path.join(tempDir(), "asset.bin");
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 200 }));
+    await createCurlDownloader(missingCurlRun)(ASSET_URL, destination, 10);
+    expect(readFileSync(destination).byteLength).toBe(0);
+  });
+
+  it("curl 的 63 退出码映射成资产超限", async () => {
+    const destination = path.join(tempDir(), "asset.bin");
+    const error = await createCurlDownloader(curlTooLargeRun)(ASSET_URL, destination, 10).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as InstallError).code).toBe("INSTALL_ASSET_TOO_LARGE");
+  });
+
+  it("下载失败后的清理失败不覆盖原始网络错误", async () => {
+    const destination = path.join(tempDir(), "asset.bin");
+    fsGate.failRm = "asset.bin";
+    const error = await createCurlDownloader(failedCurlRun)(ASSET_URL, destination, 10).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as InstallError).code).toBe("INSTALL_NETWORK");
+  });
+
+  it("替换日志路径越界时报 INSTALL_STATE_CORRUPT", async () => {
+    const dataDir = tempDir();
+    const runtimeDir = path.join(dataDir, "runtime");
+    writeReplacementJournal(dataDir, {
+      target: "../outside",
+      backup: path.relative(runtimeDir, path.join(runtimeDir, ".tmp", BACKUP_FIXTURE)),
+      staging: path.relative(runtimeDir, path.join(runtimeDir, ".tmp", STAGING_FIXTURE)),
+    });
+    const error = await installPython(installableAsset(), dataDir, pythonIO()).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as InstallError).code).toBe("INSTALL_STATE_CORRUPT");
+  });
+
+  it("替换日志读不到时报 INSTALL_STATE_CORRUPT", async () => {
+    fsGate.failRead = REPLACEMENT_JOURNAL;
+    const error = await installPython(installableAsset(), tempDir(), pythonIO()).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as InstallError).code).toBe("INSTALL_STATE_CORRUPT");
+  });
+
+  it.each(["{ half", JSON.stringify({ version: 1 })])(
+    "替换日志坏 JSON 或坏形状时报 INSTALL_STATE_CORRUPT：%s",
+    async (broken) => {
+      const dataDir = tempDir();
+      const runtimeDir = path.join(dataDir, "runtime");
+      mkdirSync(runtimeDir, { recursive: true });
+      writeFileSync(path.join(runtimeDir, REPLACEMENT_JOURNAL), broken);
+      const error = await installPython(installableAsset(), dataDir, pythonIO()).catch(
+        (error_: unknown) => error_,
+      );
+      expect((error as InstallError).code).toBe("INSTALL_STATE_CORRUPT");
+    },
+  );
+
+  it("恢复旧目录时目标清理失败仍保留可恢复错误", async () => {
+    const dataDir = tempDir();
+    preparedJournal(dataDir, "prepared");
+    mkdirSync(path.join(pythonTarget(dataDir), "bin"), { recursive: true });
+    writeFileSync(path.join(pythonTarget(dataDir), "bin", "python3"), NEW_PYTHON, {
+      mode: 0o755,
+    });
+    fsGate.failRm = pythonTarget(dataDir);
+    const error = await installPython(installableAsset(), dataDir, pythonIO()).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as InstallError).code).toBe("INSTALL_FAILED");
+    expect(existsSync(path.join(dataDir, "runtime", REPLACEMENT_JOURNAL))).toBe(true);
+  });
+
+  it("恢复旧目录时暂存清理失败不阻止还原", async () => {
+    const dataDir = tempDir();
+    preparedJournal(dataDir, "prepared");
+    fsGate.failRm = STAGING_FIXTURE;
+    const error = await installPython(runtimeManifest.darwinArm64, dataDir, pythonIO()).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as InstallError).code).toBe("INSTALL_HASH_MISMATCH");
+    expect(readFileSync(managedPythonPath(dataDir), "utf8")).toBe(OLD_PYTHON);
+  });
+
+  it("已晋升目录的清理失败不撤掉新目录", async () => {
+    const dataDir = tempDir();
+    preparedJournal(dataDir, "promoted");
+    fsGate.failRm = ".tmp";
+    await expect(installPython(installableAsset(), dataDir, pythonIO())).resolves.toMatchObject({
+      pythonPath: managedPythonPath(dataDir),
+    });
+    expect(existsSync(path.join(dataDir, "runtime", REPLACEMENT_JOURNAL))).toBe(true);
+  });
+
+  it("已晋升且目标在场时，暂存与备份清理失败都只是尽力清理", async () => {
+    const dataDir = tempDir();
+    preparedJournal(dataDir, "promoted");
+    mkdirSync(path.join(pythonTarget(dataDir), "bin"), { recursive: true });
+    writeFileSync(path.join(pythonTarget(dataDir), "bin", "python3"), NEW_PYTHON, { mode: 0o755 });
+    fsGate.failRm = ".tmp";
+    const error = await installPython(runtimeManifest.darwinArm64, dataDir, pythonIO()).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as InstallError).code).toBe("INSTALL_HASH_MISMATCH");
+    expect(readFileSync(managedPythonPath(dataDir), "utf8")).toBe(NEW_PYTHON);
+    expect(existsSync(path.join(dataDir, "runtime", REPLACEMENT_JOURNAL))).toBe(false);
+  });
+
+  it("晋升前失败且没有旧目录时走无回滚分支", async () => {
+    const dataDir = tempDir();
+    renameGate.failPromote = true;
+    const error = await installPython(installableAsset(), dataDir, pythonIO()).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as InstallError).code).toBe("INSTALL_FAILED");
+  });
+
+  it("已晋升日志没有 backup 时只清暂存与日志", async () => {
+    const dataDir = tempDir();
+    const runtimeDir = path.join(dataDir, "runtime");
+    const staging = path.join(runtimeDir, ".tmp", STAGING_FIXTURE);
+    mkdirSync(staging, { recursive: true });
+    writeReplacementJournal(
+      dataDir,
+      {
+        target: path.relative(runtimeDir, pythonTarget(dataDir)),
+        backup: path.relative(runtimeDir, path.join(runtimeDir, ".tmp", "missing-backup")),
+        staging: path.relative(runtimeDir, staging),
+      },
+      "promoted",
+    );
+    const error = await installPython(runtimeManifest.darwinArm64, dataDir, pythonIO()).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as InstallError).code).toBe("INSTALL_HASH_MISMATCH");
+  });
+
+  it("替换日志临时文件清理失败不破坏成功安装", async () => {
+    const dataDir = tempDir();
+    fsGate.failRm = `${REPLACEMENT_JOURNAL}.`;
+    await expect(installPython(installableAsset(), dataDir, pythonIO())).resolves.toMatchObject({
+      pythonPath: managedPythonPath(dataDir),
+    });
+  });
+
+  it("回滚后日志清理失败仍保留旧解释器", async () => {
+    const dataDir = tempDir();
+    const target = pythonTarget(dataDir);
+    mkdirSync(path.join(target, "bin"), { recursive: true });
+    writeFileSync(path.join(target, "bin", "python3"), OLD_PYTHON, { mode: 0o755 });
+    fsGate.failRm = REPLACEMENT_JOURNAL;
+    renameGate.failPromote = true;
+    const error = await installPython(installableAsset(), dataDir, pythonIO()).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as InstallError).code).toBe("INSTALL_FAILED");
+    expect(readFileSync(managedPythonPath(dataDir), "utf8")).toBe(OLD_PYTHON);
+  });
+
+  it("回滚时目标清理失败不妨碍 backup 还原", async () => {
+    const dataDir = tempDir();
+    const target = pythonTarget(dataDir);
+    mkdirSync(path.join(target, "bin"), { recursive: true });
+    writeFileSync(path.join(target, "bin", "python3"), OLD_PYTHON, { mode: 0o755 });
+    fsGate.failRm = target;
+    renameGate.failPromote = true;
+    const error = await installPython(installableAsset(), dataDir, pythonIO()).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as InstallError).code).toBe("INSTALL_FAILED");
+    expect(readFileSync(managedPythonPath(dataDir), "utf8")).toBe(OLD_PYTHON);
+  });
+
+  it("晋升后校验失败且清理失败时仍报 INSTALL_FAILED", async () => {
+    const dataDir = tempDir();
+    fsGate.failRm = pythonTarget(dataDir);
+    const bytes = new TextEncoder().encode("archive");
+    const io = fakeIO({ download: downloadTo(bytes) });
+    const error = await installPython(installableAsset(), dataDir, io).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as InstallError).code).toBe("INSTALL_FAILED");
+  });
+
+  it("旧备份清理失败时保留替换日志供下次收尾", async () => {
+    const dataDir = tempDir();
+    const target = pythonTarget(dataDir);
+    mkdirSync(path.join(target, "bin"), { recursive: true });
+    writeFileSync(path.join(target, "bin", "python3"), OLD_PYTHON, { mode: 0o755 });
+    fsGate.failRm = "previous-";
+    await installPython(installableAsset(), dataDir, pythonIO());
+    expect(existsSync(path.join(dataDir, "runtime", REPLACEMENT_JOURNAL))).toBe(true);
+  });
+
+  it("成功替换后的日志清理失败不把成功改报成失败", async () => {
+    const dataDir = tempDir();
+    fsGate.failRm = REPLACEMENT_JOURNAL;
+    await installPython(installableAsset(), dataDir, pythonIO());
+    expect(existsSync(managedPythonPath(dataDir))).toBe(true);
+  });
+
+  it("离线归档超过清单上限时报 INSTALL_ASSET_TOO_LARGE", async () => {
+    const dataDir = tempDir();
+    const assets = tempDir();
+    const asset = { ...installableAsset(), sizeBytes: 1 };
+    const name = path.basename(new URL(asset.url).pathname);
+    writeFileSync(path.join(assets, name), "too large");
+    const error = await installPython(asset, dataDir, pythonIO(), assets).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as InstallError).code).toBe("INSTALL_ASSET_TOO_LARGE");
+  });
+
+  it("拷贝失败后的暂存清理失败不覆盖拷贝错误", async () => {
+    renameGate.failCopy = true;
+    fsGate.failRm = ".new-";
+    const error = await installPython(installableAsset(), tempDir(), pythonIO()).catch(
+      (error_: unknown) => error_,
+    );
+    expect((error as Error).message).toContain(COPY_FAILURE);
+  });
+
+  it("core 安装的暂存清理失败不把成功改报成失败", async () => {
+    fsGate.failRm = "venv-";
+    const spawner = venvSpawner([], { code: 0, stdout: "", stderr: "" });
+    const io = fakeIO({ spawn: spawner });
+    await expect(
+      installCore({
+        pythonPath: MANAGED_PYTHON,
+        dataDir: tempDir(),
+        repoRoot: requirementsRepoRoot(),
+        io,
+      }),
+    ).resolves.toBeUndefined();
   });
 });

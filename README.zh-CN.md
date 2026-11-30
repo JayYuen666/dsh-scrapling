@@ -63,7 +63,7 @@ dsh 自带 `web_fetch` 与 `web_search`。内置 `web_fetch` 刻意朴素：纯 
 - **结构化抽取**——CSS/XPath 选择，返回数据而不是一整墙 Markdown。
 - **选择器自愈**——Scrapling 的 `adaptive` 模式在站点改版后重新定位元素：类名改了之后原来返回 `None` 的选择器，开着 `adaptive` 就能找回来。
 
-一切跑在**一个长活 Python 进程**上。这不是优化锦囊：Scrapling 的会话类要保 cookie，浏览器引擎要保页面池，`adaptive` 要保 SQLite 指纹库——每次调用起一个进程等于把这些全丢掉。工具是**条件注册**的：插件在启动时探测环境真能撑起什么、只注册真能跑的那些，模型不会为一枚注定失败的工具白烧一轮。每个工具的结果行都经官方 tool-call 视图槽渲染。`scrapling_answer` 是唯一要**再花一次模型调用**的工具。
+一切跑在**一个长活 Python 进程**上——要的就是这份持久，不是优化锦囊：每次调用起一个进程，丢掉的正是让第二次调用更省的那几样（cookie、页面池、指纹库）。工具是**条件注册**的：环境撑不起的根本不注册，模型不会为一枚注定失败的工具白烧一轮。每个工具的结果行都经官方 tool-call 视图槽渲染。`scrapling_answer` 是唯一要**再花一次模型调用**的工具。
 
 ## 安装
 
@@ -83,11 +83,13 @@ python -m patchright install chromium
 ```
 
 - **为什么是 `rag` 不是 `fetchers`：** `rag` 是 `fetchers` 加 `markdownify`，而默认抽取形态就是 `markdown`——只装 `fetchers` 时第一次抓取会在 Markdown 转换处抛 `ModuleNotFoundError`。
-- **版本范围：** 对照 Scrapling **0.5.1** 开发并验证，途经的接口不是稳定 API 面（`Selector`、`Spider`、`SessionManager` 与转换器的去噪辅助）。上界钉在 `0.6` 以下。
+- **版本范围：** 对照 Scrapling **0.5.2** 开发并验证，途经的接口不是稳定 API 面（`Selector`、`Spider`、`SessionManager` 与转换器的去噪辅助）。上界钉在 `0.6` 以下。
 - **不用安装器，浏览器引擎就归你管。** 可选 CLI 能装好 macOS arm64 的经验证组合；插件装载时什么都不下载。没有浏览器时它只是不注册依赖浏览器的工具。
 - **`dependencies` 下没有任何 `@deepseek-ai/*`。** 消费 profile 以 `nodeLinker: hoisted` 加 `autoInstallPeers: false` 安装，宿主包在那里会物化成真正的第二份副本，模块级状态与运行中的宿主分家。产物运行期要用的宿主包一律是必需 peer 并保持外部化；`test/publish-manifest.test.ts` 断言没有宿主包正文被打进产物。
 - **产物是 ESM-only 且不入库**——`prepack` 重建，发出去的字节永远是当前源码的产物。
 - 若你的 profile 用 pnpm `overrides` 钉了 `@jayyuen66/dsh-plugin-shared`，钉的版本不得低于本包声明的下限：低一档会装出一份缺名字的副本，宿主启动时报 `N entries did not activate` 加 `does not provide an export named ...`——装得上、永不加载。
+
+- bundle 顺序也会决定这件事：alpha.3 起，多个 bundle 插入同名 `dsh-plugin-shared` 行时，由 `dsh.profile.bundles` 里最靠前且声明该依赖的 bundle 决定加载哪份。请让最终拿到的那份不低于本包声明的版本；混装新旧插件时先统一升级。 本版起的客户端样式表（`meta.stylesheets`）与 `ProgressBar` 需要 shared `0.3.2` 或更晚；`^0.3.1` 的范围只为兼容旧插件，发布与单仓 CI 请以 `0.3.2` 作为实际下限。
 
 ## 能力包（macOS arm64）
 
@@ -99,8 +101,9 @@ dsh-scrapling setup --feature browser --apply
 dsh-scrapling setup --status
 ```
 
-- `core` 装托管 Python 3.14.9、Scrapling 0.5.1 与钉版 wheel；`browser` 加完整 Chromium 构建。`search`、`media`、`documents`、`mcp` 与 `adaptive-redis` 都长在 `core` 的 venv 上：`documents` 加钉版 pypdf 7.2.0，`mcp` 带 `official-mcp` 模式要用的官方 `scrapling-mcp`，`adaptive-redis` 带 `redis` 客户端。设置卡把每个包报成 `ready` / `missing` / `corrupt` / `installing`，并能以后台作业发起同样的安装 / 修复 / 取消。
+- `core` 装托管 Python 3.14.9、Scrapling 0.5.2 与钉版 wheel；`browser` 加完整 Chromium 构建。`search`、`media`、`documents`、`mcp` 与 `adaptive-redis` 都长在 `core` 的 venv 上：`documents` 加钉版 pypdf 7.2.0，`mcp` 带 `official-mcp` 模式要用的官方 `scrapling-mcp`，`adaptive-redis` 带 `redis` 客户端。设置卡把每个包报成 `ready` / `missing` / `corrupt` / `installing`，并能以后台作业发起同样的安装 / 修复 / 取消。
 - `--feature` 默认是干跑；`--apply` 才落笔。`--repair` 原地重装、不动用户数据；`--uninstall <pack> [--purge]` 移除运行时文件。
+- **从旧版插件升级后先修复 `core` 包**（`dsh-scrapling setup --feature core --repair --apply`）：已有 venv 会保留建它时的 Scrapling 版本，而包状态只检查解释器在不在。
 - `--offline <dir>` 全程离线安装（Python 归档 + 带哈希钉版的 `wheels/` 目录）；缺资产报 `INSTALL_OFFLINE_ASSETS`，不会悄悄上线。`setup --status --profile <dir>` 读该 profile 的 `pythonBin` / `dataDir` 并按那个目录报包状态。
 - 只有 **macOS arm64** 验证过。Windows、Linux 与 macOS x64 是 blocked：每个包都报 `blocked`，安装器拒绝猜测资产路径。
 
@@ -148,7 +151,9 @@ dsh-scrapling setup --status
 | `scrapling_crawl` | Scrapling Spider 框架（`content` / `sitemap` / `feed` / `shopify`），跑成作业 | 否 | 串行 |
 | `scrapling_answer` | 任意抓取路径加 `ctx.llm` | `render: true` 时要 | 串行 |
 
-![工具选型：先静态、按需渲染，外加六种特殊情形](docs/images/tool-selection.zh.svg)
+![工具选型：先静态、按需渲染，外加七种特殊情形](docs/images/tool-selection.zh.svg)
+
+![部署形态与边界：三种 integrationMode、解释器五档解析、协议地板与 MCP 面守卫](docs/images/deploy-boundaries.zh.svg)
 
 - **配额。** 最多 8 个打开的会话（其中浏览器会话 3 个）、2 只爬虫在飞、逐页正文按 `*MaxOutputChars` 截顶、协议帧 8 MB、排队帧 16 条。到顶报的是具体错误码（`SESSION_LIMIT` / `CRAWL_BUSY` / `BAD_FRAME`），模型可以据此退避。
 - **`scrapling_crawl` 立即返回作业 id。** `job_list` 看进度、`job_output` 读输出、`job_kill` 叫停；profile 没有作业注册表时它根本不注册。爬虫有墙钟上限（`crawlMaxRuntimeSeconds`）且绝不离开起始域。
@@ -156,7 +161,7 @@ dsh-scrapling setup --status
 
 ### 浏览器会话、ARIA 与拖放
 
-`sessionType=remote` 只在 sidecar 报告支持 `RemoteSession` 且部署配置把 `browserCdpUrl` 设成 `ws://`、`wss://`、`http://` 或 `https://` 端点时出现。它连到一个已在跑的 Chromium 并建隔离上下文；端点是强能力，绝不进模型输入。
+`sessionType=remote` 只在 sidecar 报告支持 `RemoteSession` 且部署配置把 `browserCdpUrl` 设成 `ws://`、`wss://`、`http://` 或 `https://` 端点时出现。它连到一个已在跑的 Chromium 并默认建隔离上下文（部署可显式改为复用该浏览器已有的登录态）；端点是强能力，绝不进模型输入。
 
 `scrapling_session_read` 收 `snapshotType: "text" | "aria"`（默认 `text`）。ARIA 用 Patchright 的 AI 模式无障碍快照，可用 `cssSelector` 收窄。
 
@@ -196,6 +201,8 @@ dsh-scrapling setup --status
 | `native`（默认） | 上面列的 `scrapling_*` 工具 |
 | `mcp` | 不注册原生工具；同一份工具表改经 MCP 提供 |
 | `official-mcp` | 原生工具与自己的 server 都不起；只接官方 `scrapling-mcp`——宿主有 `mcpManager` 时动态注册，否则落 `dsh-mcp-client` 条目。它跑在自己的进程里、用自己的会话，**没有本插件的 URL 闸门** |
+
+`browserExecutablePath` 会以 `SCRAPLING_EXECUTABLE_PATH` 送达本插件自己的 sidecar、动态注册的官方 server，以及 `setup` 生成的条目里的 `env:` 块。手工改过的条目若要用自定义 Chromium，仍需自己设置这个变量。
 
 `mcpToolLoading` 是部署级，默认 `eager`：server 的工具直接进工具列表。定义太大不想每轮都发时设 `on-demand`：提示词里只列裸工具名与描述首行，模型经 `mcp__scrapling__load_tools` 按需加载。加载的工具只进发起调用的那个 agent 的列表；子代理、fork 与恢复的会话从空表开始。该值同时交给动态注册与手工条目作 `toolLoading`；改它要重启，手工条目还得用 `setup --mode <mode> --profile <profileDir> --apply` 重新生成。
 
@@ -243,8 +250,9 @@ dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.2.3-alpha.3
 | `mcpToolLoading` | `eager` | `eager` 直接注册 MCP 工具；`on-demand` 经 `mcp__scrapling__load_tools` 按需加载。改完要重启 |
 | `requestTimeoutSeconds` / `maxUrlLength` | `120` / `2048` | Python 侧单次请求上限；URL 长度上限与内置 fetch 对齐 |
 | `allowWriteMethods` | `false` | 模型能不能改远端状态——见[安全](#安全) |
-| `browserExecutablePath` / `browserInitScript` | `""` | 强能力：把一个文件交给 Chromium 执行，或向每个页面注入一段 JS。只从部署配置来，模型入参到不了 |
+| `browserExecutablePath` / `browserInitScript` | `""` | 强能力：把一个文件交给 Chromium 执行，或向每个页面注入一段 JS。浏览器路径以 `SCRAPLING_EXECUTABLE_PATH` 交付（Scrapling 0.5.2 只从环境变量读它）；留空表示不写这个变量。只从部署配置来，模型入参到不了 |
 | `browserCdpUrl` | `""` | `sessionType=remote` 的 CDP 端点；收 ws/wss/http/https。留空隐藏远程会话 |
+| `browserRemoteReuseLogin` | `false` | remote 会话复用远端浏览器已有的默认 context（登录态、cookie、已开标签页），而不是新建隔离 context。部署级强能力：模型工具会继承那台浏览器当前的登录身份 |
 | `browserRealChrome` / `browserDnsOverHttps` | `false` | 改用本机 Google Chrome；浏览器 DNS 走 DoH（配代理时防 DNS 泄露） |
 | `recordRequests` / `maxRecordedRequests` | `false` / `100` | 会话是否默认记录网络历史，以及每会话保留多少条 |
 | `sessionStateDir` | `""` | Playwright 兼容登录态文件的目录。模型只能给**纯文件名**；留空禁用存取这对工具 |
@@ -280,7 +288,7 @@ dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.2.3-alpha.3
 | 内网目标 / 内部 Git | 用 `proxyBypass` 排除 | 用 `proxyBypass` 排除 |
 | PAC（自动配置脚本） | 不求值；stderr 提示去设 `proxyUrl` | 浏览器按系统设置原生跟随 |
 
-- **代理与合成 DNS 是两个问题。** fake-ip 型代理把所有域名解析进非公共段，闸门本会全拒；闸门自己能认出这类解析器并放宽到已知整段，而私网、回环与链路本地地址在配了代理的机器上照样拒绝。`syntheticDnsRanges` 是给自建池的兜底。
+- **代理与合成 DNS 是两个问题。** fake-ip 型代理把所有域名解析进非公共段，闸门本会全拒；闸门自己能认出这类解析器，但只自动放宽 `198.18.0.0/15`，而私网、回环与链路本地地址在配了代理的机器上照样拒绝。其他段（包括 `100.64.0.0/10`）必须显式写进 `syntheticDnsRanges`。
 - **浏览器会话的代理在 `scrapling_session_open` 时定死**——换代理要新开上下文，等于丢掉会话的 cookie 与登录态。静态会话逐请求决定。
 - **有代理时 WebRTC 泄露一并堵上**（强制 `blockWebrtc`，不经模型输入）。
 - **凭据不进日志也不进能力帧**：代理摘要只回 `scheme://host:port` 加命中的那一档；安装器的 stderr 与下载 URL 走同一道脱敏闸门。

@@ -1,88 +1,70 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 500" font-family="-apple-system,'Segoe UI','Noto Sans','PingFang SC','Microsoft YaHei',sans-serif">
-  <style>
-    .frame { fill: #f6f8fa; stroke: #d0d7de; }
-    .inner { fill: #ffffff; stroke: #d0d7de; }
-    .pill { fill: #658EFF; }
-    .pilltext { fill: #ffffff; font-size: 14px; font-weight: 600; }
-    .arrowline { stroke: #8c959f; stroke-width: 1.6; fill: none; marker-end: url(#head); }
-    .title { fill: #1f2328; font-size: 20px; font-weight: 600; }
-    .head { fill: #1f2328; font-size: 15px; font-weight: 600; }
-    .label { fill: #1f2328; font-size: 13px; font-weight: 600; }
-    .small { fill: #57606a; font-size: 12px; }
-    .toolname { fill: #33529f; font-size: 12.5px; font-weight: 600; }
-    .situation { fill: #1f2328; font-size: 13px; font-weight: 600; }
-    @media (prefers-color-scheme: dark) {
-      .frame { fill: #161b22; stroke: #30363d; }
-      .inner { fill: #0d1117; stroke: #30363d; }
-      .arrowline { stroke: #8b949e; }
-      .title, .head, .situation { fill: #e6edf3; }
-      .small { fill: #8b949e; }
-      .toolname { fill: #7aa2ff; }
-    }
-  </style>
+<svg xmlns="http://www.w3.org/2000/svg" id="dsh-tools" width="1180" height="720" viewBox="0 0 1180 720" xml:lang="zh-CN" role="img" aria-labelledby="dsh-tools-title" aria-describedby="dsh-tools-desc">
+  <title id="dsh-tools-title">DSH 插件 · 工具选型 — 先静态、按需渲染，外加七种特殊情形</title>
+  <desc id="dsh-tools-desc">判据链与情形对照让模型默认不走上重路径。</desc>
   <defs>
-    <marker id="head" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto">
-      <path d="M0,0 L8,4.5 L0,9 z" fill="#8c959f"/>
-    </marker>
+    <linearGradient id="dsh-tools-bg" x2="100%" y2="100%"><stop offset="0" stop-color="#0a1310"/><stop offset="1" stop-color="#080f0c"/></linearGradient>
+    <linearGradient id="dsh-tools-accent"><stop offset="0" stop-color="#4ed17e"/><stop offset="1" stop-color="#38cfcf"/></linearGradient>
+    <linearGradient id="dsh-tools-stripe"><stop offset="0" stop-color="#4ed17e" stop-opacity=".55"/><stop offset=".5" stop-color="#38cfcf" stop-opacity=".55"/><stop offset="1" stop-color="#4ed17e" stop-opacity=".55"/></linearGradient>
+    <linearGradient id="dsh-tools-badge" x2="100%" y2="100%"><stop offset="0" stop-color="#4ed17e" stop-opacity=".20"/><stop offset="1" stop-color="#1f9955" stop-opacity=".24"/></linearGradient>
+    <linearGradient id="dsh-tools-pill"><stop offset="0" stop-color="#4ed17e" stop-opacity=".16"/><stop offset="1" stop-color="#38cfcf" stop-opacity=".10"/></linearGradient>
+    <radialGradient id="dsh-tools-green-glow" gradientUnits="userSpaceOnUse" cx="1014.8" cy="0" r="330"><stop offset="0" stop-color="#4ed17e" stop-opacity=".22"/><stop offset="1" stop-color="#4ed17e" stop-opacity="0"/></radialGradient>
+    <radialGradient id="dsh-tools-cyan-glow" gradientUnits="userSpaceOnUse" cx="0" cy="720" r="300"><stop offset="0" stop-color="#38cfcf" stop-opacity=".14"/><stop offset="1" stop-color="#38cfcf" stop-opacity="0"/></radialGradient>
+    <pattern id="dsh-tools-grid" width="34" height="34" patternUnits="userSpaceOnUse"><path d="M.5 34V.5H34" fill="none" stroke="#fff" stroke-opacity=".05" stroke-width="1"/></pattern>
   </defs>
-
-  <text x="590" y="34" text-anchor="middle" class="title">这一次该用哪个工具？</text>
-
-  <!-- main path -->
-  <rect x="24" y="106" width="176" height="48" rx="24" class="pill"/>
-  <text x="112" y="135" text-anchor="middle" class="pilltext">需要网页内容</text>
-
-  <path d="M200 130 H 248" class="arrowline"/>
-  <rect x="248" y="98" width="252" height="64" rx="10" class="inner"/>
-  <text x="374" y="124" text-anchor="middle" class="head">scrapling_fetch</text>
-  <text x="374" y="146" text-anchor="middle" class="small">先静态抓取 —— curl_cffi，又快又省</text>
-
-  <path d="M500 130 H 548" class="arrowline"/>
-  <rect x="548" y="98" width="272" height="64" rx="10" class="frame"/>
-  <text x="684" y="124" text-anchor="middle" class="head">正文少于 200 字符</text>
-  <text x="684" y="146" text-anchor="middle" class="small">且这台机器装了浏览器？</text>
-
-  <path d="M684 98 V 70 H 866 V 88" class="arrowline"/>
-  <text x="700" y="80" class="small">是</text>
-  <rect x="866" y="40" width="290" height="60" rx="10" class="inner"/>
-  <text x="1011" y="64" text-anchor="middle" class="head">scrapling_render</text>
-  <text x="1011" y="86" text-anchor="middle" class="small">完整浏览器渲染 —— 更慢更重</text>
-
-  <path d="M684 162 V 190 H 866" class="arrowline"/>
-  <text x="700" y="182" class="small">否</text>
-  <rect x="866" y="164" width="290" height="52" rx="10" class="inner"/>
-  <text x="1011" y="195" text-anchor="middle" class="label">直接用抓到的正文</text>
-
-  <!-- special cases -->
-  <text x="24" y="258" class="head">按情形选工具</text>
-
-  <rect x="24" y="274" width="368" height="92" rx="10" class="frame"/>
-  <text x="44" y="300" class="situation">HTML 已在手</text>
-  <text x="44" y="322" class="toolname">scrapling_extract · scrapling_locate · scrapling_links</text>
-  <text x="44" y="344" class="small">离线解析器 —— 一次请求都不发</text>
-
-  <rect x="414" y="274" width="368" height="92" rx="10" class="frame"/>
-  <text x="434" y="300" class="situation">数据在 JSON 接口里</text>
-  <text x="434" y="322" class="toolname">scrapling_capture_xhr</text>
-  <text x="434" y="344" class="small">先找到接口，再对接口地址单独抓一次</text>
-
-  <rect x="804" y="274" width="368" height="92" rx="10" class="frame"/>
-  <text x="824" y="300" class="situation">要登录态，或同一站点的多个页面</text>
-  <text x="824" y="322" class="toolname">scrapling_session_open → session_fetch / read / act</text>
-  <text x="824" y="344" class="small">cookie 与浏览器实例跨调用保活</text>
-
-  <rect x="24" y="388" width="368" height="92" rx="10" class="frame"/>
-  <text x="44" y="414" class="situation">整站抓取</text>
-  <text x="44" y="436" class="toolname">scrapling_crawl</text>
-  <text x="44" y="458" class="small">后台作业 —— 用 job_list / job_output 看进度</text>
-
-  <rect x="414" y="388" width="368" height="92" rx="10" class="frame"/>
-  <text x="434" y="414" class="situation">一份 PDF</text>
-  <text x="434" y="436" class="toolname">scrapling_read_document</text>
-  <text x="434" y="458" class="small">流式文本与页数（可选 pypdf 能力包）</text>
-
-  <rect x="804" y="388" width="368" height="92" rx="10" class="frame"/>
-  <text x="824" y="414" class="situation">就一个页面提个问题</text>
-  <text x="824" y="436" class="toolname">scrapling_answer</text>
-  <text x="824" y="458" class="small">先抓正文再交给模型；正文按不可信数据处理</text>
+  <style>
+    #dsh-tools { font-family: Inter, system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif; }
+    #dsh-tools .heading { fill: #f2f5fb; font-weight: 700; } #dsh-tools .label { fill: #4ed17e; font-weight: 700; }
+    #dsh-tools .body { fill: #d6deec; fill-opacity: .82; } #dsh-tools .note { fill: #94a0b6; }
+    #dsh-tools .code { fill: #4ed17e; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+    #dsh-tools .panel { fill: #fff; fill-opacity: .045; stroke: #fff; stroke-opacity: .10; stroke-width: 1; }
+    #dsh-tools .feature { fill-opacity: .03; stroke: #4ed17e; stroke-opacity: .45; stroke-width: 1.1; } #dsh-tools .soft { fill-opacity: .03; stroke-opacity: .07; }
+    #dsh-tools .badge { fill: url(#dsh-tools-badge); stroke: #4ed17e; stroke-opacity: .28; }
+    #dsh-tools .glyph { fill: none; stroke: #4ed17e; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  </style>
+  <g aria-hidden="true"><rect width="1180" height="720" fill="url(#dsh-tools-bg)"/><rect width="1180" height="720" fill="url(#dsh-tools-green-glow)"/>
+    <rect width="1180" height="720" fill="url(#dsh-tools-cyan-glow)"/><rect width="1180" height="720" fill="url(#dsh-tools-grid)"/><rect width="1180" height="3" fill="url(#dsh-tools-stripe)" opacity=".9"/></g>
+  <text x="56" y="48" font-size="13" font-weight="700" fill="url(#dsh-tools-accent)">DSH 插件 · 工具选型</text>
+  <text x="56" y="86" font-size="31" class="heading">先静态、按需渲染，外加七种特殊情形</text>
+  <text x="56" y="120" font-size="15" class="note">判据链与情形对照让模型默认不走上重路径。</text>
+  <g transform="translate(937 45)"><rect width="119" height="30" rx="15" fill="url(#dsh-tools-pill)" stroke="#4ed17e" stroke-opacity=".4"/><circle cx="16" cy="15" r="3.5" fill="#4ed17e" aria-hidden="true"/><text x="27" y="20" font-size="13" class="label">七种特殊情形</text></g>
+  <g aria-hidden="true"><rect x="1072" y="34" width="52" height="52" rx="16" class="badge"/><g transform="translate(1086 48)" class="glyph"><circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-2.12 6.53-6.53 2.12 2.12-6.53z"/></g></g>
+  <g transform="translate(56 146)"><rect width="1068" height="86" rx="18" class="panel"/>
+    <text x="20" y="25" font-size="13" class="label">默认链</text>
+    <text x="20" y="50" font-size="14" class="body">scrapling_fetch（curl_cffi 静态）—— 快且省；渲染更慢更重</text>
+    <text x="20" y="72" font-size="14" class="body">webFetchStrategy=auto 只在正文 &lt; 200 字符且浏览器就绪时升级渲染</text></g>
+  <g transform="translate(56 250)"><rect width="416" height="112" rx="18" class="panel feature"/><rect x="18" y="14" width="32" height="32" rx="10" class="badge"/>
+    <g transform="translate(25 21) scale(.75)" class="glyph" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z M14 2v4a2 2 0 0 0 2 2h4 M16 13H8 M16 17H8 M10 9H8"/></g>
+    <text x="62" y="36" font-size="15" class="heading">HTML 已在手</text><text x="18" y="63" font-size="13.5" class="code">scrapling_extract · locate · links</text>
+    <text x="18" y="83" font-size="13" class="body">离线解析，一次请求都不发</text><text x="18" y="101" font-size="12" class="note">adaptive 自愈选择器</text></g>
+  <g transform="translate(56 376)"><rect width="416" height="238" rx="18" class="panel"/>
+    <text x="20" y="37" font-size="13" class="label">选型守则</text><path d="M20 55H396" fill="none" stroke="#fff" stroke-opacity=".10"/>
+    <g fill="#4ed17e" fill-opacity=".8" aria-hidden="true"><circle cx="22" cy="81" r="2.3"/><circle cx="22" cy="121" r="2.3"/><circle cx="22" cy="161" r="2.3"/><circle cx="22" cy="201" r="2.3"/></g>
+    <g font-size="13.5" class="body"><text x="36" y="85">adaptive 自愈选择器只在 extract / locate 生效</text><text x="36" y="125">preview 分级：none | short | full | detail</text>
+      <text x="36" y="165">穷举改道的结果永远带前置标注</text><text x="36" y="205">写方法需两侧 allowWriteMethods 独立闸</text></g></g>
+  <g transform="translate(488 250)"><rect width="310" height="112" rx="18" class="panel"/><rect x="18" y="14" width="32" height="32" rx="10" class="badge"/>
+    <g transform="translate(25 21) scale(.75)" class="glyph" aria-hidden="true"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01 M6 18h.01"/></g>
+    <text x="62" y="36" font-size="15" class="heading">数据在 JSON 接口里</text><text x="18" y="63" font-size="13.5" class="code">scrapling_capture_xhr</text>
+    <text x="18" y="83" font-size="13" class="body">先找接口，再对接口抓一次</text><text x="18" y="101" font-size="12" class="note">SVG 坐标刻度的页面也是它</text></g>
+  <g transform="translate(814 250)"><rect width="310" height="112" rx="18" class="panel"/><rect x="18" y="14" width="32" height="32" rx="10" class="badge"/>
+    <g transform="translate(25 21) scale(.75)" class="glyph" aria-hidden="true"><path d="M15.5 7.5l3 3L22 7l-3-3 M11.5 12.5l4-4"/><circle cx="8" cy="16" r="5"/></g>
+    <text x="62" y="36" font-size="15" class="heading">要登录态或多个页面</text><text x="18" y="63" font-size="13.5" class="code">scrapling_session_open</text>
+    <text x="18" y="83" font-size="13" class="body">cookie 与浏览器实例保活</text><text x="18" y="101" font-size="12" class="note">fetch · read · act · network</text></g>
+  <g transform="translate(488 376)"><rect width="310" height="112" rx="18" class="panel"/><rect x="18" y="14" width="32" height="32" rx="10" class="badge"/>
+    <g transform="translate(25 21) scale(.75)" class="glyph" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20 M2 12h20"/></g>
+    <text x="62" y="36" font-size="15" class="heading">整站抓取</text><text x="18" y="63" font-size="13.5" class="code">scrapling_crawl</text>
+    <text x="18" y="83" font-size="13" class="body">后台作业，只在起始域内</text><text x="18" y="101" font-size="12" class="note">job_list / job_output 看进度</text></g>
+  <g transform="translate(814 376)"><rect width="310" height="112" rx="18" class="panel"/><rect x="18" y="14" width="32" height="32" rx="10" class="badge"/>
+    <g transform="translate(25 21) scale(.75)" class="glyph" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></g>
+    <text x="62" y="36" font-size="15" class="heading">一份 PDF</text><text x="18" y="63" font-size="13.5" class="code">scrapling_read_document</text>
+    <text x="18" y="83" font-size="13" class="body">流式文本 + 页数</text><text x="18" y="101" font-size="12" class="note">可选 pypdf 能力包</text></g>
+  <g transform="translate(488 502)"><rect width="310" height="112" rx="18" class="panel"/><rect x="18" y="14" width="32" height="32" rx="10" class="badge"/>
+    <g transform="translate(25 21) scale(.75)" class="glyph" aria-hidden="true"><path d="M9.94 15.5a2 2 0 0 0-1.44-1.44l-6.13-1.58a.5.5 0 0 1 0-.96L8.5 9.94a2 2 0 0 0 1.44-1.44l1.58-6.13a.5.5 0 0 1 .96 0l1.58 6.13a2 2 0 0 0 1.44 1.44l6.13 1.58a.5.5 0 0 1 0 .96l-6.13 1.58a2 2 0 0 0-1.44 1.44l-1.58 6.13a.5.5 0 0 1-.96 0z M20 3v4 M22 5h-4 M4 17v2 M5 18H3"/></g>
+    <text x="62" y="36" font-size="15" class="heading">就一个页面提个问</text><text x="18" y="63" font-size="13.5" class="code">scrapling_answer</text>
+    <text x="18" y="83" font-size="13" class="body">抓正文再交一次模型</text><text x="18" y="101" font-size="12" class="note">正文按不可信数据处理</text></g>
+  <g transform="translate(814 502)"><rect width="310" height="112" rx="18" class="panel"/><rect x="18" y="14" width="32" height="32" rx="10" class="badge"/>
+    <g transform="translate(25 21) scale(.75)" class="glyph" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3"/></g>
+    <text x="62" y="36" font-size="15" class="heading">拿文件或截图</text><text x="18" y="63" font-size="13.5" class="code">scrapling_download · screenshot</text>
+    <text x="18" y="83" font-size="13" class="body">downloads/ 目录 · 附件服务</text><text x="18" y="101" font-size="12" class="note">下载回报 sha256</text></g>
+  <g transform="translate(56 638)"><rect width="1068" height="56" rx="14" class="panel soft"/><rect width="3" height="56" rx="1.5" fill="url(#dsh-tools-accent)"/>
+    <text x="24" y="33" font-size="13.5" class="body">Python 地板 3.14（低于即 exit 78，先于任何 scrapling import 检查）；stdout 只发协议帧，日志走 stderr。</text></g>
 </svg>

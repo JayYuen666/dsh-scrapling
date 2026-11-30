@@ -32,6 +32,91 @@ const AUTHORITY_END = /[/?#]/u;
  */
 const URL_USERINFO = /(?<scheme>[a-z][a-z0-9+.!-]*:\/\/)[^\s/?#]*@/giu;
 
+/** 与 py/redact.py 同源的凭据参数名；归一后再比较，驼峰与连字符写法都能命中。 */
+const SECRET_QUERY_KEYS: ReadonlySet<string> = new Set(
+  [
+    "access_token",
+    "api_key",
+    "apikey",
+    "client_secret",
+    "x-api-key",
+    "x-amz-credential",
+    "x-amz-signature",
+    "x-amz-security-token",
+    "x-goog-signature",
+    "private_key",
+    "jwt",
+    "auth",
+    "auth_token",
+    "authorization",
+    "code",
+    "credential",
+    "id_token",
+    "key",
+    "password",
+    "pwd",
+    "refresh_token",
+    "secret",
+    "session",
+    "sessionid",
+    "session_id",
+    "sig",
+    "signature",
+    "sign",
+    "token",
+  ].map((key) => key.replaceAll("-", "").replaceAll("_", "")),
+);
+
+/** 查询串与片段都容许的两种分隔符；split 的捕获组让分隔符原样留在奇数位。 */
+const QUERY_SEPARATOR = /(?<separator>[&;])/u;
+/** 从第一个 `?` 或 `#` 起，吃到日志里的空白或引号为止。 */
+const QUERY_OR_FRAGMENT = /[?#][^\s"'<>]*/gu;
+
+function normalizedSecretKey(name: string): string {
+  return name.trim().toLowerCase().replaceAll("-", "").replaceAll("_", "");
+}
+
+/** 按 Python 侧同一组参数名脱敏一段查询串，保留原顺序与分隔符。 */
+function redactQueryText(text: string): string {
+  const pieces = text.split(QUERY_SEPARATOR);
+  let changed = false;
+  for (let index = 0; index < pieces.length; index += 2) {
+    /* v8 ignore next -- split 按步长 2 遍历，索引恒在界内 */
+    const token = pieces[index] ?? "";
+    const equals = token.indexOf("=");
+    const name = equals === -1 ? "" : token.slice(0, equals);
+    if (equals !== -1 && SECRET_QUERY_KEYS.has(normalizedSecretKey(name))) {
+      pieces[index] = `${name}=<redacted>`;
+      changed = true;
+    }
+  }
+  return changed ? pieces.join("") : text;
+}
+
+/** 片段既可能是 OAuth 查询串，也可能是「路由 + 查询串」。 */
+function redactFragment(fragment: string): string {
+  const head = fragment.indexOf("?");
+  if (head === -1) {
+    return redactQueryText(fragment);
+  }
+  return `${fragment.slice(0, head + 1)}${redactQueryText(fragment.slice(head + 1))}`;
+}
+
+/** 同时处理日志句子里夹着的 URL 与畸形 URL，不要求整串能被 URL 解析。 */
+function redactQueryFragments(text: string): string {
+  return text.replaceAll(QUERY_OR_FRAGMENT, (match) => {
+    const hash = match.indexOf("#");
+    const beforeHash = hash === -1 ? match : match.slice(0, hash);
+    const fragment = hash === -1 ? undefined : match.slice(hash + 1);
+    const question = beforeHash.indexOf("?");
+    const head = question === -1 ? beforeHash : beforeHash.slice(0, question);
+    const query = question === -1 ? undefined : beforeHash.slice(question + 1);
+    return `${head}${query === undefined ? "" : `?${redactQueryText(query)}`}${
+      fragment === undefined ? "" : `#${redactFragment(fragment)}`
+    }`;
+  });
+}
+
 /** 策略判定被拒的原因；用机器可读码，便于测试与错误文案分离。 */
 export type BlockReason =
   | "invalid-url"
@@ -389,22 +474,19 @@ interface SyntheticRange {
 }
 
 /**
- * 已知的 fake-IP 落池，放宽到它们的**整段**。
+ * 已知的 fake-IP 落池，放宽到它的**整段**。
  *
  * 只列**不可能是真实公网目标**的段：私网、回环、链路本地一个都不在表内——那正是 SSRF 要打的，
  * 放进表里等于把闸门自己拆了。
  *
- * 198.18.0.0/15 是 RFC 2544 的基准测试段（clash / mihomo 的 fake-ip 默认位置），
- * 100.64.0.0/10 是 RFC 6598 的 CGNAT 段（部分 TUN 客户端的位置）。两者在公网上都不可路由。
+ * 198.18.0.0/15 是 RFC 2544 的基准测试段（clash / mihomo 的 fake-ip 默认位置），在公网上
+ * 不可路由。100.64.0.0/10 与真实内网重叠，不能自动放宽；需要时由部署方显式写进
+ * `syntheticDnsRanges`。
  */
 const SYNTHETIC_POOLS: readonly SyntheticRange[] = [
   {
     first: ipv4ToLong(ipaddr.IPv4.parse("198.18.0.0")),
     last: ipv4ToLong(ipaddr.IPv4.parse("198.19.255.255")),
-  },
-  {
-    first: ipv4ToLong(ipaddr.IPv4.parse("100.64.0.0")),
-    last: ipv4ToLong(ipaddr.IPv4.parse("100.127.255.255")),
   },
 ];
 
@@ -450,16 +532,14 @@ const CONTROL_HOSTS: readonly string[] = ["example.com", "www.iana.org", "www.wi
  * 任何池大小的信息，拿它估大小必然得到一个碰运气的小切片。
  *
  * 所以改成：每个控制域名都至少有一个答案，全部答案都落在**同一个**已知合成池里，就放宽到
- * 那个池的**整段**。clash/mihomo 默认落 198.18.0.0/15（RFC 2544 基准测试段），部分 TUN
- * 客户端落 100.64.0.0/10（RFC 6598 CGNAT），自建配置可以是别的段——那种由
- * `syntheticDnsRanges` 兜底。
+ * 那个池的**整段**。clash/mihomo 默认落 198.18.0.0/15（RFC 2544 基准测试段）；自建配置
+ * 可以是别的段——那种由 `syntheticDnsRanges` 兜底。
  *
- * 「同一个池」是判据的一部分，不是口味问题：100.64.0.0/10 同时是 Tailscale 等真实内网
- * 常用的 CGNAT 段。若控制答案分散在两个池时把两段都放宽，一条指向真实 `100.64.x.x` 的
- * 域名就会借 198.18 的检测结果通过闸门。分散即不成立，维持最严。
+ * 100.64.0.0/10 同时是 Tailscale 等真实内网常用的 CGNAT 段，不能仅凭控制答案自动放宽；
+ * 部署方确有需要时必须显式写进 `syntheticDnsRanges`。
  *
- * 放宽到整段是安全的，因为这两个段都不是公网可路由段、也都不是 SSRF 的目标段：后者是私网、
- * 回环与链路本地，一个都不在这张表里。
+ * 放宽到整段是安全的，因为 198.18.0.0/15 不是公网可路由段，也不是 SSRF 的常见目标段；
+ * 私网、回环与链路本地都不在表里。
  *
  * @param resolve - 解析器
  * @param table - NAT64 前缀表
@@ -549,31 +629,29 @@ function authorityOf(input: string): string {
 }
 
 /**
- * 给模型看的 URL：抹掉 userinfo。
+ * 给模型看的 URL：抹掉 userinfo、查询串与片段里的凭据。
  *
- * 报错文本会被写进会话日志与模型上下文，而 `https://user:pass@host` 里的口令就这样
- * 跟着泄露出去。无 scheme 的 `user:pass@host` 形态也要盖到 —— `new URL` 会把它
+ * 报错文本会被写进会话日志与模型上下文，而 `https://user:pass@host` 里的口令、
+ * `?access_token=…` 与 `#id_token=…` 都会跟着泄露。查询串与片段的参数名判据和
+ * py/redact.py 同源；无 scheme 的 `user:pass@host` 形态也要盖到 —— `new URL` 会把它
  * 读成 scheme，按 `://` 写的正则抓不到那一段。
  *
- * @param input - 原始 URL
- * @returns 脱敏后的串；没有 userinfo 时原样返回
+ * @param input - 原始 URL 或包含 URL 的日志文本
+ * @returns 脱敏后的串；没有凭据时原样返回
  */
 export function redactUrlSecrets(input: string): string {
   // 前导空白先去掉再判：`^` 锚点的正则对「  https://user:pw@…」不命中，口令会原样进文案。
   const trimmed = input.trimStart();
   const lead = input.slice(0, input.length - trimmed.length);
-  const masked = trimmed.replaceAll(URL_USERINFO, "$<scheme>***@");
-  if (masked !== trimmed) {
-    return `${lead}${masked}`;
-  }
+  let redacted = trimmed.replaceAll(URL_USERINFO, "$<scheme>***@");
   // 无 scheme：`user:pass@host/path` 与协议相对 `//user:pass@host/path`。
   // `@` 之前没有 `/` 才按 userinfo 处理，否则那是路径里的普通 `@`，抹掉反而让文案失真。
-  const at = trimmed.indexOf("@");
-  const authorityStart = trimmed.startsWith("//") ? 2 : 0;
-  if (at > authorityStart && !trimmed.slice(authorityStart, at).includes("/")) {
-    return `${lead}${trimmed.slice(0, authorityStart)}***@${trimmed.slice(at + 1)}`;
+  const at = redacted.indexOf("@");
+  const authorityStart = redacted.startsWith("//") ? 2 : 0;
+  if (at > authorityStart && !redacted.slice(authorityStart, at).includes("/")) {
+    redacted = `${redacted.slice(0, authorityStart)}***@${redacted.slice(at + 1)}`;
   }
-  return input;
+  return `${lead}${redactQueryFragments(redacted)}`;
 }
 
 /**

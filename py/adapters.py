@@ -24,12 +24,14 @@ import concurrent.futures
 import contextlib
 import contextvars
 import json
+import os
 import queue
 import re
 import sys
 import threading
 import uuid
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 from urllib.parse import urlparse
@@ -157,7 +159,24 @@ def _jsonable(value: Any) -> Any:
 
 # 查询串与 authority 的凭据脱敏在 py/redact.py：guard 的日志与网络摘要共用同一份。
 
-_SENSITIVE_HEADERS = frozenset({"set-cookie", "cookie", "authorization", "proxy-authorization"})
+_SENSITIVE_HEADERS = frozenset(
+    {
+        "set-cookie",
+        "cookie",
+        "authorization",
+        "proxy-authorization",
+        "x-api-key",
+        "api-key",
+        "x-auth-token",
+        "x-access-token",
+        "x-session-id",
+        "x-session-token",
+        "x-csrf-token",
+        "x-xsrf-token",
+        "x-amz-security-token",
+        "x-goog-api-key",
+    }
+)
 
 
 def _safe_headers(headers: Any) -> dict[str, str]:
@@ -793,7 +812,6 @@ SESSION_ONLY_KEYS = frozenset(
         "cookies",
         "disable_resources",
         "dns_over_https",
-        "executable_path",
         "google_search",
         "headless",
         "hide_canvas",
@@ -814,14 +832,45 @@ SESSION_ONLY_KEYS = frozenset(
 )
 
 
+# 浏览器二进制的交付通道。Scrapling 0.5.2 起只从环境变量读它（构造参数 executable_path
+# 已删除），而 0.5.0/0.5.1 仍只认构造参数。Host 统一把部署值写进这个环境变量，下面在旧版
+# 上再转成参数，避免同一份部署配置随上游版本分叉。
+EXECUTABLE_ENV = "SCRAPLING_EXECUTABLE_PATH"
+
+
+@cache
+def _executable_path_arg_supported() -> bool:
+    """当前安装的 Scrapling 是否仍声明 ``executable_path`` 会话参数。
+
+    :returns: 0.5.0/0.5.1 为真，0.5.2 起为假；上游缺少这份类型面时按假处理
+    """
+    try:
+        from scrapling.engines._browsers._types import StealthSession
+    except Exception:  # noqa: BLE001 —— 类型面缺失只影响这一条兼容路径
+        return False
+    return "executable_path" in getattr(StealthSession, "__annotations__", {})
+
+
+def _apply_executable_path(params: dict[str, Any]) -> None:
+    """把 Host 放进环境变量的浏览器路径交给当前安装的上游。
+
+    :param params: 即将交给引擎的参数
+    """
+    value = os.environ.get(EXECUTABLE_ENV)
+    if not value:
+        return
+    if _executable_path_arg_supported():
+        params["executable_path"] = value
+
+
 # 部署命名空间里的浏览器旋钮：源键 → 引擎参数名 → 期望类型。类型逐项写死，是因为这一层
 # 与模型入参走同一条通道而它承载的是**部署表态**：类型错了静默生效比报错更糟（例如
 # maxRecordedRequests 收到字符串，上游会拿它当容量直接炸会话构造）。
 #
 # CDP 端点不在这张表里：它只属于 RemoteSession 的构造参数，递给 StealthySession
 # 会被上游明确拒绝。remote 分支在 _make_session 里单独读取并校验部署值。
+# 浏览器二进制路径也不在这张表里：它走 EXECUTABLE_ENV，见上面的说明。
 _DEPLOYMENT_KNOBS: tuple[tuple[str, str, type], ...] = (
-    ("browserExecutablePath", "executable_path", str),
     ("browserInitScript", "init_script", str),
     ("browserRealChrome", "real_chrome", bool),
     ("browserDnsOverHttps", "dns_over_https", bool),
@@ -944,6 +993,7 @@ def _browser_params(args: dict[str, Any], url: str, *, level: str = "session") -
     # 插件正是为了不泄露它。
     params["block_webrtc"] = bool(args.get("blockWebrtc", False)) or "proxy" in params
     params["allow_webgl"] = bool(args.get("allowWebgl", True))
+    _apply_executable_path(params)
     if level == "fetch":
         return {key: value for key, value in params.items() if key in FETCH_LEVEL_KEYS}
     return params
@@ -952,10 +1002,10 @@ def _browser_params(args: dict[str, Any], url: str, *, level: str = "session") -
 def _session_browser_params(args: dict[str, Any]) -> dict[str, Any]:
     """会话构造期的浏览器参数：只收**只有开场才生效**的那些键。
 
-    会话内每次 fetch 传 ``block_ads`` / ``record_requests`` / ``executable_path`` /
-    ``locale`` / ``timezone_id`` / ``useragent`` / ``headless`` 都会被
-    ``validate_fetch`` 丢掉，于是设置卡上这些旋钮对会话路径完全不生效 —— 而且不报错。
-    这里把它们挪到唯一生效的位置。
+    会话内每次 fetch 传 ``block_ads`` / ``record_requests`` / ``locale`` / ``timezone_id`` /
+    ``useragent`` / ``headless`` 都会被 ``validate_fetch`` 丢掉，于是设置卡上这些旋钮对会话
+    路径完全不生效 —— 而且不报错。这里把它们挪到唯一生效的位置。``executable_path`` 是
+    0.5.0/0.5.1 的旧参数（0.5.2 起只认环境变量）：上游还声明它时同样只能落在这一层。
 
     代理不在这张表里：会话的代理在开场时按 ``default_proxy()`` 定一次（中途换代理要新建
     context，等于丢掉 cookie 与登录态，而那正是会话存在的理由），见 :func:`_make_session`。
@@ -967,6 +1017,9 @@ def _session_browser_params(args: dict[str, Any]) -> dict[str, Any]:
     full = _browser_params(args, "")
     # timeout 在两层都认，会话构造必须带上它，否则整个会话回落到上游的 30s 页面超时。
     keep = SESSION_ONLY_KEYS | {"timeout"}
+    # 只有上游仍收这个参数时 full 里才会有它；0.5.2 上它由环境变量直达引擎。
+    if "executable_path" in full:
+        keep = keep | {"executable_path"}
     return {key: value for key, value in full.items() if key in keep}
 
 
@@ -1400,10 +1453,16 @@ def _probe_browser(module_name: str) -> bool:
     """
     import importlib
 
+    # 部署指定了浏览器二进制时必须探那一份：只装了自定义 Chromium、没装 patchright
+    # 自带浏览器的机器上，不传它会把「浏览器可用」报成 false，浏览器工具全部不注册。
+    executable = os.environ.get(EXECUTABLE_ENV)
+    launch_options: dict[str, Any] = {"headless": True}
+    if executable:
+        launch_options["executable_path"] = executable
     try:
         sync_playwright = importlib.import_module(module_name).sync_playwright
         with sync_playwright() as driver:
-            browser = driver.chromium.launch(headless=True)
+            browser = driver.chromium.launch(**launch_options)
             browser.close()
     except Exception:  # noqa: BLE001 —— 探针只关心起没起得来，细节由 Host 侧提示用户
         return False
@@ -1654,6 +1713,20 @@ def _remote_cdp_url(args: dict[str, Any]) -> str:
     return endpoint
 
 
+def _remote_reuse_login(args: dict[str, Any]) -> bool:
+    """读取 remote 会话是否复用远端默认 context（登录态）；默认隔离。
+
+    :param args: 创建参数
+    :returns: True 表示复用远端已有的默认 context
+    :raises AdapterError: 部署值不是布尔
+    """
+    deployment = args.get("deployment")
+    value = deployment.get("browserRemoteReuseLogin", False) if isinstance(deployment, dict) else False
+    if not isinstance(value, bool):
+        raise AdapterError("BAD_ARGS", "deployment.browserRemoteReuseLogin must be a boolean")
+    return value
+
+
 def _make_session(kind: str, args: dict[str, Any]) -> Any:
     """按类型造一个**已启动**的会话对象。
 
@@ -1684,7 +1757,7 @@ def _make_session(kind: str, args: dict[str, Any]) -> Any:
         return logic, wrapper
 
     # 只有开场才生效的那些设置（block_ads / record_requests / headless / locale /
-    # timezone_id / useragent / executable_path / timeout）必须在这里进会话：
+    # timezone_id / useragent / timeout，以及旧版上游的 executable_path）必须在这里进会话：
     # fetch 层传过去会被 validate_fetch 静默丢掉（见 FETCH_LEVEL_KEYS）。
     common: dict[str, Any] = _session_browser_params(args)
     # 每会话的记录开关：模型可以为这一次会话打开记录（部署侧那枚是默认值）。记录不改变
@@ -1712,11 +1785,16 @@ def _make_session(kind: str, args: dict[str, Any]) -> Any:
 
         endpoint = _remote_cdp_url(args)
         # RemoteSession 只接受 context 级参数；real_chrome 会被上游明确拒绝，
-        # executable_path 与 headless 则只对本机启动有意义。
+        # executable_path（旧版上游）与 headless 则只对本机启动有意义。
         common.pop("real_chrome", None)
         common.pop("executable_path", None)
         common.pop("headless", None)
-        session = RemoteSession(cdp_url=endpoint, new_context=True, **common)
+        # 默认新建隔离 context；部署方显式要求时才复用远端已有的默认 context（登录态）。
+        session = RemoteSession(
+            cdp_url=endpoint,
+            new_context=not _remote_reuse_login(args),
+            **common,
+        )
     else:
         from scrapling.fetchers import StealthySession
 
@@ -1941,8 +2019,8 @@ def session_fetch(args: dict[str, Any]) -> dict[str, Any]:
             #
             # level="fetch" 是这条路径的关键：会话内每次 fetch 只认 FETCH_LEVEL_KEYS，
             # 其余键（block_ads / record_requests / headless / locale / timezone_id /
-            # useragent / executable_path，以及 hide_canvas / block_webrtc /
-            # allow_webgl）会被 validate_fetch **静默丢掉**。那些设置已经在 session.open
+            # useragent，以及 hide_canvas / block_webrtc / allow_webgl）会被
+            # validate_fetch **静默丢掉**；旧版上游的 executable_path 同理。那些设置已经在 session.open
             # 时经 _session_browser_params 进过会话了，这里再发一遍只会制造「拧了没反应」
             # 的假象。
             params = _browser_params(args, url, level="fetch")

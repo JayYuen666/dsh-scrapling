@@ -59,9 +59,9 @@ const SETTINGS: ToolSettings = {
   blockAds: true,
   crawlMaxItems: 1000,
   crawlMaxRuntimeSeconds: 1800,
-  browserExecutablePath: "/tmp/chromium",
   browserInitScript: "/tmp/init.js",
   browserCdpUrl: "ws://127.0.0.1:9222/devtools/browser/test",
+  browserRemoteReuseLogin: false,
   browserRealChrome: false,
   browserDnsOverHttps: true,
   recordRequests: true,
@@ -697,17 +697,17 @@ describe("两侧对表：线路上的键必须一一对得上", () => {
   );
 
   it("会话开场把部署级浏览器设置发过去（那些键只在构造期生效）", async () => {
-    // block_ads / executable_path / init_script / record_requests / max_recorded_requests 只在
-    // 会话构造期被读；fetch 层传一律被丢弃（见 contract-scrapling）。所以它们必须出现在
-    // session.open 这一帧上，否则设置卡上的旋钮对浏览器会话永远无效。
+    // block_ads / init_script / record_requests / max_recorded_requests 只在会话构造期被读；
+    // fetch 层传一律被丢弃（见 contract-scrapling）。所以它们必须出现在 session.open 这一帧上，
+    // 否则设置卡上的旋钮对浏览器会话永远无效。浏览器二进制不在这张表里：它走 sidecar 环境变量。
     const observations = await driveTools();
     const keys = keysOf(observations["scrapling_session_open"]?.calls ?? []);
     for (const wanted of [
       "blockAds",
       "timeoutMs",
-      "deployment.browserExecutablePath",
       "deployment.browserInitScript",
       "deployment.browserCdpUrl",
+      "deployment.browserRemoteReuseLogin",
       "deployment.recordRequests",
       "deployment.maxRecordedRequests",
     ]) {

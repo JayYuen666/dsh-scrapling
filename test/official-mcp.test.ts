@@ -157,6 +157,26 @@ describe("officialMcpPlan", () => {
     expect(plan.patch).toContain("        toolLoading: on-demand");
   });
 
+  it("未配置浏览器路径时不写 env", () => {
+    const plan = officialMcpPlan(ENABLED);
+    expect(plan.patch).not.toContain("        env:");
+  });
+
+  it("配置浏览器路径时按双引号标量写进 env", () => {
+    const executablePath = '/tmp/Chromium "custom" #1';
+    const plan = officialMcpPlan({ ...ENABLED, executablePath });
+    expect(plan.patch).toContain("        env:");
+    expect(plan.patch).toContain(
+      `          SCRAPLING_EXECUTABLE_PATH: ${JSON.stringify(executablePath)}`,
+    );
+  });
+
+  it("浏览器路径不是绝对路径时拒绝", () => {
+    const error = failure({ ...ENABLED, executablePath: "bin/chromium" });
+    expect(error.code).toBe("OFFICIAL_MCP_EXECUTABLE_PATH");
+    expect(error.message).toContain("bin/chromium");
+  });
+
   it("dataDir 不是绝对路径时拒绝：相对路径会被宿主按它自己的 cwd 解析", () => {
     const error = failure({ dataDir: "relative/data", enabled: true, acceptedRisk: true });
     expect(error.code).toBe("OFFICIAL_MCP_DATA_DIR");

@@ -3,10 +3,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
-import { constants } from "node:fs";
+import { constants, createReadStream } from "node:fs";
 import {
   access,
   chmod,
+  copyFile,
   cp,
   mkdir,
   readFile,
@@ -15,11 +16,12 @@ import {
   rename,
   rm,
   rmdir,
+  stat,
   writeFile,
 } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { pipeline } from "node:stream/promises";
 import type { FileHandle } from "node:fs/promises";
 import type { RuntimeAsset } from "./runtime.ts";
 import {
@@ -53,7 +55,7 @@ const STORAGE_DB = "elements_storage.db";
  * 闸门放在这里而不是各个调用点：四条 stderr 通路共用同一处，新增一条也不会漏。
  *
  * @param text - 命令的原始 stderr
- * @returns 遮掉 userinfo 之后的文本；没有凭据时原样返回
+ * @returns 遮掉 URL 凭据之后的文本；没有凭据时原样返回
  */
 function safeStderr(text: string): string {
   return redactUrlSecrets(text);
@@ -76,6 +78,7 @@ const CHROMIUM_MARKERS: ReadonlySet<string> = new Set([
 
 export type InstallErrorCode =
   | "INSTALL_HASH_MISMATCH"
+  | "INSTALL_ASSET_TOO_LARGE"
   | "INSTALL_NO_WHEEL"
   | "INSTALL_NETWORK"
   | "INSTALL_BUSY"
@@ -108,9 +111,10 @@ export interface SpawnResult {
   stderr: string;
 }
 
-/** 安装过程需要的三件外部能力：下载、解压、起子进程。测试全部替换成替身。 */
+/** 安装过程需要的三件外部能力：流式下载、解压、起子进程。测试全部替换成替身。 */
 export interface InstallerIO {
-  download: (url: string) => Promise<Uint8Array>;
+  /** 直接写到调用方指定的文件；`maxBytes` 是清单声明的资产字节上限。 */
+  download: (url: string, destination: string, maxBytes: number) => Promise<void>;
   extract: (archive: string, destination: string) => Promise<void>;
   spawn: (argv: readonly string[], options?: { env?: NodeJS.ProcessEnv }) => Promise<SpawnResult>;
 }
@@ -236,6 +240,69 @@ export async function runOnce(
   });
 }
 
+function assetTooLarge(url: string, size: number, maxBytes: number): InstallError {
+  return new InstallError(
+    "INSTALL_ASSET_TOO_LARGE",
+    `asset ${redactUrlSecrets(url)} is ${String(size)} bytes, exceeding the manifest limit of ${String(maxBytes)}`,
+  );
+}
+
+/** 文件落地后再量一次，防止自定义 IO 或 curl 的实现绕过字节上限。 */
+async function assertFileSize(file: string, maxBytes: number, label: string): Promise<void> {
+  const info = await stat(file).catch((error: unknown) => {
+    throw new InstallError("INSTALL_FAILED", `cannot stat ${label}: ${String(error)}`, {
+      cause: error,
+    });
+  });
+  if (info.size > maxBytes) {
+    throw assetTooLarge(label, info.size, maxBytes);
+  }
+}
+
+/** 流式计算 SHA256；资产再大也不会把整份归档读进内存。 */
+async function hashFile(file: string): Promise<string> {
+  const hash = createHash("sha256");
+  await pipeline(createReadStream(file), hash);
+  return hash.digest("hex");
+}
+
+/** fetch 兜底同样直接写文件，并在每个分块边界检查累计字节数。 */
+async function downloadWithFetch(
+  url: string,
+  destination: string,
+  maxBytes: number,
+): Promise<void> {
+  const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_MAX_TIME_S * 1000) });
+  if (!response.ok) {
+    throw new InstallError(
+      "INSTALL_NETWORK",
+      `${redactUrlSecrets(url)} answered HTTP ${response.status}`,
+    );
+  }
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw assetTooLarge(url, declared, maxBytes);
+  }
+  if (response.body === null) {
+    await writeFile(destination, new Uint8Array());
+    return;
+  }
+  const handle = await open(destination, "w");
+  let total = 0;
+  try {
+    const body = response.body as AsyncIterable<Uint8Array>;
+    for await (const value of body) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        throw assetTooLarge(url, total, maxBytes);
+      }
+      await handle.write(value);
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * 读一段 URL 的字节：先起系统 curl，它不在时退回 fetch。导出是为了测试能注入假 runner。
  *
@@ -247,50 +314,49 @@ export async function runOnce(
  */
 export function createCurlDownloader(
   runStep: typeof runOnce,
-): (url: string) => Promise<Uint8Array> {
-  return async (url) => {
-    const target = path.join(os.tmpdir(), `dsh-scrapling-dl-${randomUUID()}`);
-    // 两个超时都必须显式给：curl 自己不会超时，对端不回包时它就一直挂着，而 `run` 的
-    // 兜底超时是「别永远挂住」那一道，不是下载该有的等待时间。`--connect-timeout` 管
-    // 握手（DNS / TCP / TLS），`--max-time` 管整段（含慢速传输卡住）。
-    const result = await runStep([
-      "curl",
-      "--fail",
-      "--location",
-      "--silent",
-      "--show-error",
-      "--connect-timeout",
-      String(DOWNLOAD_CONNECT_TIMEOUT_S),
-      "--max-time",
-      String(DOWNLOAD_MAX_TIME_S),
-      "--output",
-      target,
-      url,
-    ]);
-    if (result.code === 0) {
-      try {
-        return new Uint8Array(await readFile(target));
-      } finally {
-        await rm(target, { force: true });
+): (url: string, destination: string, maxBytes: number) => Promise<void> {
+  return async (url, destination, maxBytes) => {
+    try {
+      // 两个超时都必须显式给：curl 自己不会超时，对端不回包时它就一直挂着，而 `run` 的
+      // 兜底超时是「别永远挂住」那一道，不是下载该有的等待时间。`--connect-timeout` 管
+      // 握手（DNS / TCP / TLS），`--max-time` 管整段（含慢速传输卡住）。
+      const result = await runStep([
+        "curl",
+        "--fail",
+        "--location",
+        "--silent",
+        "--show-error",
+        "--connect-timeout",
+        String(DOWNLOAD_CONNECT_TIMEOUT_S),
+        "--max-time",
+        String(DOWNLOAD_MAX_TIME_S),
+        "--max-filesize",
+        String(maxBytes),
+        "--output",
+        destination,
+        url,
+      ]);
+      if (result.code === 0) {
+        await assertFileSize(destination, maxBytes, url);
+        return;
       }
+      if (result.code === 63) {
+        throw assetTooLarge(url, maxBytes + 1, maxBytes);
+      }
+      if (result.code !== null) {
+        throw new InstallError(
+          "INSTALL_NETWORK",
+          `curl failed for ${redactUrlSecrets(url)}: ${safeStderr(result.stderr).slice(0, 400)}`,
+        );
+      }
+      // curl 不在（或它自己超时被杀）时才走到这里。fetch 也要带 signal：它同样会对
+      // 不回包的对端一直等，而这条兜底路径原先一个超时都没有。
+      await downloadWithFetch(url, destination, maxBytes);
+      await assertFileSize(destination, maxBytes, url);
+    } catch (error) {
+      await rm(destination, { force: true }).catch(() => null);
+      throw error;
     }
-    await rm(target, { force: true });
-    if (result.code !== null) {
-      throw new InstallError(
-        "INSTALL_NETWORK",
-        `curl failed for ${redactUrlSecrets(url)}: ${safeStderr(result.stderr).slice(0, 400)}`,
-      );
-    }
-    // curl 不在（或它自己超时被杀）时才走到这里。fetch 也要带 signal：它同样会对
-    // 不回包的对端一直等，而这条兜底路径原先一个超时都没有。
-    const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_MAX_TIME_S * 1000) });
-    if (!response.ok) {
-      throw new InstallError(
-        "INSTALL_NETWORK",
-        `${redactUrlSecrets(url)} answered HTTP ${response.status}`,
-      );
-    }
-    return new Uint8Array(await response.arrayBuffer());
   };
 }
 
@@ -445,6 +511,128 @@ async function ensureRuntimeDir(dataDir: string): Promise<string> {
  */
 const heldLockChains = new AsyncLocalStorage<ReadonlySet<string>>();
 
+const REPLACEMENT_JOURNAL = ".replacement.json";
+
+interface ReplacementRecord {
+  readonly version: 1;
+  readonly target: string;
+  readonly backup: string;
+  readonly staging: string;
+  readonly phase: "prepared" | "promoted";
+}
+
+/** 日志里的路径必须留在 runtime/ 内，避免损坏或被篡改的日志把替换指到包外。 */
+function replacementPath(runtimeDir: string, relative: string, field: string): string {
+  const resolved = path.resolve(runtimeDir, relative);
+  const rel = path.relative(runtimeDir, resolved);
+  if (
+    relative.length === 0 ||
+    path.isAbsolute(relative) ||
+    rel.length === 0 ||
+    rel === ".." ||
+    rel.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(rel)
+  ) {
+    throw new InstallError(
+      "INSTALL_STATE_CORRUPT",
+      `${REPLACEMENT_JOURNAL} has an unsafe ${field} path`,
+    );
+  }
+  return resolved;
+}
+
+async function readReplacementJournal(runtimeDir: string): Promise<ReplacementRecord | null> {
+  const file = path.join(runtimeDir, REPLACEMENT_JOURNAL);
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch (error) {
+    if (errorCodeOf(error) === "ENOENT") {
+      return null;
+    }
+    throw new InstallError("INSTALL_STATE_CORRUPT", `cannot read ${file}: ${String(error)}`, {
+      cause: error,
+    });
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new InstallError("INSTALL_STATE_CORRUPT", `${file} is not valid JSON`, { cause: error });
+  }
+  if (
+    !isPlainRecord(parsed) ||
+    parsed["version"] !== 1 ||
+    typeof parsed["target"] !== "string" ||
+    typeof parsed["backup"] !== "string" ||
+    typeof parsed["staging"] !== "string" ||
+    (parsed["phase"] !== "prepared" && parsed["phase"] !== "promoted")
+  ) {
+    throw new InstallError("INSTALL_STATE_CORRUPT", `${file} has an invalid shape`);
+  }
+  return {
+    version: 1,
+    target: parsed["target"],
+    backup: parsed["backup"],
+    staging: parsed["staging"],
+    phase: parsed["phase"],
+  };
+}
+
+/**
+ * 接管中断的目录替换。
+ *
+ * 目标存在且日志为 promoted 时，说明新目录已通过校验，保留目标并清掉旧备份；其余情况
+ * 只要 backup 在场就回滚旧目录，避免把晋升后、校验前的新目录当成可用环境。
+ */
+async function recoverInterruptedReplacement(runtimeDir: string): Promise<void> {
+  const record = await readReplacementJournal(runtimeDir);
+  if (record === null) {
+    return;
+  }
+  const target = replacementPath(runtimeDir, record.target, "target");
+  const backup = replacementPath(runtimeDir, record.backup, "backup");
+  const staging = replacementPath(runtimeDir, record.staging, "staging");
+  try {
+    const targetExists = await exists(target);
+    const backupExists = await exists(backup);
+    if (backupExists && (!targetExists || record.phase !== "promoted")) {
+      await rm(target, { recursive: true, force: true }).catch(() => null);
+      await rm(staging, { recursive: true, force: true }).catch(() => null);
+      await mkdir(path.dirname(target), { recursive: true });
+      await rename(backup, target);
+    } else {
+      await rm(staging, { recursive: true, force: true }).catch(() => null);
+      if (backupExists) {
+        await rm(backup, { recursive: true, force: true }).catch(() => null);
+      }
+    }
+    await rm(path.join(runtimeDir, REPLACEMENT_JOURNAL), { force: true });
+  } catch (error) {
+    // 还原失败时刻意保留日志与 backup：下一次安装仍能继续恢复，不能把旧环境当垃圾删掉。
+    throw new InstallError(
+      "INSTALL_FAILED",
+      `cannot recover interrupted replacement of ${target}: ${String(error)}`,
+      { cause: error },
+    );
+  }
+}
+
+/** 先写同目录临时文件再改名，避免日志本身留下半份 JSON。 */
+async function writeReplacementJournal(
+  runtimeDir: string,
+  record: ReplacementRecord,
+): Promise<void> {
+  const target = path.join(runtimeDir, REPLACEMENT_JOURNAL);
+  const staging = `${target}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(staging, JSON.stringify(record), "utf8");
+    await rename(staging, target);
+  } finally {
+    await rm(staging, { force: true }).catch(() => null);
+  }
+}
+
 /**
  * 在安装锁下跑一段工作。
  *
@@ -456,7 +644,7 @@ const heldLockChains = new AsyncLocalStorage<ReadonlySet<string>>();
  * 就是自己挡住自己，卸载永远报 BUSY。判据是「这条异步链路上是否已经持锁」，而不是
  * 「进程里有没有人在持锁」—— 后者会把并发的第二条安装放进来。
  *
- * @param dataDir - 插件数据目录
+ * @param dataDir - 数据目录
  * @param work - 锁下要做的事
  * @returns work 的返回值
  */
@@ -476,9 +664,82 @@ export async function withInstallLock<Result>(
   const handle = await acquireLock(lockPath);
   const chain = new Set([...(held ?? []), key]);
   try {
+    // 先接管上一次进程中断留下的替换事务，再开始新的安装或卸载。
+    await recoverInterruptedReplacement(runtimeDir);
     return await heldLockChains.run(chain, work);
   } finally {
     await handle.release();
+  }
+}
+
+/**
+ * 用 staging → backup → target 替换目录，并在失败时回滚。
+ *
+ * 这里**没有无窗口原子性**：旧目录移开与新目录晋升之间，目标路径会短暂缺席；进程被杀时
+ * 也只能依靠日志在下次安装前恢复。调用方须在安装锁内调用，恢复与替换因此不会并发。
+ */
+async function replaceDirectory(options: {
+  runtimeDir: string;
+  target: string;
+  staging: string;
+  label: string;
+  afterPromote?: () => void | Promise<void>;
+}): Promise<void> {
+  const { runtimeDir, target, staging, label } = options;
+  const backup = path.join(runtimeDir, ".tmp", `${path.basename(target)}-previous-${randomUUID()}`);
+  await mkdir(path.dirname(backup), { recursive: true });
+  const record: ReplacementRecord = {
+    version: 1,
+    target: path.relative(runtimeDir, target),
+    backup: path.relative(runtimeDir, backup),
+    staging: path.relative(runtimeDir, staging),
+    phase: "prepared",
+  };
+  await writeReplacementJournal(runtimeDir, record);
+  let movedAside = false;
+  let promoted = false;
+  try {
+    if (await exists(target)) {
+      await rename(target, backup);
+      movedAside = true;
+    }
+    await rename(staging, target);
+    promoted = true;
+    await options.afterPromote?.();
+    await writeReplacementJournal(runtimeDir, { ...record, phase: "promoted" });
+  } catch (error) {
+    let restored = !movedAside;
+    if (movedAside) {
+      await rm(target, { recursive: true, force: true }).catch(() => null);
+      try {
+        await rename(backup, target);
+        restored = true;
+      } catch {
+        restored = false;
+      }
+    } else if (promoted) {
+      await rm(target, { recursive: true, force: true }).catch(() => null);
+    }
+    if (restored) {
+      await rm(path.join(runtimeDir, REPLACEMENT_JOURNAL), { force: true }).catch(() => null);
+    }
+    if (error instanceof InstallError) {
+      throw error;
+    }
+    throw new InstallError("INSTALL_FAILED", `cannot replace ${label}: ${String(error)}`, {
+      cause: error,
+    });
+  }
+  // 先清旧备份，再撤日志：若第二步失败，下一次安装仍能按日志完成收尾。
+  let backupRemoved: boolean;
+  try {
+    await rm(backup, { recursive: true, force: true });
+    backupRemoved = true;
+  } catch {
+    backupRemoved = false;
+  }
+  if (backupRemoved) {
+    await rm(path.join(runtimeDir, REPLACEMENT_JOURNAL), { force: true }).catch(() => null);
   }
 }
 
@@ -493,7 +754,12 @@ export interface PythonInstallResult {
  * 文件名取清单 URL 的最后一段：那一份就是安装器原本要下载的东西，哈希校验照旧，所以离线
  * 与联网走的是同一条校验；文件不在就是一条点名的失败，而不是退回联网。
  */
-async function offlineArchive(assets: string, url: string): Promise<Uint8Array> {
+async function offlineArchive(
+  assets: string,
+  url: string,
+  destination: string,
+  maxBytes: number,
+): Promise<void> {
   if (!URL.canParse(url)) {
     throw new InstallError(
       "INSTALL_OFFLINE_ASSETS",
@@ -513,19 +779,28 @@ async function offlineArchive(assets: string, url: string): Promise<Uint8Array> 
   }
   const names = raw === decoded ? [raw] : [decoded, raw];
   const found = await Promise.all(
-    names.map(async (name) => ({
-      name,
-      bytes: await readFile(path.join(assets, name)).catch(() => null),
-    })),
+    names.map(async (name) => {
+      const file = path.join(assets, name);
+      try {
+        const info = await stat(file);
+        return { file, size: info.size };
+      } catch {
+        return null;
+      }
+    }),
   );
-  const bytes = found.find((item) => item.bytes !== null)?.bytes;
-  if (bytes === undefined || bytes === null) {
+  const source = found.find((item) => item !== null);
+  if (source === undefined) {
     throw new InstallError(
       "INSTALL_OFFLINE_ASSETS",
       `offline python archive missing under ${assets}: expected ${names.join(" or ")}`,
     );
   }
-  return new Uint8Array(bytes);
+  if (source.size > maxBytes) {
+    throw assetTooLarge(url, source.size, maxBytes);
+  }
+  await copyFile(source.file, destination);
+  await assertFileSize(destination, maxBytes, url);
 }
 
 /**
@@ -548,19 +823,17 @@ export async function installPython(
     await mkdir(tmpRoot, { recursive: true });
     const archive = path.join(tmpRoot, "python.tar.gz");
     try {
-      const bytes =
-        assets === undefined
-          ? await io.download(asset.url)
-          : await offlineArchive(assets, asset.url);
-      const digest = createHash("sha256").update(bytes).digest("hex");
+      await (assets === undefined
+        ? io.download(asset.url, archive, asset.sizeBytes)
+        : offlineArchive(assets, asset.url, archive, asset.sizeBytes));
+      await assertFileSize(archive, asset.sizeBytes, asset.url);
+      const digest = await hashFile(archive);
       if (digest !== asset.sha256) {
         throw new InstallError(
           "INSTALL_HASH_MISMATCH",
           `python archive hash ${digest} does not match ${asset.sha256}`,
         );
       }
-      // 临时文件先写到磁盘：解压器需要真实路径，也保证失败时能整段清掉。
-      await writeFile(archive, bytes);
       const extractDir = path.join(tmpRoot, "extract");
       await mkdir(extractDir, { recursive: true });
       await io.extract(archive, extractDir);
@@ -580,28 +853,30 @@ export async function installPython(
       }
       const target = path.dirname(path.dirname(managedPythonPath(dataDir)));
       await mkdir(path.dirname(target), { recursive: true });
-      // 先解到同级暂存名、再 rename 换上去：`rm` 之后 `cp` 之前被打断（Ctrl-C / 被杀 /
-      // 磁盘满）会让托管位置空着，而 venv 的 `bin/python3` 是指到这里的符号链接 ——
-      // 断链之后状态页报「没装」、实际上一半文件还在，现场与「从没装过」分不开。
-      // 同一文件系统内的 rename 是原子的：要么旧目录在位，要么新目录在位。
       const staging = `${target}.new-${randomUUID()}`;
       try {
         // 必须解引用：python-build-standalone 的 `python3` 是相对软链，原样 cp 会让目标
         // 指进临时解压目录 —— 那个目录在 finally 里被删，托管解释器当场变成断链（真机 smoke 抓到）。
         await cp(source, staging, { recursive: true, dereference: true });
-        await rm(target, { recursive: true, force: true });
-        await rename(staging, target);
       } catch (error) {
-        await rm(staging, { recursive: true, force: true });
+        await rm(staging, { recursive: true, force: true }).catch(() => null);
         throw error;
       }
       const pythonPath = managedPythonPath(dataDir);
-      if (!executable(pythonPath)) {
-        throw new InstallError("INSTALL_FAILED", "python archive did not contain bin/python3");
-      }
+      await replaceDirectory({
+        runtimeDir: path.join(dataDir, "runtime"),
+        target,
+        staging,
+        label: "managed python",
+        afterPromote: () => {
+          if (!executable(pythonPath)) {
+            throw new InstallError("INSTALL_FAILED", "python archive did not contain bin/python3");
+          }
+        },
+      });
       return { pythonPath, version: runtimeManifest.darwinArm64.pythonVersion };
     } finally {
-      await rm(tmpRoot, { recursive: true, force: true });
+      await rm(tmpRoot, { recursive: true, force: true }).catch(() => null);
       // 只在空了的时候撤掉 .tmp；别的安装可能正占着它。
       await rmdir(path.join(dataDir, "runtime", ".tmp")).catch(() => null);
     }
@@ -724,47 +999,6 @@ export async function rewriteShebangs(
 }
 
 /**
- * core 安装的收尾：清掉暂存目录；换装没落地时先删半成品、再把旧 venv 搬回原位。
- *
- * 全部尽力而为 —— 收尾失败不该掩盖调用方真正要看到的那个错误（比如 state.json 写不进去）。
- *
- * @param paths - 最终 venv、旧 venv 的暂存位、本次的暂存 venv
- * @param restore - 是否要把旧 venv 搬回原位（rename 或状态写入失败时为真）
- */
-async function finishCoreInstall(
-  paths: { venv: string; previousVenv: string; staging: string },
-  restore: boolean,
-): Promise<void> {
-  let restoreFailed = false;
-  if (restore) {
-    try {
-      await rm(paths.venv, { recursive: true, force: true });
-    } catch {
-      // 半成品清不掉也要继续试还原。
-    }
-    try {
-      await rename(paths.previousVenv, paths.venv);
-    } catch {
-      // 还原失败：旧 venv 还留在 .tmp/venv-previous-*。那是用户原本可用的环境，
-      // 必须留着 —— 下面那段收尾清理会把它删掉，所以这一支要跳过。
-      restoreFailed = true;
-    }
-  }
-  if (!restoreFailed) {
-    try {
-      await rm(paths.previousVenv, { recursive: true, force: true });
-    } catch {
-      // 收尾清理尽力而为。
-    }
-  }
-  try {
-    await rm(paths.staging, { recursive: true, force: true });
-  } catch {
-    // 同上。
-  }
-}
-
-/**
  * 建 venv 并安装 core 依赖。
  *
  * 先装进临时 venv，成功后才替换旧 venv —— 中断或失败时旧包仍然可用。
@@ -788,8 +1022,6 @@ export async function installCore(options: {
     const runtimeDir = await ensureRuntimeDir(options.dataDir);
     const venv = path.join(runtimeDir, "venv");
     const staging = path.join(runtimeDir, ".tmp", `venv-${randomUUID()}`);
-    // 旧 venv 挪去这里而不是直接删：换装失败时要能把它原样搬回来。
-    const previousVenv = path.join(runtimeDir, ".tmp", `venv-previous-${randomUUID()}`);
     const requirements = path.join(options.repoRoot, "py", "runtime-requirements.txt");
     const requirementFiles = [requirements];
     if (options.documents === true) {
@@ -807,11 +1039,6 @@ export async function installCore(options: {
       }
       requirementFiles.push(documentsRequirements);
     }
-    let movedAside = false;
-    // 「换装完成」以状态写成功为准，不是以 rename 成功为准：venv 换过去之后还要把
-    // state.json 写成功，那才算这一次安装真的落地。rename 成功而状态写入失败时若就此收工，
-    // 磁盘上留着的是「新 venv + 旧状态/坏状态」，用户看到安装失败、包却半新半旧。
-    let committed = false;
     try {
       const created = await io.spawn([options.pythonPath, "-m", "venv", staging]);
       if (created.code !== 0) {
@@ -853,35 +1080,29 @@ export async function installCore(options: {
       }
       // 先把 shebang 改在暂存目录里：这一步失败时旧 venv 还一动不动。
       await rewriteShebangs(staging, staging, venv);
-      // 旧 venv 先挪开而不是删掉，rename 失败（权限、目标被占）时才还原得回来。
-      try {
-        if (await exists(venv)) {
-          await rename(venv, previousVenv);
-          movedAside = true;
-        }
-        await rename(staging, venv);
-      } catch (error) {
-        throw new InstallError("INSTALL_FAILED", `cannot replace ${venv}: ${String(error)}`, {
-          cause: error,
-        });
-      }
-      // 合并而不是覆盖：重装 core 不能把已经装好的 browser 标记抹掉。
-      const previous = await readRuntimeState(options.dataDir);
-      const packs = {
-        ...(isPlainRecord(previous["packs"]) ? previous["packs"] : {}),
-        core: "ready",
-        ...(options.markDocuments === true ? { documents: "ready" } : {}),
-      };
-      await writeRuntimeState(options.dataDir, {
-        ...previous,
-        packs,
-        python: options.pythonPath,
+      await replaceDirectory({
+        runtimeDir,
+        target: venv,
+        staging,
+        label: "core venv",
+        afterPromote: async () => {
+          // 合并而不是覆盖：重装 core 不能把已经装好的 browser 标记抹掉。状态写成功才算
+          // 这次替换落地；写失败时 replaceDirectory 会把旧 venv 搬回来。
+          const previous = await readRuntimeState(options.dataDir);
+          const packs = {
+            ...(isPlainRecord(previous["packs"]) ? previous["packs"] : {}),
+            core: "ready",
+            ...(options.markDocuments === true ? { documents: "ready" } : {}),
+          };
+          await writeRuntimeState(options.dataDir, {
+            ...previous,
+            packs,
+            python: options.pythonPath,
+          });
+        },
       });
-      committed = true;
     } finally {
-      // 「换装没落地」= 旧 venv 已挪开、而这次安装又没走到 committed：
-      // rename 或状态写入失败都算，必须把旧 venv 搬回来。
-      await finishCoreInstall({ venv, previousVenv, staging }, movedAside && !committed);
+      await rm(staging, { recursive: true, force: true }).catch(() => null);
     }
   });
 }

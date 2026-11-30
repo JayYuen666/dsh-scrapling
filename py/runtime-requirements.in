@@ -1,0 +1,13 @@
+# 托管 venv 的运行期主钉源（非发布文件）。改这里之后重新生成闭包：
+#
+#     uv pip compile py/runtime-requirements.in --generate-hashes --python-version 3.14 \
+#         --upgrade -o py/runtime-requirements.txt
+#
+# `--upgrade` 不能省：目标文件已存在时 uv 会把它当偏好，不加这一项会保留旧版本。
+#
+# 目标平台是安装器唯一支持的 macOS arm64，所以这里不生成 universal 闭包。
+# pypdf 是可选 documents 能力包，单独钉在 py/documents-requirements.txt。
+scrapling[rag]==0.5.2
+mcp==2.3.0
+redis==8.1.0
+certifi==2026.11.20

@@ -568,6 +568,32 @@ describe("runCli", () => {
     expect(enabled.lines.join("\n")).toContain("setup --feature mcp --apply");
   });
 
+  it("setup 把 profile 里的浏览器路径写进官方条目 env", async () => {
+    const { deps, lines, dataDir } = harness();
+    const profile = profileDir(
+      dataDir,
+      `${ENABLED_LINE}    browserExecutablePath: /tmp/custom chromium\n${SERVER_LINE}\n`,
+    );
+    await expect(
+      runCli([SETUP, MODE, OFFICIAL, ACCEPT_RISK, PROFILE, profile], deps),
+    ).resolves.toBe(0);
+    const output = lines.join("\n");
+    expect(output).toContain("        env:");
+    expect(output).toContain('          SCRAPLING_EXECUTABLE_PATH: "/tmp/custom chromium"');
+  });
+
+  it("setup 拒绝相对浏览器路径：写进 patch 后会被宿主按自己的 cwd 解析", async () => {
+    const { deps, lines, dataDir } = harness();
+    const profile = profileDir(
+      dataDir,
+      `${ENABLED_LINE}    browserExecutablePath: bin/chromium\n${SERVER_LINE}\n`,
+    );
+    await expect(
+      runCli([SETUP, MODE, OFFICIAL, ACCEPT_RISK, PROFILE, profile], deps),
+    ).resolves.toBe(1);
+    expect(lines.join("\n")).toContain("OFFICIAL_MCP_EXECUTABLE_PATH");
+  });
+
   it("官方 server 已装在托管 venv 里时不再报缺二进制", async () => {
     const { deps, lines, dataDir } = harness();
     const bin = path.join(dataDir, "runtime", "venv", "bin");

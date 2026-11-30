@@ -965,11 +965,11 @@ export const MESSAGES: MessagesCatalog<ScraplingMessages> = {
     browserTimeoutMsDescription: "本次浏览器超时（毫秒），不超过部署上限。",
 
     sessionTypeDescription:
-      "static（curl_cffi，最快）/ stealth（patchright，本机浏览器）/ remote（连接部署配置的 CDP 浏览器，独立 context）。",
+      "static（curl_cffi，最快）/ stealth（patchright，本机浏览器）/ remote（连接部署配置的 CDP 浏览器，默认独立 context，部署可改为复用已有登录态）。",
     sessionTypeStaticOnlyDescription:
       "static（curl_cffi）。这台机器没有可用的浏览器，只有这一个档可选。",
     sessionTypeRemoteDescription:
-      "static（curl_cffi）/ remote（连接部署配置的 CDP 浏览器，独立 context；不需要本机 Chromium）。",
+      "static（curl_cffi）/ remote（连接部署配置的 CDP 浏览器，默认独立 context、部署可复用已有登录态；不需要本机 Chromium）。",
     sessionStateSaveToolDescription:
       "把一个浏览器会话的登录态（cookie、localStorage、IndexedDB）存成一个文件，" +
       "下次用 scrapling_session_state_load 载入即可复用，不必重新登录。登录完成之后再调用。",
@@ -1482,11 +1482,11 @@ export const MESSAGES: MessagesCatalog<ScraplingMessages> = {
       "Browser timeout for this call in milliseconds, capped by the deployment limit.",
 
     sessionTypeDescription:
-      "static (curl_cffi, fastest) / stealth (patchright, local browser) / remote (deployment-configured CDP browser, isolated context).",
+      "static (curl_cffi, fastest) / stealth (patchright, local browser) / remote (deployment-configured CDP browser; isolated context by default, deployment may reuse its existing login).",
     sessionTypeStaticOnlyDescription:
       "static (curl_cffi). This machine has no usable browser, so that is the only choice.",
     sessionTypeRemoteDescription:
-      "static (curl_cffi) / remote (deployment-configured CDP browser, isolated context; no local Chromium required).",
+      "static (curl_cffi) / remote (deployment-configured CDP browser, isolated context by default, deployment may reuse its existing login; no local Chromium required).",
     sessionStateSaveToolDescription:
       "Save a browser session's login state (cookies, localStorage, IndexedDB) to a file; load it with " +
       "scrapling_session_state_load next time instead of signing in again. Call it after the login completes.",

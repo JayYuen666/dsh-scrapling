@@ -58,6 +58,9 @@ describe.each(ARTIFACTS)("$file 与当前源码同步", ({ file, build }) => {
 interface LoadedModule {
   readonly id: string;
   readonly factory: (require: (spec: string) => unknown) => Record<string, unknown>;
+  readonly meta?: () => {
+    readonly stylesheets?: Readonly<Record<string, { readonly text: () => string }>>;
+  };
 }
 
 /** Proxy 的目标必须可调用才容得下 apply 陷阱；这条函数本身永远不会被跑到。 */
@@ -110,6 +113,16 @@ describe("client.js 的 ModuleLoader 外壳", () => {
     expect(loadClientModule(code).id).toBe(name);
   });
 
+  it("结果行样式通过 meta.stylesheets 注册，入口不再手动插入 style", async () => {
+    const registration = loadClientModule(await buildClient());
+    const sheets = registration.meta?.().stylesheets;
+    expect(Object.keys(sheets ?? {})).toStrictEqual(["client.css"]);
+    expect(sheets?.["client.css"]?.text()).toContain(".dsh-scrapling-page");
+    const entry = readFileSync(path.join(root, "src", "client-entry.ts"), "utf8");
+    expect(entry).not.toMatch(/createElement\(["']style["']\)/u);
+    expect(entry).not.toContain("installStyle");
+  });
+
   it("factory 体的第一条语句是严格模式指令（被包进 外壳 后放回原位）", async () => {
     const code = await buildClient();
     expect(code).toMatch(/factory: \(require\) => \{\n\s*['"]use strict['"];/u);
@@ -122,7 +135,7 @@ describe("client.js 的 ModuleLoader 外壳", () => {
       (match) => match.groups?.["spec"] ?? "",
     );
     // shared 的客户端行由 patch 的固定 id 供应行提供（唯一外置的 shared 子路径）；
-    // 0.2.14 前读取器从 shared/lib/typert-client 取用时该子路径会被内联（宿主模块表只
+    // 0.3.0 前读取器从 shared/lib/typert-client 取用时该子路径会被内联（宿主模块表只
     // 物化供应行声明的 /client，外置它会让 require 落空、整卡不激活）；旧子路径删除后
     // 读取器统一走 /client，其余依赖仍内联。
     expect([...new Set(specs)].toSorted()).toStrictEqual([
