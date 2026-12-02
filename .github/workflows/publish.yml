@@ -18,7 +18,7 @@ permissions:
 # 与 ci.yml 同一枚取值：门禁 certify 的那棵树与发布装的树要由同一个 pnpm 解出。GitHub Actions 没有
 # 跨文件的 env，抬版本时与 ci.yml 那份一起动。
 env:
-  PNPM_VERSION: 12.11.2
+  PNPM_VERSION: 12.25.1
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -51,7 +51,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.3
           registry-url: https://registry.npmjs.org

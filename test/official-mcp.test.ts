@@ -22,7 +22,9 @@ function thrown(options: Parameters<typeof officialMcpPlan>[0]): unknown {
 
 function failure(options: Parameters<typeof officialMcpPlan>[0]): OfficialMcpError {
   const error = thrown(options);
+
   expect(error, "拒绝必须是本模块的点名错误").toBeInstanceOf(OfficialMcpError);
+
   return error as OfficialMcpError;
 }
 
@@ -97,9 +99,13 @@ interface PatchReading {
 function readPatch(patch: string): PatchReading {
   const lines = patch.split("\n");
   const commandLines = lines.filter((text) => text.trimStart().startsWith("command:"));
+
   expect(commandLines).toHaveLength(1);
+
   const line = commandLines[0] ?? "";
+
   expect(line.startsWith(COMMAND_INDENT)).toBe(true);
+
   let parent = "";
   for (let offset = lines.indexOf(line) - 1; offset >= 0; offset -= 1) {
     const above = lines[offset] ?? "";
@@ -108,14 +114,17 @@ function readPatch(patch: string): PatchReading {
       break;
     }
   }
+
   // 同层还有 serverName / transport / args / startupTimeoutMs / failOnStartupError /
   // toolLoading 六行，它们也是 8 位缩进，所以父级是「缩进比它浅的第一行」，不是上一行。
   expect(parent.trim()).toBe("config:");
+
   const fields: Record<string, string> = {};
   for (const entry of lines.filter((text) => text.startsWith(COMMAND_INDENT))) {
     const colon = entry.indexOf(":");
     fields[entry.slice(0, colon).trim()] = entry.slice(colon + 1).trim();
   }
+
   expect(Object.keys(fields).toSorted()).toStrictEqual([
     "args",
     "command",
@@ -128,6 +137,7 @@ function readPatch(patch: string): PatchReading {
   // 60s 是常量 OFFICIAL_MCP_STARTUP_TIMEOUT_MS 的现值：官方 server 是托管 venv 起的
   // Python 子进程，冷启要 import scrapling 的依赖链，宿主默认的 30s 在慢机器上会先到期。
   expect(fields["startupTimeoutMs"]).toBe("60000");
+
   const rawCommand = fields["command"] ?? "";
   return { fields, rawCommand, command: readDoubleQuoted(rawCommand) };
 }
@@ -135,6 +145,7 @@ function readPatch(patch: string): PatchReading {
 describe("officialMcpPlan", () => {
   it("两项表态都给才生成：命令指向托管 venv 的 scrapling-mcp，args 为空", () => {
     const plan = officialMcpPlan(ENABLED);
+
     // 托管 venv 由安装器建，而安装器只在 macOS arm64 上工作；入口布局跟解释器同源：
     // POSIX 在 bin/，Windows 在 Scripts/ 且可执行体带 .exe。
     expect(plan.command).toBe(
@@ -154,17 +165,20 @@ describe("officialMcpPlan", () => {
 
   it("显式 on-demand 时写进官方条目", () => {
     const plan = officialMcpPlan({ ...ENABLED, toolLoading: "on-demand" });
+
     expect(plan.patch).toContain("        toolLoading: on-demand");
   });
 
   it("未配置浏览器路径时不写 env", () => {
     const plan = officialMcpPlan(ENABLED);
+
     expect(plan.patch).not.toContain("        env:");
   });
 
   it("配置浏览器路径时按双引号标量写进 env", () => {
     const executablePath = '/tmp/Chromium "custom" #1';
     const plan = officialMcpPlan({ ...ENABLED, executablePath });
+
     expect(plan.patch).toContain("        env:");
     expect(plan.patch).toContain(
       `          SCRAPLING_EXECUTABLE_PATH: ${JSON.stringify(executablePath)}`,
@@ -173,35 +187,41 @@ describe("officialMcpPlan", () => {
 
   it("浏览器路径不是绝对路径时拒绝", () => {
     const error = failure({ ...ENABLED, executablePath: "bin/chromium" });
+
     expect(error.code).toBe("OFFICIAL_MCP_EXECUTABLE_PATH");
     expect(error.message).toContain("bin/chromium");
   });
 
   it("dataDir 不是绝对路径时拒绝：相对路径会被宿主按它自己的 cwd 解析", () => {
     const error = failure({ dataDir: "relative/data", enabled: true, acceptedRisk: true });
+
     expect(error.code).toBe("OFFICIAL_MCP_DATA_DIR");
     expect(error.message).toContain("relative/data");
   });
 
   it("没开 officialMcpEnabled 时拒绝，并点名缺哪一项", () => {
     const error = failure({ ...ENABLED, enabled: false });
+
     expect(error.code).toBe("OFFICIAL_MCP_DISABLED");
     expect(error.message).toContain("officialMcpEnabled");
   });
 
   it("没接受风险时拒绝，且不能靠开关联动蒙过去", () => {
     const error = failure({ ...ENABLED, acceptedRisk: false });
+
     expect(error.code).toBe("RISK_NOT_ACCEPTED");
     expect(error.message).toContain("--accept-risk");
   });
 
   it("两缺其一时，先报开关那一层", () => {
     const error = failure({ dataDir: DATA_DIR, enabled: false, acceptedRisk: false });
+
     expect(error.code).toBe("OFFICIAL_MCP_DISABLED");
   });
 
   it("风险文案点名「不经本插件守卫」与 evaluate，且不写工具条数", () => {
     const plan = officialMcpPlan(ENABLED);
+
     expect(plan.risk).toContain("守卫");
     expect(plan.risk).toContain("browser_evaluate");
     // 条数是官方 server 随版本变的事实：它一旦漂了，用户按这段做 `--accept-risk` 表态时
@@ -212,6 +232,7 @@ describe("officialMcpPlan", () => {
 
   it("客户端安装命令钉在宿主同线版本，绝不取 latest", () => {
     const plan = officialMcpPlan(ENABLED);
+
     expect(plan.installCommand).toContain(`@deepseek-ai/dsh-mcp-client@${MCP_DEFAULT_CLIENT_PIN}`);
     expect(plan.installCommand).not.toContain("latest");
   });
@@ -222,6 +243,7 @@ describe("官方条目的 command 标量", () => {
     const dataDir = "/tmp/dsh data #1/C:";
     const plan = officialMcpPlan({ dataDir, enabled: true, acceptedRisk: true });
     const read = readPatch(plan.patch);
+
     // 裸标量在这一行上会从 '#' 起被当注释，plan.command 的后半截就没了。
     expect(plan.patch).not.toContain(`command: ${plan.command}`);
     expect(read.rawCommand.startsWith('"')).toBe(true);
@@ -243,6 +265,7 @@ describe("官方条目的 command 标量", () => {
     const dataDir = '/tmp/a "quoted" \\ dir\nnext\tline: #';
     const plan = officialMcpPlan({ dataDir, enabled: true, acceptedRisk: true });
     const read = readPatch(plan.patch);
+
     expect(read.rawCommand.startsWith('"')).toBe(true);
     expect(read.command).toBe(plan.command);
   });
@@ -252,6 +275,7 @@ describe("官方条目的 command 标量", () => {
     const dataDir = "/tmp/cr\rctl\u0001dir";
     const plan = officialMcpPlan({ dataDir, enabled: true, acceptedRisk: true });
     const read = readPatch(plan.patch);
+
     expect(read.rawCommand).toContain(String.raw`\r`);
     expect(read.rawCommand).toContain(String.raw`\u0001`);
     expect(read.command).toBe(plan.command);
@@ -267,6 +291,7 @@ describe("官方条目的 command 标量", () => {
       acceptedRisk: true,
     });
     const read = readPatch(plan.patch);
+
     expect(read.rawCommand).toContain(String.raw`\u2028`);
     expect(read.rawCommand).toContain(String.raw`\u2029`);
     expect(read.command).toBe(plan.command);
@@ -288,6 +313,7 @@ describe("官方条目的 command 标量", () => {
     ]) {
       expect(read.rawCommand).toContain(escape);
     }
+
     // 读者对不认识的转义是直接抛的：能读回来就说明写出的形态在这套规则里说得通。
     expect(read.command).toBe(plan.command);
   });
@@ -296,6 +322,7 @@ describe("官方条目的 command 标量", () => {
 describe("officialMcpHint", () => {
   it("开着时指路 setup，并把放弃了什么一并说出来", () => {
     const hint = officialMcpHint(true);
+
     expect(hint).toContain("--accept-risk");
     expect(hint).toContain("browser_evaluate");
   });
@@ -309,6 +336,7 @@ describe("officialMcpHint", () => {
 
   it("没开时只指那一枚开关，不提风险细节", () => {
     const hint = officialMcpHint(false);
+
     expect(hint).toContain("officialMcpEnabled");
     expect(hint).not.toContain("browser_evaluate");
   });

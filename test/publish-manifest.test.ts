@@ -389,6 +389,7 @@ describe("entryFiles 认全 exports 的三种合法写法", () => {
 describe("注释行的取法", () => {
   it("块注释里不带前导星的正文行也参与", () => {
     const text = ["/*", "下一份报告的时间线写在 2026 年那档", "*/"].join("\n");
+
     expect(commentLines("a.ts", text)).toStrictEqual([
       "/*",
       "下一份报告的时间线写在 2026 年那档",
@@ -403,6 +404,7 @@ describe("注释行的取法", () => {
       " * 块注释的续行算",
       'const s = "2026-01-01";',
     ].join("\n");
+
     expect(commentLines("a.ts", text)).toStrictEqual(["// 单独的注释行算", " * 块注释的续行算"]);
   });
 
@@ -416,6 +418,7 @@ describe("注释行的取法", () => {
 
   it("文档取正文、跳过代码块，围栏不配对时抛", () => {
     const text = ["正文一行", "```", "2026-01-01 是示例数据", "```", "又一行正文"].join("\n");
+
     expect(commentLines("README.md", text)).toStrictEqual(["正文一行", "```", "```", "又一行正文"]);
     expect(() => {
       commentLines("README.md", "正文\n```\n没收尾");
@@ -442,6 +445,7 @@ describe("files 模式的归类", () => {
 
   it("包根那一层不递归：根级模式不会把依赖目录扫进覆盖集合", async () => {
     const rootLevel = await expand(shapeOf("*.json"), "*.json");
+
     // 递归会把 node_modules 与 dist 里的 .json 一起当成「包根上的根级文件」，覆盖集合当场失真。
     expect(rootLevel.length, "包根上总该有 json 文件，否则这条是空转").toBeGreaterThan(0);
     expect(rootLevel.filter((name) => name.includes("/"))).toStrictEqual([]);
@@ -462,7 +466,9 @@ describe("发布形态", () => {
       .filter((name) => name.endsWith(".py"))
       .toSorted()
       .map((name) => `py/${name}`);
+
     expect(runtimePy.length, "py/ 下不该没有运行模块").toBeGreaterThan(0);
+
     const required = [
       ...runtimePy,
       "py/runtime-requirements.txt",
@@ -472,12 +478,14 @@ describe("发布形态", () => {
       "bin/dsh-scrapling.mjs",
     ];
     const files = pkg.files ?? [];
+
     expect(required.filter((entry) => !files.includes(entry))).toStrictEqual([]);
     expect(pkg.bin?.["dsh-scrapling"]).toBe("./bin/dsh-scrapling.mjs");
   });
 
   it("mcp server 自述的版本与包版本同值，SDK 是声明过的运行期依赖", async () => {
     const { manifest: pkg } = surface;
+
     expect(MCP_SERVER_NAME).toBe("scrapling");
     // 版本号写死在代码里，靠这条断言跟着 package.json 走：发布时忘了抬，红在这里而不是让客户
     // 连上一个自称旧版的 server。
@@ -489,7 +497,9 @@ describe("发布形态", () => {
   it("files 覆盖全部入口目标（换个发布器也不会发出悬空入口）", async () => {
     const { manifest, shipped } = surface;
     const targets = entryFiles(manifest);
+
     expect(targets.length, "入口面不该是空的").toBeGreaterThan(0);
+
     for (const target of targets) {
       expect(
         shipped.has(asRelative(target.file)),
@@ -514,6 +524,7 @@ describe("发布形态", () => {
 
   it("py/extraction.py 在 files 里", async () => {
     const { manifest } = surface;
+
     expect(manifest.files).toContain("py/extraction.py");
   });
 });
@@ -562,6 +573,7 @@ describe("宿主依赖的版本形状（升级防线）", () => {
       ([name, range]) =>
         name.startsWith(DSH_PREFIX) && !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/u.test(range),
     );
+
     expect(ranged, "这些 dsh-* 开发依赖没有精确钉住版本").toStrictEqual([]);
   });
 
@@ -573,9 +585,12 @@ describe("宿主依赖的版本形状（升级防线）", () => {
     const dshDev = Object.entries(manifest.devDependencies ?? {}).filter(([name]) =>
       name.startsWith(DSH_PREFIX),
     );
+
     expect(dshDev.length, "至少要钉住一枚 dsh-* 开发依赖，否则这条是空转").toBeGreaterThan(0);
+
     const baseline = dshDev[0]?.[1];
     const drifted = dshDev.filter(([, range]) => range !== baseline);
+
     expect(drifted, `这些 dsh-* 与 ${baseline} 不同版本`).toStrictEqual([]);
   });
 
@@ -585,10 +600,13 @@ describe("宿主依赖的版本形状（升级防线）", () => {
     // plugin-compatibility 里 engines.dsh 存在即独判），所以这一位是发布元数据的含义问题。
     const { manifest } = surface;
     const bare = manifest.peerDependencies?.["@deepseek-ai/dsh"] ?? "";
+
     expect(bare, "裸 dsh 的 peer 缺失：支持窗口就失去基准了").toMatch(/^\^/u);
+
     const offPolicy = Object.entries(manifest.peerDependencies ?? {}).filter(
       ([name, range]) => name.startsWith(DSH_PREFIX) && range !== bare,
     );
+
     expect(offPolicy, "这些 dsh-* peer 与裸 dsh 不是同一条范围").toStrictEqual([]);
   });
 
@@ -603,9 +621,11 @@ describe("宿主依赖的版本形状（升级防线）", () => {
     // `dsh-error` 与 `dsh-tools` 两枚）。本机也不复现——伞根 node_modules 里有那两份包，把问题盖住了。
     const code = await readFile(path.join(pkgDir, "host.js"), "utf8");
     const imported = valueImportedPackages(code);
+
     expect(imported.size, "产物里一枚宿主包都没抓到：这道门在空转，判据本身要复核").toBeGreaterThan(
       0,
     );
+
     const { manifest } = surface;
     const optional = new Set(
       Object.entries(manifest.peerDependenciesMeta ?? {})
@@ -613,6 +633,7 @@ describe("宿主依赖的版本形状（升级防线）", () => {
         .map(([name]) => name),
     );
     const offenders = [...imported].filter((name) => optional.has(name)).toSorted();
+
     expect(
       offenders,
       "这些包在产物里是值导入、却标了 optional peer：npm 不会替我们装，装出去就 ERR_MODULE_NOT_FOUND",
@@ -624,7 +645,9 @@ describe("注释与文档没有内部指涉", () => {
   it("源码与文档的注释里没有日期", async () => {
     const collected = await collectSources(pkgDir, "");
     const sources = collected.toSorted();
+
     expect(sources.length, "至少要扫到源码文件").toBeGreaterThan(0);
+
     const texts = await Promise.all(
       sources.map(async (file) => ({
         file,
@@ -655,7 +678,9 @@ const TOOL_COUNT_ANCHOR = 20;
 describe("构建产物可载入", () => {
   it("host.js 真的能 import（内联的宿主包会在模块顶层就炸）", async () => {
     const artifact = path.join(pkgDir, "host.js");
+
     expect(existsSync(artifact), "host.js 不存在：先跑 node build-host.mjs").toBe(true);
+
     // 按 dsh 的加载方式（按包名/路径 import ESM）载入，而不是 require。
     const loaded = (await import(pathToFileURL(artifact).href)) as Record<string, unknown>;
     for (const name of ["apply", "Config", "name", "inject", "TOOL_SPECS"]) {
@@ -671,6 +696,7 @@ describe("构建产物可载入", () => {
       code.matchAll(/@module (?<pkg>@deepseek-ai\/[\w-]+)/gu),
       (found) => found.groups?.["pkg"],
     );
+
     expect(inlined, `这些宿主包被内联进产物了: ${[...new Set(inlined)].join(", ")}`).toStrictEqual(
       [],
     );
@@ -692,6 +718,7 @@ describe("构建产物可载入", () => {
     const specifiers = new Set(
       Array.from(code.matchAll(/\bfrom\s*"(?<spec>[^"]+)"/gu), (found) => found.groups?.["spec"]),
     );
+
     // 判据本体是那个 Set；失败时 diff 会直接把产物里的说明符清单摆出来，够定位。
     expect(specifiers.has("@deepseek-ai/dsh-error")).toBe(true);
   });
@@ -726,11 +753,15 @@ describe("构建产物可载入", () => {
       documents: true,
       version: "0.5.2",
     };
+
     // 手写的只有这一处锚点：登记表换了数量，它要响，让人去核对 README 与设置卡文案。
     expect(artifact.TOOL_SPECS).toHaveLength(TOOL_COUNT_ANCHOR);
+
     const { ready } = artifact.planTools(allOn, full, true, true, true);
+
     // 全开且能力齐时，注册数等于登记表长度：这条是关系，不是第二个数字。
     expect(ready).toHaveLength(artifact.TOOL_SPECS.length);
+
     // 关掉浏览器的分支同样要成立。依赖浏览器的那组由登记表的 requires 字段问出来：抄一份
     // 名单的话，以后加一只 browser / browser-or-remote 工具，这条断言会照样绿而漏掉它。
     const browserTools = artifact.TOOL_SPECS.filter(
@@ -743,6 +774,7 @@ describe("构建产物可载入", () => {
       true,
       true,
     );
+
     expect(browserTools, "登记表里没有依赖浏览器的工具，这条断言就成空转了").not.toHaveLength(0);
     expect(withoutBrowser).toStrictEqual(ready.filter((name) => !browserTools.includes(name)));
   });
@@ -762,6 +794,7 @@ describe("版本与变更记录", () => {
     if (top === undefined) {
       throw new Error("CHANGELOG.md 里没有任何版本标题");
     }
+
     expect(top, "CHANGELOG 顶部版本必须与 package.json 的 version 一致").toBe(manifest.version);
   });
 });

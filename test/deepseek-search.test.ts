@@ -119,12 +119,15 @@ describe("deepseek ready", () => {
 
   it("returns false for empty, unresolved, or throwing candidates", async () => {
     await expect(deepseekReady(deps(), undefined)).resolves.toBe(false);
+
     const unresolved = auth({
       candidates: () => [
         { kind: "account", unresolved: "connection", error: new Error("missing") },
       ],
     });
+
     await expect(deepseekReady(deps({ deepseekAuth: unresolved }), undefined)).resolves.toBe(false);
+
     const throwingCandidate = auth({
       candidates: () => [
         {
@@ -135,14 +138,17 @@ describe("deepseek ready", () => {
         },
       ],
     });
+
     await expect(deepseekReady(deps({ deepseekAuth: throwingCandidate }), undefined)).resolves.toBe(
       false,
     );
+
     const throwingCandidates = auth({
       candidates: () => {
         throw new Error("connection failed");
       },
     });
+
     await expect(
       deepseekReady(deps({ deepseekAuth: throwingCandidates }), undefined),
     ).resolves.toBe(false);
@@ -169,9 +175,12 @@ describe("deepseek discovery", () => {
         ),
       );
       await vi.advanceTimersByTimeAsync(0);
+
       expect(starts).toHaveLength(DEEPSEEK_SEARCH_REQUESTS_PER_SECOND);
+
       await vi.advanceTimersByTimeAsync(1001);
       await Promise.all(pending);
+
       expect(starts).toHaveLength(DEEPSEEK_SEARCH_REQUESTS_PER_SECOND + 1);
       expect((starts[5] ?? 0) - (starts[0] ?? 0)).toBeGreaterThanOrEqual(1001);
     } finally {
@@ -206,6 +215,7 @@ describe("deepseek discovery", () => {
       });
       await vi.advanceTimersByTimeAsync(0);
       controller.abort();
+
       await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
       expect(dispatched).toBe(DEEPSEEK_SEARCH_REQUESTS_PER_SECOND);
     } finally {
@@ -217,6 +227,7 @@ describe("deepseek discovery", () => {
     const missing = await failureOf(() =>
       discoverDeepSeek(deps({ deepseekAuth: undefined }), "q", { maxResults: 10 }),
     );
+
     expect(missing.code).toBe("SEARCH_AUTH");
 
     const controller = new AbortController();
@@ -224,6 +235,7 @@ describe("deepseek discovery", () => {
     const aborted = await failureOf(() =>
       discoverDeepSeek(deps(), "q", { maxResults: 10, signal: controller.signal }),
     );
+
     expect(aborted.name).toBe("AbortError");
 
     const unresolved = await failureOf(() =>
@@ -233,6 +245,7 @@ describe("deepseek discovery", () => {
         { maxResults: 10 },
       ),
     );
+
     expect(unresolved.code).toBe("SEARCH_AUTH");
   });
 
@@ -306,6 +319,7 @@ describe("deepseek discovery", () => {
       "q",
       { maxResults: 1, offset: 1 },
     );
+
     expect(body).toStrictEqual({ query: "q", count: 2, need_content: false });
     expect(result.truncated).toBe(true);
     expect(result.hits).toStrictEqual([{ url: PAGE_B, title: "B", snippet: "B" }]);
@@ -339,6 +353,7 @@ describe("deepseek discovery", () => {
         ),
       ),
     );
+
     expect(errors.map((error) => error.code)).toStrictEqual(
       payloads.map(() => "SCRAPLING_SEARCH_FAILED"),
     );
@@ -359,6 +374,7 @@ describe("deepseek discovery", () => {
         { maxResults: 10 },
       ),
     );
+
     expect(unauthorized.code).toBe("SEARCH_AUTH");
 
     const noReject = await failureOf(() =>
@@ -368,6 +384,7 @@ describe("deepseek discovery", () => {
         { maxResults: 10 },
       ),
     );
+
     expect(noReject.code).toBe("SEARCH_AUTH");
 
     const limited = await failureOf(() =>
@@ -377,6 +394,7 @@ describe("deepseek discovery", () => {
         { maxResults: 10 },
       ),
     );
+
     expect(limited.code).toBe("SEARCH_RATE_LIMIT");
 
     const server = await failureOf(() =>
@@ -386,6 +404,7 @@ describe("deepseek discovery", () => {
         { maxResults: 10 },
       ),
     );
+
     expect(server.code).toBe("SCRAPLING_SEARCH_FAILED");
 
     const network = await failureOf(() =>
@@ -393,6 +412,7 @@ describe("deepseek discovery", () => {
         maxResults: 10,
       }),
     );
+
     expect(network.code).toBe("SCRAPLING_SEARCH_FAILED");
 
     const json = await failureOf(() =>
@@ -402,6 +422,7 @@ describe("deepseek discovery", () => {
         { maxResults: 10 },
       ),
     );
+
     expect(json.code).toBe("SCRAPLING_SEARCH_FAILED");
   });
 
@@ -419,6 +440,7 @@ describe("deepseek discovery", () => {
         { maxResults: 10, signal: caller.signal },
       ),
     );
+
     expect(callerAbort.name).toBe("AbortError");
 
     const revoked = new AbortController();
@@ -437,6 +459,7 @@ describe("deepseek discovery", () => {
         { maxResults: 10 },
       ),
     );
+
     expect(revokedError.code).toBe("SEARCH_AUTH");
   });
 
@@ -456,9 +479,11 @@ describe("deepseek discovery", () => {
       "q",
       { maxResults: 10, signal: new AbortController().signal },
     );
+
     expect(seen[0]).toBeInstanceOf(AbortSignal);
 
     await discoverDeepSeek(deps(), "q", { maxResults: 10 });
+
     expect(seen[1]).toBeUndefined();
   });
 });

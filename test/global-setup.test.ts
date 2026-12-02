@@ -22,11 +22,13 @@ function errnoOf(code: string): Error & { code: string } {
 describe("interpreterRefusal", () => {
   it("statSync 抛 ENOENT 时说「不存在」", () => {
     const refusal = interpreterRefusal(undefined, errnoOf("ENOENT"), "darwin", TARGET);
+
     expect(refusal).toBe(`缺少探针解释器：${TARGET} 不存在。`);
   });
 
   it("statSync 抛的不是 ENOENT 时点名 errno，而不是教人去重建 venv", () => {
     const refusal = interpreterRefusal(undefined, errnoOf("EACCES"), "darwin", TARGET);
+
     expect(refusal).toContain("EACCES");
     expect(refusal).toContain("读不到");
     expect(refusal).not.toContain("不存在");
@@ -43,6 +45,7 @@ describe("interpreterRefusal", () => {
 
   it("同名目录不算解释器（POSIX 上目录常带可执行位）", () => {
     const refusal = interpreterRefusal(statsOf(false), undefined, "darwin", TARGET);
+
     expect(refusal).toBe(
       `探针解释器不是一个普通文件：${TARGET}（目录与指向目录的符号链接都不算）。`,
     );
@@ -50,6 +53,7 @@ describe("interpreterRefusal", () => {
 
   it("是普通文件、路径其实不存在（accessSync 抛 ENOENT）时点名不可执行", () => {
     const refusal = interpreterRefusal(statsOf(true), undefined, "darwin", TARGET);
+
     expect(refusal).toBe(`探针解释器不可执行：${TARGET} 没有可执行位（这是坏掉的机器本地态）。`);
   });
 

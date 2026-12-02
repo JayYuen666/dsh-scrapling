@@ -33,21 +33,22 @@ import uuid
 from datetime import datetime, timezone
 from functools import cache
 from pathlib import Path
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, NamedTuple, TypeVar
 from urllib.parse import urlparse
 
 import document
 import extraction
-import guard
-import media
+import guard as guard  # 显式重导出：测试要替换 adapters.guard
+import media as media  # 显式重导出：测试要替换 adapters.media
 import search
 from cancellation import RequestCancelled, raise_if_cancelled
-from redact import redact_url_secrets
+from redact import redact_url_secrets as redact_url_secrets  # 显式重导出：测试要替换它
 
 # Scrapling 缺失时不要让整个 sidecar 起不来：桥接层会把它报成能力缺失，
 # 而不是让 Host 侧只看到一个「进程崩了」。
 try:  # pragma: no cover —— 取决于运行环境是否装了 scrapling
-    from scrapling.fetchers import Fetcher, StealthyFetcher
+    from scrapling.fetchers import Fetcher as Fetcher
+    from scrapling.fetchers import StealthyFetcher as StealthyFetcher
 except ImportError:  # pragma: no cover
     # 两个 ignore 各管一件事：misc 是「不能给类型赋值」，assignment 是「None 不是类」。
     Fetcher = StealthyFetcher = None  # type: ignore[misc,assignment]
@@ -70,6 +71,8 @@ EXTRACTION_TYPES = ("markdown", "html", "text", "json")
 # （见 host.ts 的 sidecar env），相对路径正好把库落进 dataDir —— Scrapling 自己的默认值
 # 是包目录内的绝对路径，那在只读的 site-packages 里写不了，也不是用户该找的地方。
 ADAPTIVE_STORAGE_FILE = "elements_storage.db"
+
+_T = TypeVar("_T")
 
 
 class AdapterError(RuntimeError):
@@ -1153,7 +1156,7 @@ def _capture_once(
     finally:
         # 这条会话不进注册表，所以没有别人会替它收尸 —— 成败都要在这里关掉。
         with contextlib.suppress(Exception):
-            session.close()
+            session.close()  # type: ignore[no-untyped-call]  # 上游会话的 close 没有类型注解
     return response, records
 
 
@@ -1648,7 +1651,7 @@ class _SessionWorker:
             except BaseException as error:  # noqa: BLE001 —— 任务异常必须回到调用方线程
                 done.set_exception(error)
 
-    def run(self, fn: Callable[[], Any], *, cancellable: bool = True) -> Any:  # 会话调用的返回形态由引擎定
+    def run(self, fn: Callable[[], _T], *, cancellable: bool = True) -> _T:
         """把 fn 投递到属主线程执行，并阻塞调用线程直到它结束。
 
         :param fn: 要在属主线程上执行的调用
@@ -1661,12 +1664,12 @@ class _SessionWorker:
         # put 进队列的任务确实没人消费，所以下面的 result 必须带超时兜底。
         if self._closed.is_set():
             raise AdapterError("NO_SUCH_SESSION", "session has already been closed")
-        done: concurrent.futures.Future[Any] = concurrent.futures.Future()
+        done: concurrent.futures.Future[_T] = concurrent.futures.Future()
         # 新线程不会自动继承调用线程的 contextvar；每笔任务复制当前请求上下文，
         # 否则会话抓取/动作在属主线程上看不到 bridge 绑定的取消 token。
         context = contextvars.copy_context()
 
-        def invoke() -> Any:
+        def invoke() -> _T:
             # 入队前取消只是第一道检查；任务可能在队列里等很久，必须出队后、真实操作前
             # 再查一次。清理任务显式豁免，否则取消中的 close 会把自己跳过并漏掉浏览器。
             if cancellable:

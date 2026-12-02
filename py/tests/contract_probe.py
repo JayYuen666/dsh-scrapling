@@ -454,7 +454,7 @@ def drive() -> None:
     adapters.select({"html": HTML, "selector": "//h1", "useXpath": True, "adaptive": True, "url": URL})
 
 
-class Recording(dict):
+class Recording(dict[Any, Any]):
     """记录每一次按键读取的字典。
 
     为什么不用静态解析：adapters 里有一批「按表驱动」的读法 ——

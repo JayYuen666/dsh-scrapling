@@ -1,6 +1,6 @@
 {
   "name": "@jayyuen66/dsh-scrapling",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Scrapling 网页抓取插件（dsh）：静态/浏览器抓取 + CSS/XPath 结构化抽取 + 选择器自愈 + capture_xhr 与会话网络历史 + 登录态存取 + Spider 爬虫，由常驻 Python 进程驱动。",
   "keywords": [
     "dsh",
@@ -91,7 +91,7 @@
     "test:py": "npm run --loglevel=warn py -- py/tests/test_bridge.py",
     "bandit:py": "npm run --loglevel=warn py -- -m bandit -q -r py/",
     "cov:py": "node py-launcher.mjs -m coverage erase && node py-launcher.mjs --env=DSH_PY_COVERAGE=1 -m coverage run --parallel-mode py/tests/test_bridge.py && node py-launcher.mjs -m coverage combine && node py-launcher.mjs -m coverage report -m && node py-launcher.mjs -m coverage erase",
-    "coverage:floor": "node py-launcher.mjs -m coverage erase && node py-launcher.mjs --env=DSH_PY_COVERAGE=1 -m coverage run --parallel-mode py/tests/test_bridge.py && node py-launcher.mjs -m coverage combine && node py-launcher.mjs -m coverage report --omit=\"py/tests/*\" --fail-under=74 && node -e \"require('node:fs').mkdirSync('coverage',{recursive:true})\" && node py-launcher.mjs -m coverage json --omit=\"py/tests/*\" -o coverage/python-coverage.json && node coverage-floor.mjs && node py-launcher.mjs -m coverage erase",
+    "coverage:floor": "node py-launcher.mjs -m coverage erase && node py-launcher.mjs --env=DSH_PY_COVERAGE=1 -m coverage run --parallel-mode py/tests/test_bridge.py && node py-launcher.mjs -m coverage combine && node py-launcher.mjs -m coverage report --omit=\"py/tests/*\" --fail-under=100 && node -e \"require('node:fs').mkdirSync('coverage',{recursive:true})\" && node py-launcher.mjs -m coverage json --omit=\"py/tests/*\" -o coverage/python-coverage.json && node coverage-floor.mjs && node py-launcher.mjs -m coverage erase",
     "deps:py": "node deps-check.mjs",
     "check:py": "npm run --loglevel=warn py:which && npm run --loglevel=warn face:py && npm run --loglevel=warn deps:py && npm run --loglevel=warn lint:py && npm run --loglevel=warn fmt:py && npm run --loglevel=warn typecheck:py && npm run --loglevel=warn bandit:py && npm run --loglevel=warn coverage:floor",
     "build:cli": "node build-cli.mjs"
@@ -99,7 +99,7 @@
   "dependencies": {
     "@jayyuen66/dsh-plugin-shared": "catalog:",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "fs-native-extensions": "1.5.5",
+    "fs-native-extensions": "1.6.0",
     "ipaddr.js": "2.5.0",
     "zod": "catalog:"
   },

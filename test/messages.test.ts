@@ -71,6 +71,7 @@ describe("两语字典同源", () => {
     for (const key of KEYS) {
       // 协议占位符 `〔page-close〕` 两语共用，先按形状剥掉再判（理由见常量注释）。
       const text = (EN[key] ?? "").replaceAll(PLACEHOLDER_TOKEN, "");
+
       expect(text, `en.${key} 残留中文`).not.toMatch(HAN);
     }
   });
@@ -96,6 +97,7 @@ describe("format（host 侧 {name} 插值）", () => {
 
   it(String.raw`非 \w+ 的花括号片段原样保留（{path, content} 不是插值）`, () => {
     const shape = "输出评论建议格式：{path, content, start_line}。";
+
     expect(format(shape, { path: "被吃掉就说明规则错了" })).toBe(shape);
     expect(placeholders(shape).size).toBe(0);
   });
@@ -110,6 +112,7 @@ describe("format（host 侧 {name} 插值）", () => {
       body: '{"k": 1}',
       question: "这是什么",
     });
+
     expect(rendered).toContain("https://a.test/");
     expect(rendered).toContain('{"k": 1}');
     expect(rendered).toContain("这是什么");
@@ -132,7 +135,9 @@ describe("两语都保住了必须原样出现的协议记号与字面量", () =
     const tools = ["scrapling_fetch", "scrapling_extract", "scrapling_locate", "scrapling_links"];
     for (const tool of tools) {
       const mentioned = KEYS.filter((key) => (ZH[key] ?? "").includes(tool));
+
       expect(mentioned.length, `中文表里没有任何一条提到 ${tool}`).toBeGreaterThan(0);
+
       for (const key of mentioned) {
         expect(EN[key] ?? "", `en.${key} 里丢了工具名 ${tool}`).toContain(tool);
       }
@@ -141,7 +146,9 @@ describe("两语都保住了必须原样出现的协议记号与字面量", () =
 
   it("十六段指引两语都一条不少，且都以「- 」开头（渲染成 markdown 列表）", () => {
     const guidance = KEYS.filter((key) => key.startsWith("guidance"));
+
     expect(guidance).toHaveLength(16);
+
     for (const key of guidance) {
       expect(ZH[key]?.startsWith("- "), `zh.${key} 没以列表符号开头`).toBe(true);
       expect(EN[key]?.startsWith("- "), `en.${key} 没以列表符号开头`).toBe(true);

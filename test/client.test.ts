@@ -97,6 +97,7 @@ describe("buildRow", () => {
       { url: SAMPLE },
       { url: SAMPLE, statusCode: 200, truncated: false },
     );
+
     expect(row.title).toBe("scrapling_fetch");
     expect(row.fields).toStrictEqual([
       { labelKey: "row.url", value: SAMPLE },
@@ -107,6 +108,7 @@ describe("buildRow", () => {
 
   it("投影缺失时退回参数里的 URL", () => {
     const row = buildRow("scrapling_render", { url: "https://example.test/b" }, undefined);
+
     expect(row.fields[0]).toStrictEqual({ labelKey: "row.url", value: "https://example.test/b" });
   });
 
@@ -116,6 +118,7 @@ describe("buildRow", () => {
       { url: "u" },
       { url: "u", statusCode: 200, truncated: true },
     );
+
     expect(row.fields).toContainEqual({
       labelKey: "row.body",
       value: "",
@@ -125,12 +128,14 @@ describe("buildRow", () => {
 
   it("两边都是垃圾时不抛，字段为空", () => {
     const row = buildRow("scrapling_fetch", "nope", 42);
+
     expect(row.fields).toStrictEqual([]);
     expect(row.title).toBe("scrapling_fetch");
   });
 
   it("extract 带选择器标题与匹配数", () => {
     const row = buildRow("scrapling_extract", { selector: "table td" }, { count: 7 });
+
     expect(row.title).toBe("scrapling_extract table td");
     expect(row.fields).toStrictEqual([{ labelKey: MATCHED_LABEL, value: "7" }]);
   });
@@ -141,6 +146,7 @@ describe("buildRow", () => {
 
   it("session_open 展示类型与会话 id", () => {
     const row = buildRow("scrapling_session_open", { sessionType: "browser" }, { sessionId: "s1" });
+
     expect(row.fields).toStrictEqual([
       { labelKey: TYPE_LABEL_KEY, value: "browser" },
       fieldOf(SESSION_LABEL_KEY, "s1"),
@@ -180,6 +186,7 @@ describe("buildRow", () => {
       { url: "https://example.test", maxPages: 20 },
       { jobId: "scrapling-1" },
     );
+
     expect(row.fields).toStrictEqual([
       { labelKey: "row.start", value: "https://example.test" },
       { labelKey: "row.pageCap", value: "20" },
@@ -189,12 +196,14 @@ describe("buildRow", () => {
 
   it("locate 展示选择器与命中数", () => {
     const row = buildRow("scrapling_locate", { selector: "P1" }, { count: 2 });
+
     expect(row.title).toBe("scrapling_locate P1");
     expect(row.fields).toStrictEqual([{ labelKey: MATCHED_LABEL, value: "2" }]);
   });
 
   it("links 展示 baseUrl 与链接数", () => {
     const row = buildRow("scrapling_links", { baseUrl: "https://example.test/" }, { count: 3 });
+
     expect(row.fields).toStrictEqual([
       { labelKey: "row.url", value: "https://example.test/" },
       { labelKey: MATCHED_LABEL, value: "3" },
@@ -204,6 +213,7 @@ describe("buildRow", () => {
   it("每个登记的工具都能产出一行", () => {
     for (const tool of ROW_TOOLS) {
       const row = buildRow(tool, { url: "u", selector: "s" }, { url: "u", statusCode: 200 });
+
       expect(row.tool).toBe(tool);
       // 「结果行只剩工具名」正是这条用例要防的症状：只断 tool 时，某个工具的字段规格被
       // 写成空表或键名拼错都照样绿。字段数按同一份输入逐个钉住。
@@ -229,6 +239,7 @@ describe("readArgs", () => {
         return key === "maxPages" ? 20 : undefined;
       },
     });
+
     expect(args).toStrictEqual({ url: "https://a", maxPages: 20 });
     // 具体键而不是「有某项以 :selector 结尾」：按白名单一次探测或漏读某个键时，后半句照样绿。
     expect(seen, "selector 要被 text() 读到").toContain("text:selector");
@@ -242,6 +253,7 @@ describe("readArgs", () => {
       text: (key) => (key === "maxPages" ? "" : undefined),
       value: (key) => (key === "maxPages" ? 20 : undefined),
     });
+
     expect(args).toStrictEqual({ maxPages: 20 });
     expect(buildRow("scrapling_crawl", args, { jobId: "job-1" }).fields).toContainEqual({
       labelKey: "row.pageCap",
@@ -258,6 +270,7 @@ describe("readArgs", () => {
         return 1;
       },
     });
+
     expect(asked).toStrictEqual([]);
   });
 
@@ -293,6 +306,7 @@ describe("toolRowTone", () => {
 describe("resultMetaOf", () => {
   it("只有 result 那一支才交回投影", () => {
     const meta = { statusCode: 200, url: SAMPLE };
+
     expect(resultMetaOf(propsOf({ phase: "result", block: { meta } }))).toStrictEqual(meta);
   });
 
@@ -545,6 +559,7 @@ function applyWith(names: readonly string[] = ["slots", "configForms", "locale"]
 describe("apply", () => {
   it("注入清单交齐 slots、configForms 与 locale：少一枚，卡片与结果行都注册不上", async () => {
     const { registered } = applyWith();
+
     // 清单与本包实际读用的服务必须逐字相等 —— 这条断言替我们把宿主那条硬规则钉住。
     expect([...inject].toSorted()).toStrictEqual(["configForms", "locale", "slots"]);
     expect(
@@ -555,6 +570,7 @@ describe("apply", () => {
   it("少注入 configForms：apply 当场抛出，卡片一位都没登记", () => {
     const { ctx, registered } = harness(["slots", "locale"]);
     resetApplyFlag();
+
     expect(() => {
       apply(ctx as never);
     }).toThrow('cannot get property "configForms" without inject');
@@ -564,6 +580,7 @@ describe("apply", () => {
   it("少注入 locale 时连结果行一起丢，不只是卡", () => {
     const { ctx, registered } = harness(["slots", "configForms"]);
     resetApplyFlag();
+
     expect(() => {
       apply(ctx as never);
     }).toThrow('cannot get property "locale" without inject');
@@ -581,6 +598,7 @@ describe("apply", () => {
   it("设置卡挂在 plugins.bundle.config 上，键是包名，并带上 locale 席位", async () => {
     const { registered } = applyWith();
     const card = registered.filter((entry) => entry.name === BUNDLE_CONFIG_SLOT);
+
     expect(card).toStrictEqual([
       { name: BUNDLE_CONFIG_SLOT, key: BUNDLE_PACKAGE_NAME, locale: LOCALE_NS },
     ]);
@@ -589,19 +607,24 @@ describe("apply", () => {
   it("设置页一级分区与它的导航图标都注册了，id 与位次对得上宿主那套约定", async () => {
     const { registered } = applyWith();
     const section = registered.filter((entry) => entry.name === SECTION_SLOT);
+
     expect(section).toHaveLength(1);
+
     const [only] = section;
     if (only === undefined) {
       throw new Error("分区没有注册");
     }
+
     expect(only.id).toBe(EXPECTED_SECTION_ID);
     expect(only.order).toBe(EXPECTED_SECTION_ORDER);
     expect(only.locale).toBe(LOCALE_NS);
     // `label` 是函数而不是字符串：宿主每次读导航行重新求值，切语言时这一行跟着变。
     expect(only.label).toBeTypeOf("function");
     expect(only.inject).toBeTypeOf("function");
+
     // 图标的 id 必须与分区 id 逐字相同：对不上时宿主一条都不渲染，症状是分区在、图标是默认齿轮。
     const icon = registered.filter((entry) => entry.name === SECTION_ICON_SLOT);
+
     expect(icon).toStrictEqual([
       { name: SECTION_ICON_SLOT, id: EXPECTED_SECTION_ID, order: EXPECTED_SECTION_ORDER },
     ]);
@@ -610,8 +633,11 @@ describe("apply", () => {
   it("会话侧栏把 register disposer 交回 inject，卸载时注销该小节", () => {
     const { disposed, injectDisposers } = applyWith();
     const dispose = injectDisposers.get(SESSION_PANEL_SLOT);
+
     expect(dispose, "会话侧栏 inject 回调必须返回 register 的 disposer").toBeTypeOf("function");
+
     dispose?.();
+
     expect(disposed).toContain("slot:scrapling-runtime");
   });
 
@@ -619,6 +645,7 @@ describe("apply", () => {
     const { registered } = applyWith();
     const section = registered.find((entry) => entry.name === SECTION_SLOT);
     const icon = registered.find((entry) => entry.name === SECTION_ICON_SLOT);
+
     expect(icon?.id).toBe(section?.id);
     expect(icon?.order).toBe(section?.order);
   });
@@ -630,9 +657,12 @@ describe("apply", () => {
     if (label === undefined) {
       throw new Error("分区没有注册 label");
     }
+
     // 替身的 bind 把键名原样交回，所以这里读到的就是键。
     expect(label()).toBe("navLabel");
+
     const dictionaries = localeDictionaries();
+
     expect(dictionaries.zh["navLabel"]?.length ?? 0).toBeGreaterThan(0);
     expect(dictionaries.en["navLabel"]?.length ?? 0).toBeGreaterThan(0);
   });
@@ -646,6 +676,7 @@ describe("apply", () => {
     const element = render({ close: (): void => undefined }) as {
       props: { className?: string; children?: { props: { view?: string } } };
     };
+
     expect(element.props.className).toBe("dsh-scrapling-page");
     // 这一条是分区与详情页唯一的形状差异：owner props 里没有 view，卡片却必须拿到 page。
     expect(element.props.children?.props.view).toBe("page");
@@ -653,11 +684,13 @@ describe("apply", () => {
 
   it("取值走本包的设置命名空间 —— bundle 页的 owner props 里没有 form", async () => {
     const { asked } = applyWith();
+
     expect(asked).toStrictEqual([SETTINGS_ENTRY_ID]);
   });
 
   it("字典整份插件只注册一次，中英各一份", async () => {
     const { dictionaries } = applyWith();
+
     expect(dictionaries).toStrictEqual([
       { ns: LOCALE_NS, locale: "zh" },
       { ns: LOCALE_NS, locale: "en" },
@@ -676,6 +709,7 @@ describe("apply", () => {
         form?: { getSnapshot?: () => unknown; subscribe?: unknown; mutate?: unknown };
       };
     };
+
     expect(element.props.form?.getSnapshot?.()).toStrictEqual({
       status: "ready",
       value: {},
@@ -699,6 +733,7 @@ describe("apply", () => {
       };
       return element.props.form;
     };
+
     // useSyncExternalStore 比的是 subscribe 的引用，所以两帧必须拿到同一个对象。
     expect(face()).toBe(face());
   });
@@ -716,6 +751,7 @@ describe("apply", () => {
       phase: "result",
       block: { args: { text: NO_VALUE, value: NO_VALUE }, meta: { statusCode: 200, url: SAMPLE } },
     }) as { type?: unknown; props: { block?: unknown; phase?: string; toolName?: string } };
+
     // 交给宿主渲染器的是一个组件元素；RowView 自身才是真正读 block 的那一层。
     expect(element.type).toBeTypeOf("function");
     // props 里带着宿主给的 block 与顶层 phase，而不是本包自己的一份 args —— 这一条正是「结果行只剩
@@ -727,12 +763,15 @@ describe("apply", () => {
 
   it("effect 交回的清理函数撤掉字典与结果行的登记（宿主卸载插件那一步）", () => {
     const { disposed, effectDisposers } = applyWith();
+
     // 三条：claimApply 复位 HMR 标记，加上字典+结果行、设置卡两条 effect。
     // 样式由宿主 meta.stylesheets 管理，不再占插件 effect。
     expect(effectDisposers).toHaveLength(3);
+
     for (const dispose of effectDisposers) {
       dispose();
     }
+
     expect(disposed.filter((entry) => entry.startsWith("locale:")).toSorted()).toStrictEqual([
       `locale:${LOCALE_NS}/en`,
       `locale:${LOCALE_NS}/zh`,
@@ -747,11 +786,14 @@ describe("apply", () => {
   it("重复 apply 不会二次注册（HMR 幂等）", () => {
     const { ctx, registered } = applyWith();
     const first = registered.length;
+
     // 先钉「第一次确实登记满了」：一次都没注册时（标记没复位、claimApply 认为已应用过），
     // 下面那句「长度没变」照样成立 —— 那是最严重的坏形状，不能被当成幂等。
     // +4 = 设置卡 + 设置页一级分区 + 导航图标 + 会话侧栏小节（本包在客户端一共贡献五个面）。
     expect(first).toBe(ROW_TOOLS.length + 4);
+
     apply(ctx as never);
+
     expect(registered).toHaveLength(first);
   });
 });

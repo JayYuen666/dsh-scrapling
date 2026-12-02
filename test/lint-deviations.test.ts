@@ -14,8 +14,9 @@
 // 单行抑制（`oxlint-disable-next-line`）不在射程内：oxlint 自己会对「写了却没命中」报
 // `Unused oxlint-disable directive`，它自带反向判据。
 //
-// `measured` 也不在这里复核：那要在用例里重做一遍配置、再跑一次 oxlint。复跑的动作写在
-// `OFF_REASONS` 的头注释里，动过配置的人照着量一次。
+// `measured` 也不在这里复核：那要在用例里重做一遍配置、再跑一次 oxlint。
+// 本仓包级 off 已清零，`OFF_REASONS` 保持为空；将来新增 off 时按 shared 的说明
+// 登记 kind / measured / note，并让上面两条自检继续成立。
 
 import fs from "node:fs";
 import path from "node:path";
@@ -30,8 +31,10 @@ function offRuleNames(): string[] {
   for (const block of EXTRA_OVERRIDES) {
     // 档位在本文件里被 `satisfies` 收窄成了字面量 "off"；标成 string 是为了让下面那次比较
     // 在「有人把某条规则改成 error 收紧、而不是 off」时仍然有意义，而不是被类型判成永真。
-    const rules: Record<string, string> = block.rules;
-    for (const [rule, level] of Object.entries(rules)) {
+    // 档位可以是字符串 `"off"`，也可以是 `["error", …]` 这种数组；后者只看第一格。
+    const rules: Record<string, unknown> = block.rules;
+    for (const [rule, value] of Object.entries(rules)) {
+      const level: unknown = Array.isArray(value) ? (value as unknown[])[0] : value;
       if (level === "off") {
         names.push(rule);
       }
@@ -51,6 +54,7 @@ describe("lint 例外的登记表与实际配置", () => {
   it("记了理由的规则，配置里必须真的还有一处把它关着", () => {
     const stillOff = new Set(offRuleNames());
     const ungrounded = Object.keys(OFF_REASONS).filter((rule) => !stillOff.has(rule));
+
     expect(ungrounded).toStrictEqual([]);
   });
 
@@ -60,6 +64,7 @@ describe("lint 例外的登记表与实际配置", () => {
       ...SYNC_IO_SCOPES.flatMap((scope) => scope.files),
     ];
     const dead = patterns.filter((pattern) => countFiles(pattern) === 0);
+
     expect(dead).toStrictEqual([]);
   });
 });

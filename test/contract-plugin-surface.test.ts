@@ -321,6 +321,7 @@ describe("判据本身：读代码，不读注释与文案", () => {
         offenders.push(name);
       }
     }
+
     expect(
       offenders,
       `这些文件在模板插值里读服务，扫描器看不见：${offenders.join(", ")}`,
@@ -329,9 +330,12 @@ describe("判据本身：读代码，不读注释与文案", () => {
 
   it("注释里的 ctx.get 与 ctx.web 都不算用法", () => {
     const source = ['// const web = ctx.get("web");', "/* ctx.jobs 在文档里 */"].join("\n");
+
     expect([...optionalServices([source])]).toStrictEqual([]);
     expect([...touchedServices([source])]).toStrictEqual([]);
+
     const real = 'const remote = ctx.get("remote");\n// ctx.get("web");';
+
     expect([...optionalServices([real])]).toStrictEqual(["remote"]);
   });
 
@@ -341,6 +345,7 @@ describe("判据本身：读代码，不读注释与文案", () => {
       'const { marker } = ctx.get("svc");',
       "const { value } = header.config;",
     ].join("\n");
+
     expect([...touchedServices([source])]).toStrictEqual(["subprocess"]);
   });
 
@@ -367,6 +372,7 @@ describe("注入：声明的服务与真正摸到的服务必须一致", () => {
   it("宿主侧少声明：摸到的每个服务都在 inject 里（漏了就是运行时抛）", async () => {
     const { declared, touched } = await hostSurface();
     const missing = [...touched].filter((name) => !declared.has(name));
+
     expect(missing, `这些服务被读了却没声明注入：${missing.join(", ")}`).toStrictEqual([]);
     expect(touched.size, "一个服务都没扫到，说明判据本身失效了").toBeGreaterThan(2);
   });
@@ -374,6 +380,7 @@ describe("注入：声明的服务与真正摸到的服务必须一致", () => {
   it("宿主侧多声明：inject 里每个服务都真被摸到（多余声明会让插件整段不激活）", async () => {
     const { declared, touched, optional } = await hostSurface();
     const unused = [...declared].filter((name) => !touched.has(name) && !optional.has(name));
+
     expect(
       unused,
       `这些服务声明了却没人读：${unused.join(", ")}。注入是必需依赖 —— profile 里没有它时本插件直接 PENDING。`,
@@ -385,6 +392,7 @@ describe("注入：声明的服务与真正摸到的服务必须一致", () => {
     const declared = new Set(listAfter(entry, CLIENT_INJECT_MARKER));
     const touched = touchedServices([entry, card]);
     const missing = [...touched].filter((name) => !declared.has(name));
+
     expect(missing, `客户端少声明注入：${missing.join(", ")}`).toStrictEqual([]);
     // 与宿主侧对称：缺这一句时，扫描器整体失灵会以「空集等于空集」虚假通过。
     expect(touched.size, "客户端一个服务都没扫到，说明判据本身失效了").toBeGreaterThan(0);
@@ -394,8 +402,11 @@ describe("注入：声明的服务与真正摸到的服务必须一致", () => {
     const [entry = "", card = ""] = await readAll(CLIENT_FILES);
     const declared = new Set(listAfter(entry, CLIENT_INJECT_MARKER));
     const touched = touchedServices([entry, card]);
+
     expect(touched.size, "客户端一个服务都没扫到，说明判据本身失效了").toBeGreaterThan(0);
+
     const unused = [...declared].filter((name) => !touched.has(name));
+
     expect(unused, `客户端多声明注入：${unused.join(", ")}`).toStrictEqual([]);
   });
 });
@@ -434,6 +445,7 @@ async function readWith(options: {
 describe("机制本身：注入声明的两种失败形态（真实 cordis 容器）", () => {
   it("少声明：那个服务没人给时，读它就是抛上游那句 without inject", async () => {
     const outcome = await readWith({ inject: [], read: "svc", provided: false });
+
     expect(outcome).toContain('cannot get property "svc" without inject');
   });
 
@@ -442,11 +454,13 @@ describe("机制本身：注入声明的两种失败形态（真实 cordis 容�
     // 都不会执行 —— 症状是「装了但一个工具都没有」，而不是一行错误日志。所以多余的声明
     // 与漏声明一样危险：两种都看不见。
     const outcome = await readWith({ inject: ["svc"], read: "svc", provided: false });
+
     expect(outcome).toBe("");
   });
 
   it("声明齐、服务在：读得到，插件激活", async () => {
     const outcome = await readWith({ inject: ["svc"], read: "svc", provided: true });
+
     expect(outcome).toBe("value:provided");
   });
 
@@ -454,6 +468,7 @@ describe("机制本身：注入声明的两种失败形态（真实 cordis 容�
     // 上游的代理在「服务确实存在于全局存储」时会放行 —— 少声明不一定当场抛，可能只是
     // 在另一种拓扑（客户端那种 shadow）里才炸。所以这条静态门禁不能被「跑一遍没报错」替掉。
     const outcome = await readWith({ inject: [], read: "svc", provided: true });
+
     expect(outcome).toBe("value:provided");
   });
 });

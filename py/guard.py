@@ -19,7 +19,7 @@ handler 里**；对应地，调用 Scrapling 时必须把 `block_ads` / `blocked
 from __future__ import annotations
 
 import ipaddress
-import socket
+import socket as socket  # 显式重导出：测试要注入 guard.socket.getaddrinfo
 import threading
 import time
 from collections.abc import Iterable
@@ -701,7 +701,7 @@ def _whatwg_ipv4(host: str) -> ipaddress.IPv4Address | None:
     parts = host.split(".")
     if len(parts) > 1 and parts[-1] == "":
         parts.pop()
-    if not parts:
+    if not parts:  # pragma: no cover —— str.split(".") 至少给一段，这里是防御性兜底
         return None
     last = parts[-1]
     ends_in_number = (last.isascii() and last.isdigit()) or (len(last) > 2 and last[:2].lower() == "0x")

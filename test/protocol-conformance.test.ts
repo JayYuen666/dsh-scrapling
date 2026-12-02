@@ -644,6 +644,7 @@ describe("两侧对表：线路上的键必须一一对得上", () => {
         Object.values(observations).flatMap((item) => item.calls.map((call) => call.method)),
       );
       const unknown = [...sent].filter((method) => !methods.has(method));
+
       expect(unknown, "对端不认这些方法，运行时会回 UNKNOWN_METHOD").toStrictEqual([]);
       // 驱动退化（工具没跑起来、一帧没发）会让下面几组断言一起变成真空通过。
       expect(sent.size).toBeGreaterThanOrEqual(10);
@@ -656,6 +657,7 @@ describe("两侧对表：线路上的键必须一一对得上", () => {
     async () => {
       const { reads } = await pythonSide();
       const observations = await driveTools();
+
       // 驱动退化保护：工具一帧都没发时，下面这句会真空通过（同一条守卫在「方法都在
       // METHODS 表里」与「声明给模型的参数」那两条里也有，三组断言同一种做法）。
       expect(
@@ -671,6 +673,7 @@ describe("两侧对表：线路上的键必须一一对得上", () => {
     async () => {
       const { reads } = await pythonSide();
       const { unreachable, stale } = deadReads(await driveTools(), reads);
+
       // 新增的走不到的读取要被抓到……
       expect(unreachable).toStrictEqual([]);
       // ……而已接线的键也不能继续躺在豁免表里：那会让这张表慢慢变成「谁也不读」的废纸。
@@ -684,13 +687,16 @@ describe("两侧对表：线路上的键必须一一对得上", () => {
     async () => {
       const { reads } = await pythonSide();
       const observations = await driveTools();
+
       expect(unforwardedArgs(observations, reads)).toStrictEqual([]);
+
       // 驱动退化保护：schema 一个都解析不出来会让上面那条断言变成真空通过。
       // `scrapling_session_list` 本来就无入参，所以按总量判而不是按每个工具判。
       const total = Object.values(observations).reduce(
         (sum, item) => sum + item.declared.length,
         0,
       );
+
       expect(total).toBeGreaterThanOrEqual(40);
     },
     PROBE_TIMEOUT_MS,

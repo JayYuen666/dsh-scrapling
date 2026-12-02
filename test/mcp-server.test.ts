@@ -155,6 +155,9 @@ const THROWN_SHAPES: readonly {
  * @returns 启动失败的 McpError
  */
 async function expectMcpFailure(options: McpServerOptions): Promise<McpError> {
+  // 这里用两臂 then 同时接住「意外成功」与失败两种落定形态；`.then(f).catch(r)` 会把
+  // 第一臂抛出的断言失败吞进拒绝臂，看不出服务器是否真的起过。
+  // oxlint-disable-next-line promise/prefer-catch -- 两臂都要观察，不能把第一臂的断言失败吞掉
   const outcome = await startMcpServer(options).then(
     (handle): { started: McpServerHandle } => ({ started: handle }),
     (error: unknown): { failure: unknown } => ({ failure: error }),
@@ -404,6 +407,7 @@ describe("mcpToolEntries", () => {
       ],
       fakeTool("search", async () => ({ echo: "2" })),
     );
+
     expect(withSearch.map((entry) => entry.name)).toStrictEqual(["fetch", "search"]);
   });
 });
@@ -417,9 +421,12 @@ describe("createMcpImageSink 的容量与过期", () => {
       ),
     );
     const [oldest] = saved;
+
     expect(oldest).toBeDefined();
     expect(sink.take(oldest?.id ?? "")).toBeUndefined();
+
     const newest = saved.at(-1);
+
     expect(newest).toBeDefined();
     expect(sink.take(newest?.id ?? "")).toBeDefined();
   });
@@ -431,6 +438,7 @@ describe("createMcpImageSink 的容量与过期", () => {
     try {
       const saved = await sink.saveImage({ data: new Uint8Array([1]), mediaType: "image/png" });
       spy.mockReturnValue(now + 61_000);
+
       expect(sink.take(saved.id)).toBeUndefined();
     } finally {
       spy.mockRestore();
@@ -454,6 +462,7 @@ describe("projectBlocks", () => {
 
   it("sink 里查不到 id 时同样落文本兜底", () => {
     const sink = createMcpImageSink();
+
     expect(projectBlocks([{ type: "image", attachment: { id: "gone" } }], sink)).toStrictEqual([
       { type: "text", text: '{"type":"image","attachment":{"id":"gone"}}' },
     ]);
@@ -516,6 +525,7 @@ describe("mcpSearchTool", () => {
 
   it("没有来源与被截断这两种形状都写进行文", async () => {
     const body = await textOf(toolFor({ sources: [], truncated: true }), "dsh");
+
     expect(body).toContain("scrapling search: dsh");
     expect(body).toContain("(no sources passed the URL gate)");
     expect(body).toContain("(结果被上限截断)");
@@ -523,12 +533,14 @@ describe("mcpSearchTool", () => {
 
   it("payload 形状不对时全部落成空值而不是抛", async () => {
     const body = await textOf(toolFor({ sources: "nope", truncated: "yes", content: 7 }), "y");
+
     expect(body).toContain("(no sources passed the URL gate)");
     expect(body).not.toContain("结果被上限截断");
   });
 
   it("标题缺失退回 URL，摘要缺失就不加那一行", async () => {
     const body = await textOf(toolFor({ sources: [{ url: SEARCH_URL }] }), "z");
+
     expect(body).toContain(`1. ${SEARCH_URL}`);
     expect(body.split("\n")).toHaveLength(2);
   });
@@ -541,6 +553,7 @@ describe("mcpSearchTool", () => {
       }),
       "w",
     );
+
     expect(body).toContain(`1. [示例](${SEARCH_URL})`);
     expect(body).toContain("   摘要");
     expect(body).toContain("正文");
@@ -572,6 +585,7 @@ describe("mcpSearchTool", () => {
     const value = (await definition.execute({ query: "q", maxResults: 2, offset: 3 }, exec)) as {
       sources: Record<string, unknown>[];
     };
+
     expect(requests).toStrictEqual([{ query: "q", maxResults: 2, offset: 3 }]);
     expect(value.sources[0]).toStrictEqual({
       url: SEARCH_URL,
@@ -594,6 +608,7 @@ describe("mcpSearchTool", () => {
       count: number;
       content: string;
     };
+
     expect(value).toMatchObject({ count: 0, content: "", query: "q" });
     expect(value.content).toBe("");
   });
@@ -602,6 +617,7 @@ describe("mcpSearchTool", () => {
 describe("allowedEndpoints", () => {
   it("回环绑定时只放行回环字面量，不出现通配", () => {
     const guard = allowedEndpoints("127.0.0.1", 39_217);
+
     expect(guard.allowedHosts).toContain("127.0.0.1:39217");
     expect(guard.allowedHosts).toContain("localhost:39217");
     expect(guard.allowedHosts.some((entry) => entry.includes("*"))).toBe(false);
@@ -615,6 +631,7 @@ describe("allowedEndpoints", () => {
   it("通配绑定时展开成回环与本机网卡地址，仍不含通配", () => {
     for (const host of ["0.0.0.0", "::", ""]) {
       const guard = allowedEndpoints(host, 8080);
+
       expect(guard.allowedHosts).toContain("127.0.0.1:8080");
       expect(guard.allowedHosts).toContain("localhost:8080");
       expect(guard.allowedHosts).toContain("[::1]:8080");
@@ -626,12 +643,14 @@ describe("allowedEndpoints", () => {
 
   it("显式 host 只放行它自己", () => {
     const guard = allowedEndpoints("192.0.2.10", 9000);
+
     expect(guard.allowedHosts).toStrictEqual(["192.0.2.10:9000"]);
     expect(guard.allowedOrigins).toStrictEqual(["http://192.0.2.10:9000"]);
   });
 
   it("::1 绑定时 Host 写成方括号形态，不出现不带方括号的 ::1:port", () => {
     const guard = allowedEndpoints("::1", 39_219);
+
     expect(guard.allowedHosts).toContain("[::1]:39219");
     expect(guard.allowedHosts).toContain("localhost:39219");
     // `::1:39219` 会把地址里的冒号与端口分隔混在一起，SDK 逐字比较时它是另一串。
@@ -641,6 +660,7 @@ describe("allowedEndpoints", () => {
   it("网卡条目读成 undefined 时按空表跳过，防护照样给出回环字面量", () => {
     networkInterfaces.mockReturnValueOnce({ lo: undefined } as never);
     const guard = allowedEndpoints("0.0.0.0", 39_218);
+
     expect(guard.allowedHosts).toContain("127.0.0.1:39218");
     expect(guard.allowedHosts).toContain("[::1]:39218");
   });
@@ -654,6 +674,7 @@ describe("allowedEndpoints", () => {
       en1: [{ address: "2001:db8::1", internal: false }],
     } as never);
     const guard = allowedEndpoints("0.0.0.0", 39_220);
+
     expect(guard.allowedHosts).toContain("192.0.2.7:39220");
     expect(guard.allowedHosts).toContain("[2001:db8::1]:39220");
     // internal 地址不是本机对外名字，进白名单只会把防护放大。
@@ -703,6 +724,7 @@ describe("原始请求的响应预算", () => {
       response.writeHead(200);
       response.flushHeaders();
     });
+
     expect(outcome.message).toContain("没把响应写完");
     expect(outcome.message).toContain(String(outcome.port));
   });
@@ -712,6 +734,7 @@ describe("原始请求的响应预算", () => {
       // 读干请求体、不写响应：客户端连 'response' 都等不到，等的是第一道 once。
       incoming.resume();
     });
+
     expect(outcome.message).toContain("没把响应写完");
     expect(outcome.message).toContain(String(outcome.port));
   });
@@ -725,11 +748,13 @@ describe("startMcpServer", () => {
     const client = await clientFor(handle.port);
     // 留下一只没人关的连接给 afterEach 收：下一条用例判的就是它有没有真被关掉。
     leftoverClients.push(client);
+
     expect(openClients.has(client)).toBe(true);
   });
 
   it("上一条遗留的连接在收尾时被关掉", () => {
     const [leaked] = leftoverClients;
+
     // 先确认兜底有对象可判：上一条没留下连接时，这里要红而不是安静地比 undefined。
     expect(leaked, "上一条用例没留下连接，这条判据就成了空转").toBeInstanceOf(Client);
     // 按对象身份比，不按数量：数量会被同一批里其它连接的成功关闭顶掉。
@@ -742,6 +767,7 @@ describe("startMcpServer", () => {
     const handle = await serve({ port: 0, entries: ENTRIES });
     const client = await clientFor(handle.port);
     const listed = await client.listTools();
+
     expect(listed.tools.map((tool) => tool.name)).toStrictEqual(["fetch"]);
     expect(listed.tools[0]?.description).toBe("desc scrapling_fetch");
     expect(listed.tools[0]?.inputSchema).toMatchObject({
@@ -749,6 +775,7 @@ describe("startMcpServer", () => {
       properties: { query: { type: "string" } },
       required: ["query"],
     });
+
     await closeClient(client);
   });
 
@@ -757,6 +784,7 @@ describe("startMcpServer", () => {
     const client = await clientFor(handle.port);
     const listed = await client.listTools();
     const search = listed.tools.find((tool) => tool.name === "search");
+
     expect(search?.outputSchema).toMatchObject({
       type: "object",
       properties: {
@@ -774,6 +802,7 @@ describe("startMcpServer", () => {
       "sources",
       "content",
     ]);
+
     await closeClient(client);
   });
 
@@ -781,10 +810,12 @@ describe("startMcpServer", () => {
     const handle = await serve({ port: 0, entries: ENTRIES });
     const client = await clientFor(handle.port);
     const result = await client.callTool({ name: "fetch", arguments: { query: "hello" } });
+
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toStrictEqual({ echo: "ok" });
     expect(JSON.stringify(result.content)).toContain("ok");
     expect(JSON.stringify(result.content)).toContain("hello");
+
     await closeClient(client);
   });
 
@@ -805,12 +836,16 @@ describe("startMcpServer", () => {
     });
     const client = await clientFor(handle.port);
     const listed = await client.listTools();
+
     expect(listed.tools).toHaveLength(1);
     expect(listed.tools[0]).not.toHaveProperty("outputSchema");
+
     const result = await client.callTool({ name: "text", arguments: {} });
+
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toBeUndefined();
     expect(JSON.stringify(result.content)).toContain("ok");
+
     await closeClient(client);
   });
 
@@ -819,6 +854,7 @@ describe("startMcpServer", () => {
     const client = await clientFor(handle.port);
     await client.listTools();
     const result = await client.callTool({ name: "search", arguments: { query: "w" } });
+
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toStrictEqual({
       query: "w",
@@ -829,6 +865,7 @@ describe("startMcpServer", () => {
     });
     expect(JSON.stringify(result.content)).toContain(SEARCH_URL);
     expect(JSON.stringify(result.content)).toContain("正文");
+
     await closeClient(client);
   });
 
@@ -845,8 +882,10 @@ describe("startMcpServer", () => {
     const handle = await serve({ port: 0, entries: mcpToolEntries([], definition) });
     const client = await clientFor(handle.port);
     const result = await client.callTool({ name: "search", arguments: { query: "w" } });
+
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain("[SEARCH_TIMEOUT] backend timed out");
+
     await closeClient(client);
   });
 
@@ -854,7 +893,9 @@ describe("startMcpServer", () => {
     const handle = await serve({ port: 0, entries: ENTRIES });
     const client = await clientFor(handle.port);
     const result = await client.callTool({ name: "fetch" });
+
     expect(result.isError).toBe(true);
+
     await closeClient(client);
   });
 
@@ -862,8 +903,10 @@ describe("startMcpServer", () => {
     const handle = await serve({ port: 0, entries: ENTRIES });
     const client = await clientFor(handle.port);
     const result = await client.callTool({ name: "fetch", arguments: {} });
+
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain("query");
+
     await closeClient(client);
   });
 
@@ -871,8 +914,10 @@ describe("startMcpServer", () => {
     const handle = await serve({ port: 0, entries: ENTRIES });
     const client = await clientFor(handle.port);
     const result = await client.callTool({ name: "nope", arguments: {} });
+
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain("unknown tool: nope");
+
     await closeClient(client);
   });
 
@@ -894,8 +939,10 @@ describe("startMcpServer", () => {
       });
       const client = await clientFor(handle.port);
       const result = await client.callTool({ name: "rough", arguments: {} });
+
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result.content)).toContain("kaboom");
+
       await closeClient(client);
     },
   );
@@ -910,25 +957,32 @@ describe("startMcpServer", () => {
     const client = await clientFor(handle.port);
     const result = await client.callTool({ name: "screenshot", arguments: { sessionId: "s1" } });
     const blocks = result.content as { type: string; data?: string; mimeType?: string }[];
+
     expect(blocks[0]?.type).toBe("image");
     expect(blocks[0]?.mimeType).toBe("image/png");
     expect(Buffer.from(blocks[0]?.data ?? "", "base64")).toStrictEqual(Buffer.from([1, 2, 3]));
+
     await closeClient(client);
   });
 
   it("设了 token 时，不带 Authorization 的请求 401，带了才列出工具", async () => {
     const handle = await serve({ port: 0, entries: ENTRIES, token: TOKEN });
     const { port } = handle;
+
     await expect(statusOf(port, "/mcp", { headers: MCP_HEADERS })).resolves.toBe(401);
+
     const authed = await clientFor(port, TOKEN);
     const listed = await authed.listTools();
+
     expect(listed.tools.map((tool) => tool.name)).toStrictEqual(["fetch"]);
+
     await closeClient(authed);
   });
 
   // DNS 重绑定/CSRF 的请求与本地请求长得一样，唯一的区别就在 Host / Origin 头里。
   it("伪造 Host 的请求被 DNS-rebinding 防护拒掉", async () => {
     const handle = await serve({ port: 0, entries: ENTRIES, token: TOKEN });
+
     // 连 token 都带对也要拒：这一条判的是 Host，不是鉴权。
     await expect(
       rawPost(handle.port, {
@@ -940,6 +994,7 @@ describe("startMcpServer", () => {
 
   it("伪造 Origin 的请求被拒，本机 Origin 照常放行", async () => {
     const handle = await serve({ port: 0, entries: ENTRIES });
+
     await expect(rawPost(handle.port, { origin: "http://evil.example" })).resolves.toBe(403);
     await expect(
       rawPost(handle.port, { origin: `http://127.0.0.1:${String(handle.port)}` }),
@@ -962,6 +1017,7 @@ describe("startMcpServer", () => {
     try {
       const handle = await serve({ port: 0, entries: ENTRIES });
       const text = written.mock.calls.map((call) => String(call[0])).join("");
+
       expect(text).toContain("WITHOUT authentication");
       expect(text).toContain(MCP_TOKEN_ENV);
       expect(text).toContain(String(handle.port));
@@ -975,6 +1031,7 @@ describe("startMcpServer", () => {
     try {
       await serve({ port: 0, entries: ENTRIES, token: TOKEN });
       const text = written.mock.calls.map((call) => String(call[0])).join("");
+
       expect(text).not.toContain("WITHOUT authentication");
     } finally {
       written.mockRestore();
@@ -984,23 +1041,28 @@ describe("startMcpServer", () => {
   it("get 请求开的是通知流，不是请求通道", async () => {
     const handle = await serve({ port: 0, entries: ENTRIES });
     const response = await fetch(handle.url, { method: "GET", headers: MCP_HEADERS });
+
     expect(response.headers.get("content-type")).toContain("text/event-stream");
+
     void response.body?.cancel();
   });
 
   it("只服务 /mcp，其他路径 404", async () => {
     const handle = await serve({ port: 0, entries: ENTRIES });
+
     await expect(statusOf(handle.port, "/other")).resolves.toBe(404);
   });
 
   it("正文超过上限直接拒", async () => {
     const handle = await serve({ port: 0, entries: ENTRIES });
     const huge = { body: "x".repeat(2_000_000), headers: MCP_HEADERS };
+
     await expect(statusOf(handle.port, "/mcp", huge)).resolves.toBe(413);
   });
 
   it("没声明长度的 POST 被拒，而不是当成没有上限", async () => {
     const handle = await serve({ port: 0, entries: ENTRIES });
+
     // chunked 传输的字节数在读到之前不可知：放行等于这条端口没有正文上限。
     await expect(rawPostChunked(handle.port)).resolves.toBe(411);
   });
@@ -1014,6 +1076,7 @@ describe("startMcpServer", () => {
     const response = await fetch(`http://127.0.0.1:${String(port)}/mcp`).catch(
       (error_: unknown) => error_,
     );
+
     expect(response).toBeInstanceOf(TypeError);
   });
 
@@ -1025,6 +1088,7 @@ describe("startMcpServer", () => {
     const failure = await expectMcpFailure({ port: 0, entries: ENTRIES }).catch(
       (error: unknown) => error,
     );
+
     expect(String(failure)).toContain("意外启动成功");
     expect(started).toHaveLength(before + 1);
   });
@@ -1032,6 +1096,7 @@ describe("startMcpServer", () => {
   it("端口被占时点名 MCP_PORT_IN_USE", async () => {
     const taken = await serve({ port: 0, entries: ENTRIES });
     const failure = await expectMcpFailure({ port: taken.port, entries: ENTRIES });
+
     expect(failure.name).toBe("McpServerError");
     expect(failure.code).toBe("MCP_PORT_IN_USE");
     expect(failure.message).toContain(String(taken.port));
@@ -1043,6 +1108,7 @@ describe("startMcpServer", () => {
     const listen = vi.spyOn(Server.prototype, "listen").mockImplementation(failedListen as never);
     try {
       const failure = await expectMcpFailure({ port: 1, entries: ENTRIES });
+
       expect(failure.code).toBe("MCP_SERVER_FAILED");
     } finally {
       listen.mockRestore();
@@ -1054,6 +1120,7 @@ describe("startMcpServer", () => {
       const { handle, seen } = await withFakeSession(async () => {
         throw new Error("transport 炸了");
       });
+
       await expect(statusOf(handle.port, "/mcp", { headers: MCP_HEADERS })).resolves.toBe(500);
       // 先接上再处理；close 那一记在响应结束时才来，逐条钉在下一条用例里。
       expect(seen.order.slice(0, 2)).toStrictEqual(["connect", "handle"]);
@@ -1077,9 +1144,12 @@ describe("startMcpServer", () => {
           // ERR_HTTP_HEADERS_SENT，而那颗抛出发生在 catch 里。
           throw new Error("半路炸了");
         });
+
         await expect(statusOf(handle.port, "/mcp", { headers: MCP_HEADERS })).resolves.toBe(202);
+
         // 关掉服务端再判：未处理拒绝要等微任务队列排空才会被报出来，close 的回包是又一轮。
         await handle.close();
+
         expect(rejections).toStrictEqual([]);
         expect(seen.order).toStrictEqual(["connect", "handle", "close"]);
       } finally {

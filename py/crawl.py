@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 import sys
-import threading
+import threading as threading  # 显式重导出：测试要注入 crawl.threading
 import time
 import uuid
 from contextlib import suppress
@@ -596,7 +596,7 @@ def _make_shopify_spider(
             if len(state["rows"]) >= limit:
                 # 集合分页对真店是有限的，但没有上限的目录会让作业一直跑下去；到量就叫停。
                 with suppress(RuntimeError):
-                    self.pause()
+                    self.pause()  # type: ignore[no-untyped-call]  # 上游 Spider.pause 没有类型注解
             return None
 
     return Collector(crawldir=policy["checkpoint_dir"] or None)

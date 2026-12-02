@@ -403,7 +403,7 @@ def _download_via_browser_attachment(
             with contextlib.suppress(Exception):
                 page.close()
         with contextlib.suppress(Exception):
-            session.close()
+            session.close()  # type: ignore[no-untyped-call]  # 上游会话的 close 没有类型注解
     if len(body) > limit:
         raise _error("DOWNLOAD_TOO_LARGE", f"download is {len(body)} bytes, over the {limit}-byte cap")
     target = _commit_bytes(directory, name, body)

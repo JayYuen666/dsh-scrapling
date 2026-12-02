@@ -129,7 +129,7 @@ THE SOFTWARE.
 
 | 依赖 | 版本 | 许可 | 引入方 |
 | --- | --- | --- | --- |
-| `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.3.1） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
+| `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.3.3） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
 | `scrapling` | 0.5.2 | BSD-3-Clause | Python sidecar |
 | `pypdf` | 7.2.0 | BSD-3-Clause | 可选 `documents` 能力包的 PDF 文本读取 |
 | `browserforge` | 1.2.4 | MIT | Scrapling 静态抓取的浏览器头生成 |
@@ -138,7 +138,7 @@ THE SOFTWARE.
 | `patchright` | 1.64.4 | Apache-2.0（Microsoft，patch 由 Kaliiiiiiiiii-Vinyzu 提供） | 浏览器渲染与网络守卫 |
 | `@modelcontextprotocol/sdk` | 1.32.2 | MIT | `lib/mcp-server.ts` 的 MCP server 实现 |
 | `ipaddr.js` | 2.5.0 | MIT | Host 侧 URL 策略的地址分类；CLI 单文件产物也内联了它 |
-| `fs-native-extensions` | 1.5.5 | Apache-2.0 | `lib/installer.ts` 的安装锁：OS 级 `flock`/`LockFileEx` 互斥，进程退出自动释放 |
+| `fs-native-extensions` | 1.6.0 | Apache-2.0 | `lib/installer.ts` 的安装锁：OS 级 `flock`/`LockFileEx` 互斥，进程退出自动释放 |
 | `zod` | catalog（伞根 4.6.7） | MIT | Host 侧 `lib/runtime.ts` / `lib/sidecar.ts` 的形状校验走本包 dependencies 里的 zod；设置卡 `src/runtime-reader.ts`、`src/settings-card.ts` 的 strict codec 由宿主 `PLATFORM_MODULES` 提供；CLI 单文件产物内联 |
 
 其余随 venv 安装的固定版本（含 `click`、`protego`、`curl_cffi`、`lxml` 等）见

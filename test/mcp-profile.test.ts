@@ -39,6 +39,7 @@ describe("官方 MCP 入口：跟 venv 布局同源", () => {
       process.platform === "win32"
         ? path.join(venv, "Scripts", "scrapling-mcp.exe")
         : path.join(venv, "bin", "scrapling-mcp");
+
     expect(officialMcpBinary(DATA_DIR)).toBe(expected);
   });
 
@@ -54,6 +55,7 @@ describe("官方 MCP 入口：跟 venv 布局同源", () => {
     }
   });
 });
+
 const OFFICIAL: ProfileMode = "official-mcp";
 
 const SERVER_LINE = `serverName: ${MCP_SERVER_NAME}`;
@@ -179,6 +181,7 @@ describe("inspectProfile", () => {
       `        ${URL_LINE.replaceAll(String.fromCodePoint(39), String.fromCodePoint(34))}`,
       "",
     ].join("\n");
+
     expect(codes(quoted, PINNED)).toStrictEqual([]);
   });
 
@@ -191,7 +194,9 @@ describe("inspectProfile", () => {
       officialMcpEnabled: false,
       expectedPort: OTHER_PORT,
     });
+
     expect(ipv6Same.map((finding) => finding.code)).toStrictEqual([]);
+
     const defaultPort = inspectProfile({
       mode: "mcp",
       patchText: PLUGIN_ENTRY.replace(URL_LINE, "url: http://127.0.0.1/mcp"),
@@ -199,7 +204,9 @@ describe("inspectProfile", () => {
       officialMcpEnabled: false,
       expectedPort: 80,
     });
+
     expect(defaultPort.map((finding) => finding.code)).toStrictEqual([]);
+
     const httpsDefault = inspectProfile({
       mode: "mcp",
       patchText: PLUGIN_ENTRY.replace(URL_LINE, "url: https://127.0.0.1/mcp"),
@@ -207,7 +214,9 @@ describe("inspectProfile", () => {
       officialMcpEnabled: false,
       expectedPort: 443,
     });
+
     expect(httpsDefault.map((finding) => finding.code)).toStrictEqual([]);
+
     // 不是完整 URL 的手写值退回冒号匹配：`host:443/mcp` 仍读成 443。
     const legacy = inspectProfile({
       mode: "mcp",
@@ -216,18 +225,22 @@ describe("inspectProfile", () => {
       officialMcpEnabled: false,
       expectedPort: 443,
     });
+
     expect(legacy.map((finding) => finding.code)).toStrictEqual([]);
   });
 
   it("配置值只有注释时按未配置处理；非 http(s) URL 不猜默认端口", () => {
     const commented = PLUGIN_ENTRY.replace(TRANSPORT_HTTP_LINE, "transport: # 只有注释");
+
     expect(codes(commented, PINNED)).toStrictEqual([]);
+
     const ftp = inspectProfile({
       mode: "mcp",
       patchText: PLUGIN_ENTRY.replace(URL_LINE, "url: ftp://127.0.0.1/mcp"),
       clientVersion: PINNED,
       officialMcpEnabled: false,
     });
+
     expect(ftp.map((finding) => finding.code)).toStrictEqual([]);
   });
 
@@ -244,6 +257,7 @@ describe("inspectProfile", () => {
       officialMcpEnabled: false,
     });
     const port = findings.find((finding) => finding.code === "MCP_PORT_MISMATCH");
+
     expect(port?.detail).toContain(String(OTHER_PORT));
     expect(port?.detail).toContain(String(DEFAULT_MCP_PORT));
   });
@@ -256,8 +270,10 @@ describe("inspectProfile", () => {
       officialMcpEnabled: false,
       expectedPort: OTHER_PORT,
     });
+
     expect(drift.map((finding) => finding.code)).toStrictEqual(["MCP_PORT_MISMATCH"]);
     expect(drift[0]?.detail).toContain(String(OTHER_PORT));
+
     const same = inspectProfile({
       mode: "mcp",
       patchText: PLUGIN_ENTRY,
@@ -265,6 +281,7 @@ describe("inspectProfile", () => {
       officialMcpEnabled: false,
       expectedPort: DEFAULT_MCP_PORT,
     });
+
     expect(same).toStrictEqual([]);
   });
 
@@ -296,6 +313,7 @@ describe("inspectProfile", () => {
       officialMcpEnabled: false,
       expectedPort: OTHER_PORT,
     });
+
     expect(findings.map((finding) => finding.code)).toStrictEqual(["MCP_PORT_UNREADABLE"]);
     expect(findings[0]?.detail).toContain(String(OTHER_PORT));
     // 没给 --port 时无从比对，不该凭空报：这条判据只在「本该比对」时才说话。
@@ -329,6 +347,7 @@ describe("inspectProfile", () => {
       `        ${URL_LINE}`,
       "",
     ].join("\n");
+
     // 真条目仍被读成一条：没有残留的模式误报，端口也读得出来（期望端口同值时无话可说）。
     expect(
       inspectProfile({
@@ -374,6 +393,7 @@ describe("inspectProfile", () => {
 
   it("config 值的行尾注释不算值的一部分：stdio 条目带注释仍是官方条目", () => {
     const commented = officialEntry().replace(TRANSPORT_STDIO, `${TRANSPORT_STDIO} # official`);
+
     expect(codes(commented, PINNED, OFFICIAL)).toStrictEqual([]);
   });
 
@@ -389,6 +409,7 @@ describe("inspectProfile", () => {
       `        ${SERVER_LINE}`,
       "",
     ].join("\n");
+
     expect(codes(shallow, PINNED, OFFICIAL)).toStrictEqual(["MCP_MODE_ENTRY_MISMATCH"]);
     expect(codes(shallow, PINNED)).toStrictEqual([]);
   });
@@ -400,6 +421,7 @@ describe("inspectProfile", () => {
       clientVersion: PINNED,
       officialMcpEnabled: false,
     });
+
     // 官方条目与本插件条目并存，开关又没开：除了「开关未开」，两种条目并存本身也要报。
     expect(findings.map((finding) => finding.code).toSorted()).toStrictEqual([
       "DUPLICATE_SCRAPLING_ENTRY",
@@ -437,6 +459,7 @@ describe("readProfileSnapshot", () => {
         `{"dependencies":{"${CLIENT}":"${PINNED}"}}`,
       ),
     );
+
     expect(snapshot.clientVersion).toBe(PINNED);
     expect(snapshot.officialMcpEnabled).toBe(true);
     expect(snapshot.mcpToolLoading).toBe("eager");
@@ -445,6 +468,7 @@ describe("readProfileSnapshot", () => {
 
   it("旧 profile 缺 mcpToolLoading 时默认 eager", async () => {
     const snapshot = await readProfileSnapshot(profile(PLUGIN_ENTRY, "{}"));
+
     expect(snapshot.mcpToolLoading).toBe("eager");
   });
 
@@ -452,6 +476,7 @@ describe("readProfileSnapshot", () => {
     const snapshot = await readProfileSnapshot(
       profile(`${PLUGIN_ENTRY}        mcpToolLoading: on-demand\n`, "{}"),
     );
+
     expect(snapshot.mcpToolLoading).toBe("on-demand");
   });
 
@@ -465,12 +490,14 @@ describe("readProfileSnapshot", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "dsh-profile-empty-"));
     roots.push(dir);
     const missing = await readProfileSnapshot(dir);
+
     expect(missing.patchText).toBe("");
     expect(missing.clientVersion).toBeUndefined();
 
     // 同名目录占住了 cordis.patch.yml（EISDIR）：这不是「profile 里没写东西」。压成空串
     // 会让 doctor 在 native 模式下静默判为一致、在其他模式下报一条与事实无关的模式不匹配。
     mkdirSync(path.join(dir, "cordis.patch.yml"));
+
     await expect(readProfileSnapshot(dir)).rejects.toThrow(/读不出/u);
   });
 
@@ -481,6 +508,7 @@ describe("readProfileSnapshot", () => {
     roots.push(dir);
     const file = path.join(dir, "profile");
     writeFileSync(file, "");
+
     await expect(readProfileSnapshot(file)).rejects.toThrow(/profile 不是目录/u);
   });
 
@@ -488,10 +516,13 @@ describe("readProfileSnapshot", () => {
     const on = await readProfileSnapshot(
       profile("        officialMcpEnabled: false\n        officialMcpEnabled: true\n", "{}"),
     );
+
     expect(on.officialMcpEnabled).toBe(true);
+
     const off = await readProfileSnapshot(
       profile("        officialMcpEnabled: true\n        officialMcpEnabled: false\n", "{}"),
     );
+
     expect(off.officialMcpEnabled).toBe(false);
   });
 
@@ -500,6 +531,7 @@ describe("readProfileSnapshot", () => {
   it("patch 用 CRLF 换行时也能读出条目，判据不因换行风格改口", async () => {
     const patch = `${PLUGIN_ENTRY}        officialMcpEnabled: true\n`.replaceAll("\n", "\r\n");
     const snapshot = await readProfileSnapshot(profile(patch, "{}"));
+
     expect(snapshot.officialMcpEnabled).toBe(true);
     expect(
       inspectProfile({
@@ -536,6 +568,7 @@ describe("readProfileSnapshot", () => {
 
   it.each(SWITCH_CASES)("officialMcpEnabled 判读：%s → %s", async (_name, expected, line) => {
     const snapshot = await readProfileSnapshot(profile(line, "{}"));
+
     expect(snapshot.officialMcpEnabled).toBe(expected);
   });
 
@@ -552,6 +585,7 @@ describe("readProfileSnapshot", () => {
         "{}",
       ),
     );
+
     expect(snapshot.officialMcpEnabled).toBe(true);
   });
 
@@ -559,14 +593,19 @@ describe("readProfileSnapshot", () => {
     const missing = await readProfileSnapshot(
       path.join(os.tmpdir(), "definitely-not-a-profile-dir"),
     );
+
     expect(missing.clientVersion).toBeUndefined();
     expect(missing.patchText).toBe("");
     expect(missing.officialMcpEnabled).toBe(false);
     // 文件不在 = 没装，那一位不亮。
     expect(missing.clientVersionBroken).toBe(false);
+
     const broken = await readProfileSnapshot(profile("", "not json at all"));
+
     expect(broken.clientVersion).toBeUndefined();
+
     const scalar = await readProfileSnapshot(profile("", '"a string"'));
+
     expect(scalar.clientVersion).toBeUndefined();
   });
 
@@ -578,6 +617,7 @@ describe("readProfileSnapshot", () => {
    */
   it("package.json 读不懂时报的是文件坏了，不是客户端没装", async () => {
     const broken = await readProfileSnapshot(profile("", "{半截"));
+
     expect(broken.clientVersionBroken).toBe(true);
 
     const findings = inspectProfile({
@@ -587,6 +627,7 @@ describe("readProfileSnapshot", () => {
       clientVersionBroken: broken.clientVersionBroken,
       officialMcpEnabled: false,
     });
+
     // 只有这一条：再叠一条 MCP_CLIENT_MISSING 会把用户支去装那个已经声明的依赖。
     expect(findings.map((finding) => finding.code)).toStrictEqual(["MCP_CLIENT_MANIFEST_BROKEN"]);
     expect(findings[0]?.detail).toContain("不是「没装客户端」");
@@ -594,13 +635,17 @@ describe("readProfileSnapshot", () => {
 
   it("package.json 顶层不是对象时同样算读不懂", async () => {
     const scalar = await readProfileSnapshot(profile("", '"a string"'));
+
     expect(scalar.clientVersionBroken).toBe(true);
+
     const array = await readProfileSnapshot(profile("", "[]"));
+
     expect(array.clientVersionBroken).toBe(true);
   });
 
   it("空文本是「没装」而不是「读不懂」", async () => {
     const empty = await readProfileSnapshot(profile("", ""));
+
     expect(empty.clientVersionBroken).toBe(false);
     expect(
       inspectProfile({
@@ -621,6 +666,7 @@ describe("readProfileSnapshot", () => {
 describe("生成的条目文本", () => {
   it("mcp 条目读回自己：一条问题都不报", () => {
     const patch = mcpClientPatch({ port: DEFAULT_MCP_PORT, withAuth: false });
+
     expect(
       inspectProfile({
         mode: "mcp",
@@ -665,6 +711,7 @@ describe("生成的条目文本", () => {
 
   it("带 token 时只写读环境变量的表达式，文本里没有 token 值", () => {
     const patch = mcpClientPatch({ port: DEFAULT_MCP_PORT, withAuth: true });
+
     expect(patch).toContain(
       `          Authorization: !!js '\`Bearer \${process.env.DSH_SCRAPLING_MCP_TOKEN}\`'`,
     );
@@ -677,6 +724,7 @@ describe("生成的条目文本", () => {
       enabled: true,
       acceptedRisk: true,
     });
+
     expect(
       inspectProfile({
         mode: OFFICIAL,
@@ -696,11 +744,13 @@ describe("生成的条目文本", () => {
       acceptedRisk: true,
       toolLoading,
     });
+
     expect(plan.patch).toContain(`        toolLoading: ${toolLoading}`);
   });
 
   it("native 文本不含条目，读回 native 模式一条问题都不报", () => {
     const patch = nativeModePatch();
+
     expect(patch).not.toContain("- insert:");
     expect(
       inspectProfile({

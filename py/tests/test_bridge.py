@@ -42,6 +42,9 @@ BRIDGE = PY_DIR / "bridge.py"
 # 覆盖率配置文件（子进程那层也要按同一份配置量）。跑覆盖率时才用得上。
 CONFIG = REPO / "pyproject.toml"
 
+# getaddrinfo 的 IPv4 返回形状：三个 int 字段 + canonname + sockaddr。
+_AddrInfo = tuple[int, int, int, str, tuple[str, int]]
+
 # 这套件的段落标题是中文，而管道在 Windows 上默认走本地 ANSI 代码页（cp1252）：
 # 第一行中文就会抛 UnicodeEncodeError，整轮门禁停在一个 print 上。与 bridge.py 的
 # stdout/stderr 同一条处理——固定 UTF-8，编不出的字符退成转义文本而不是中断。
@@ -267,7 +270,7 @@ class Sidecar:
             raise RuntimeError("timed out waiting for a frame from the sidecar") from None
         if line is None:
             raise RuntimeError("sidecar closed stdout")
-        return json.loads(line)
+        return cast(dict[str, Any], json.loads(line))
 
     def write_raw(self, text: str) -> None:
         """往 stdin 写一行原始文本（用来喂坏帧）。
@@ -973,7 +976,7 @@ def run_guard() -> None:
         real_getaddrinfo = guard.socket.getaddrinfo
         real_cache = guard._SYNTHETIC_POOL
 
-        def scripted_answers(host: str, *_args: object, **_kwargs: object) -> list[tuple]:
+        def scripted_answers(host: str, *_args: object, **_kwargs: object) -> list[_AddrInfo]:
             if host in scripted:
                 return [(socket_module.AF_INET, socket_module.SOCK_STREAM, 6, "", (ip, 0)) for ip in scripted[host]]
             raise OSError(f"no such host: {host}")
@@ -1028,7 +1031,7 @@ def run_guard() -> None:
         cache_real_getaddrinfo = guard.socket.getaddrinfo
         cache_real_synthetic = guard._SYNTHETIC_POOL
 
-        def counting_answers(host: str, *_args: object, **_kwargs: object) -> list[tuple]:
+        def counting_answers(host: str, *_args: object, **_kwargs: object) -> list[_AddrInfo]:
             if host in cache_scripted:
                 resolve_calls["count"] += 1
                 return [
@@ -1053,7 +1056,7 @@ def run_guard() -> None:
 
             fail_calls = {"count": 0}
 
-            def failing_answers(host: str, *_args: object, **_kwargs: object) -> list[tuple]:
+            def failing_answers(host: str, *_args: object, **_kwargs: object) -> list[_AddrInfo]:
                 fail_calls["count"] += 1
                 raise OSError("resolver down")
 
@@ -1137,7 +1140,7 @@ def run_guard() -> None:
         guard.configure(allowed_hosts=frozenset())
 
 
-class _Selectors(list):
+class _Selectors(list[Any]):
     """最小 Selectors 替身：真实实现只用到 .first。"""
 
     first = property(lambda self: self[0] if self else None)
@@ -1942,7 +1945,7 @@ def run_network_filters(base: str) -> None:
             repr(headers)[:300],
         )
     finally:
-        session.close()
+        session.close()  # type: ignore[no-untyped-call]  # 上游会话的 close 没有类型注解
 
 
 class _UnitDialog:
@@ -2571,10 +2574,11 @@ def _check_session_state_cancellation(adapters: Any, cancellation: Any, bridge: 
                 return {"sessionId": session_id, "name": "login", "deployment": {"sessionStateDir": state_dir}}
 
             def invoke(session_id: str, *, saving: bool = saving) -> dict[str, Any]:
-                return (
+                return cast(
+                    dict[str, Any],
                     adapters.session_state_save(params(session_id))
                     if saving
-                    else adapters.session_state_load(params(session_id))
+                    else adapters.session_state_load(params(session_id)),
                 )
 
             session = _StateSession(cancel=True)
@@ -4168,7 +4172,7 @@ def run_select_extended() -> None:
         # 不是新故障，所以在回收真的发生时把 stderr 收掉。清缓存排在 close 之后，免得中间
         # 窗口里有人从缓存里取到一条已关闭的连接。
         with contextlib.redirect_stderr(io.StringIO()):
-            cached.close()
+            cached.close()  # type: ignore[no-untyped-call]  # 上游存储的 close 没有类型注解
             cast(Any, SQLiteStorageSystem).cache_clear()
             del cached
             gc.collect()
@@ -5099,7 +5103,7 @@ def _await_crawl_done(crawl: Any, crawl_id: str, timeout: float) -> dict[str, An
     因为异常退了」的爬虫，会把蜘蛛起不来这件事读成「一页都没抓到」。
     """
     deadline = time.monotonic() + timeout
-    status = crawl.crawl_status({"crawlId": crawl_id})
+    status: dict[str, Any] = crawl.crawl_status({"crawlId": crawl_id})
     while time.monotonic() < deadline:
         if not status["running"]:
             return status
@@ -5266,7 +5270,8 @@ def _scrape_one(crawl: Any, url: str) -> list[dict[str, Any]]:
         crawl._crawl_policy({}),
     )
     asyncio.run(spider.on_scraped_item({"url": url, "title": "T", "markdown": f"BODY {url}"}))
-    return state["pages"]
+    pages: list[dict[str, Any]] = state["pages"]
+    return pages
 
 
 def _collector(into: list[dict[str, Any]]) -> Callable[..., None]:
@@ -5318,7 +5323,7 @@ def _run_page_confinement(crawl: Any) -> None:
 def _await_crawl_end(crawl: Any, crawl_id: str, timeout: float) -> dict[str, Any]:
     """有界地等一个爬虫结束，返回最后一份状态。"""
     deadline = time.monotonic() + timeout
-    status = crawl.crawl_status({"crawlId": crawl_id})
+    status: dict[str, Any] = crawl.crawl_status({"crawlId": crawl_id})
     while time.monotonic() < deadline:
         if not status["running"]:
             return status
@@ -5633,7 +5638,7 @@ def run_limits() -> None:
         # curl_cffi 真建连之间隔着进程边界（TOCTOU），拿一个本机回环字面量直接问适配器，
         # 不经过 Host。地址选 9 号端口（它不会有人监听）而不是元数据端点：这条守卫真被
         # 拆掉时，变异跑会立刻 connection refused 而不是挂在一条 120 秒的请求上。
-        for label, call in (
+        calls: list[tuple[str, Callable[[], object]]] = [
             ("一次性 fetch 在 Python 侧复判地址", lambda: adapters.fetch({"url": "http://127.0.0.1:9/x"})),
             (
                 "static 会话抓取同样复判地址",
@@ -5644,7 +5649,8 @@ def run_limits() -> None:
                     }
                 ),
             ),
-        ):
+        ]
+        for label, call in calls:
             try:
                 call()
                 check(label, False, "回环地址被放行")
@@ -6443,7 +6449,7 @@ def run_synthetic_pools() -> None:
     real_cache = guard._SYNTHETIC_POOL
     real_networks = guard.SYNTHETIC_NETWORKS
 
-    def fake_lookup(host: str, *_args: object, **_kwargs: object) -> list[tuple]:
+    def fake_lookup(host: str, *_args: object, **_kwargs: object) -> list[_AddrInfo]:
         """顶掉 getaddrinfo，按脚本回答。"""
         if host not in answers:
             raise OSError(f"no such host: {host}")
@@ -9471,6 +9477,11 @@ def main() -> int:
 
     print("\n== 提取路径的反注入清洗 ==")
     run_extraction()
+
+    print("\n== 覆盖率缺口定向用例 ==")
+    from test_coverage_extra import run as run_coverage_extra
+
+    run_coverage_extra(check)
 
     print("\n== 解释器下限（运行时硬闸）==")
     run_python_floor_gate()

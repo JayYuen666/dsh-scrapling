@@ -510,6 +510,7 @@ describe("经真实 Loader 装载本插件", () => {
     );
     // alpha.2 的上游合成函数交回 `{ data, index }`（rc 线是裸数组）；两种形状都按同一条链读。
     const rows = Array.isArray(composed) ? composed : composed.data;
+
     // 补丁含无 id 的 shared 供应行 + 本包一行；装载条目仍必须与补丁里的本包那一条同源。
     expect(rows).toStrictEqual([
       {
@@ -559,6 +560,7 @@ describe("经真实 Loader 装载本插件", () => {
       graceMs: 200,
     });
     handle.terminate();
+
     await expect(handle.done).resolves.toMatchObject({ exitCode: null, signal: "SIGTERM" });
     await expect(handle.waitForExit()).resolves.toBe(true);
   });
@@ -567,6 +569,7 @@ describe("经真实 Loader 装载本插件", () => {
     // 这条是 failFastOnMissingPython=false 的真实后果。要看到工具真被注册得给真解释器，
     // 而那条路径 host.test.ts 已经拿 _env/.venv 逐条钉过（含注册计划与作业接线）。
     const seen = requireLoaded(loaded);
+
     // 降级是从 resolveExecutable 走出去的：替身按真实语义验绝对路径在场，拒掉之后 spawn
     // 一次都不该被调用。原先这一位恒成功，链路实际是靠 spawn 的 ENOENT 才落到降级，与注释
     // 相反，而标题里「不拉进程」那半句在断言中根本没有对应物。

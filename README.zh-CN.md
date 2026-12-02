@@ -89,7 +89,7 @@ python -m patchright install chromium
 - **产物是 ESM-only 且不入库**——`prepack` 重建，发出去的字节永远是当前源码的产物。
 - 若你的 profile 用 pnpm `overrides` 钉了 `@jayyuen66/dsh-plugin-shared`，钉的版本不得低于本包声明的下限：低一档会装出一份缺名字的副本，宿主启动时报 `N entries did not activate` 加 `does not provide an export named ...`——装得上、永不加载。
 
-- bundle 顺序也会决定这件事：alpha.3 起，多个 bundle 插入同名 `dsh-plugin-shared` 行时，由 `dsh.profile.bundles` 里最靠前且声明该依赖的 bundle 决定加载哪份。请让最终拿到的那份不低于本包声明的版本；混装新旧插件时先统一升级。 本版起的客户端样式表（`meta.stylesheets`）与 `ProgressBar` 需要 shared `0.3.2` 或更晚；`^0.3.1` 的范围只为兼容旧插件，发布与单仓 CI 请以 `0.3.2` 作为实际下限。
+- bundle 顺序也会决定这件事：alpha.3 起，多个 bundle 插入同名 `dsh-plugin-shared` 行时，由 `dsh.profile.bundles` 里最靠前且声明该依赖的 bundle 决定加载哪份。请让最终拿到的那份不低于本包声明的版本；混装新旧插件时先统一升级。 本版起的客户端样式表（`meta.stylesheets`）、`ProgressBar` 与保存回路的 `useInvalidFields.clear({ guard })` 需要 shared `0.3.3` 或更晚；`^0.3.1` / `^0.3.2` 的范围只为兼容旧插件，发布与单仓 CI 请以 `0.3.3` 作为实际下限。
 
 ## 能力包（macOS arm64）
 

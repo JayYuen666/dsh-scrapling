@@ -120,6 +120,7 @@ describe("字段表与 schema 同解", () => {
       (field) =>
         `${field.key}: 卡片 ${String(field.fallback)} / schema ${String(PROPERTIES[field.key]?.meta?.default)}`,
     );
+
     expect(wrong).toStrictEqual([]);
   });
 
@@ -140,6 +141,7 @@ describe("字段表与 schema 同解", () => {
 
   it("webFetchStrategy 是 static / auto / browser 三档枚举，默认 auto", () => {
     const field = fieldOf("webFetchStrategy");
+
     expect(field.kind).toBe("enum");
     expect(field.options).toStrictEqual(["static", "auto", "browser"]);
     expect(field.fallback).toBe("auto");
@@ -151,6 +153,7 @@ describe("字段表与 schema 同解", () => {
 
   it("pdf 工具开关在卡上且默认开启", () => {
     const field = fieldOf("documentsEnabled");
+
     expect(field.kind).toBe("boolean");
     expect(field.fallback).toBe(true);
     expect(field.label.zh).toContain("scrapling_read_document");
@@ -159,13 +162,16 @@ describe("字段表与 schema 同解", () => {
 
   it("键不重复，分组 id 也不重复", () => {
     expect(new Set(SETTINGS_FIELD_KEYS).size).toBe(SETTINGS_FIELD_KEYS.length);
+
     const ids = SETTINGS_GROUPS.map((group) => group.id);
+
     expect(new Set(ids).size).toBe(ids.length);
   });
 
   it("每个字段都带齐中英两套标签与说明", () => {
     for (const field of SETTINGS_FIELDS) {
       const texts = [field.label.zh, field.label.en, field.hint.zh, field.hint.en];
+
       expect(texts.filter((text) => text.length === 0)).toStrictEqual([]);
     }
   });
@@ -195,6 +201,7 @@ describe("locale 字典", () => {
       ...PACK_STATES.map((state) => packStateKey(state)),
       ...PYTHON_VIAS.map((via) => pythonViaKey(via)),
     ];
+
     // 先证明这条有的判：值域一旦被清空，下面的 missingLabels 就只是在判一张空表。
     expect(labels.length).toBeGreaterThan(0);
     expect(missingLabels(dicts, labels)).toStrictEqual([]);
@@ -258,6 +265,7 @@ describe("displayValue", () => {
     // 若回退去显示宿主值，控件会在下一次渲染时把用户刚输的东西换掉，而保存按钮同时
     // 是禁用的 —— 界面上看不出哪里不对，只看到自己打的字被吃了。
     const field = fieldOf("crawlMaxItems");
+
     expect(
       displayValue(field, { crawlMaxItems: 42 }, { crawlMaxItems: 7 }, { crawlMaxItems: "1." }),
     ).toBe("1.");
@@ -293,7 +301,9 @@ describe("controlType", () => {
     const promised = SETTINGS_FIELDS.filter(
       (field) => field.hint.zh.includes("遮罩") || field.hint.en.includes("Masked"),
     );
+
     expect(promised.length).toBeGreaterThanOrEqual(2);
+
     for (const field of promised) {
       expect(field.secret, `${field.key} 的说明写了遮罩却没标 secret`).toBe(true);
       expect(controlType(field, false), `${field.key} 没走密码控件`).toBe("password");
@@ -370,9 +380,11 @@ describe("parseInput", () => {
       },
       [{ op: "set", path: ["proxyUrl"], value: PROXY_HTTP_URL }],
     );
+
     // 还剩 headless：它没进这一笔，仍要保留；围栏已过期，下一笔按宿主当时那版重新取。
     expect(leftover.values).toStrictEqual({ headless: false });
     expect(leftover.baseRevision).toBeUndefined();
+
     // 全部发出去 ⇒ 回到干净起点（非法原文与围栏都不该跟着留）。
     const cleared = draftAfterWrite(
       {
@@ -383,6 +395,7 @@ describe("parseInput", () => {
       },
       [{ op: "unset", path: ["proxyUrl"] }],
     );
+
     expect(cleared).toStrictEqual({
       values: {},
       baseRevision: undefined,
@@ -441,6 +454,7 @@ describe("buildOps", () => {
   it("顺序跟字段表一致，与草稿的键顺序无关", () => {
     const forward = buildOps({ headless: false, proxyUrl: "http://a" });
     const reversed = buildOps({ proxyUrl: "http://a", headless: false });
+
     expect(forward).toStrictEqual(reversed);
     expect(forward.map((op) => op.path[0])).toStrictEqual(["headless", "proxyUrl"]);
   });

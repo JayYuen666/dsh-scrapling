@@ -262,9 +262,12 @@ describe("错误类的参数位（SidecarError）", () => {
     // `ErrorOptions` 只有一个可选成员，`Record<string, unknown>` 赋得进去：两位一旦记反，
     // 编译器不报错，details 会被当成 cause 静默吞掉。所以签名把 details 排在前，这里钉住。
     const error = new SidecarError("ACTION_FAILED", "动作失败", { index: 2 });
+
     expect(error.details).toStrictEqual({ index: 2 });
     expect(error.cause).toBeUndefined();
+
     const withCause = new SidecarError("ACTION_FAILED", "动作失败", { index: 3 }, { cause: "raw" });
+
     expect(withCause.details).toStrictEqual({ index: 3 });
     expect(withCause.cause).toBe("raw");
   });
@@ -275,6 +278,7 @@ describe("错误类的参数位（SidecarError）", () => {
     const source: Record<string, unknown> = { index: 7 };
     const error = new SidecarError("ACTION_FAILED", "动作失败", source);
     source["index"] = 99;
+
     expect(error.details).toStrictEqual({ index: 7 });
     expect(Object.isFrozen(error.details)).toBe(true);
   });
@@ -297,6 +301,7 @@ describe("错误类的参数位（SidecarError）", () => {
       ) => Error & { readonly code: string };
     };
     const error = new SidecarError("URL_BLOCKED", "拒了", { url: "https://x" });
+
     expect(error).toBeInstanceOf(HarnessError);
     expect(error.code).toBe("URL_BLOCKED");
     // name 是本类自己的：宿主记录 `{ name, code }` 时 name 取这个名字，而不是 "HarnessError"。
@@ -364,6 +369,7 @@ describe("parseCapabilities", () => {
       writeMethods: true,
       proxy: { configured: true, source: "settings", server: "http://127.0.0.1:7890" },
     });
+
     const malformed: unknown[] = [
       undefined,
       "nope",
@@ -384,11 +390,13 @@ describe("sidecar client 与假 runtime", () => {
     const spawned: SpawnedHandle = { count: 0 };
     const client = makeClient(fakeCtx({ reply: okReply }, spawned) as never, options());
     const caps = await client.ensureStarted();
+
     expect(caps.scrapling).toBe(true);
     expect(caps.documents).toBe(true);
     expect(client.alive).toBe(true);
     expect(spawned.count).toBe(1);
     await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
+
     await client.dispose();
   });
 
@@ -410,9 +418,11 @@ describe("sidecar client 与假 runtime", () => {
     await client.ensureStarted();
     const params = { url: PUBLIC_URL, extra: 1 };
     await client.call("fetch", params);
+
     expect(sent).toStrictEqual([NORMALIZED_URL]);
     // 调用方可能复用同一个 params 对象发多次，就地改会把上一次的归一结果带进下一次。
     expect(params).toStrictEqual({ url: PUBLIC_URL, extra: 1 });
+
     await client.dispose();
   });
 
@@ -434,7 +444,9 @@ describe("sidecar client 与假 runtime", () => {
     );
     await client.ensureStarted();
     await client.call("fetch", { url: PUBLIC_URL });
+
     expect(sent).toStrictEqual([PUBLIC_URL]);
+
     await client.dispose();
   });
 
@@ -463,6 +475,7 @@ describe("sidecar client 与假 runtime", () => {
       }),
     );
     await client.ensureStarted();
+
     await expect(
       client.call("crawl.run", {
         url: PUBLIC_URL,
@@ -472,6 +485,7 @@ describe("sidecar client 与假 runtime", () => {
     ).rejects.toMatchObject({ code: "URL_BLOCKED" });
     expect(seen).toStrictEqual([PUBLIC_URL, PRIVATE_SITEMAP]);
     expect(sent).toStrictEqual([]);
+
     await client.dispose();
   });
 
@@ -506,6 +520,7 @@ describe("sidecar client 与假 runtime", () => {
     await client.call("select", params);
     await client.call("locate", params);
     await client.call("links", params);
+
     expect(seen).toStrictEqual([]);
     expect(sent[0]).toStrictEqual(params);
     expect(sent[1]).toStrictEqual(params);
@@ -514,6 +529,7 @@ describe("sidecar client 与假 runtime", () => {
     await expect(client.call("fetch", { url: PRIVATE_SITEMAP })).rejects.toMatchObject({
       code: "URL_BLOCKED",
     });
+
     await client.dispose();
   });
 
@@ -532,9 +548,11 @@ describe("sidecar client 与假 runtime", () => {
       }),
     );
     await client.ensureStarted();
+
     await expect(
       client.call("select", { html: "<p>x</p>", url: PUBLIC_URL, sitemapUrl: PRIVATE_SITEMAP }),
     ).rejects.toMatchObject({ code: "URL_BLOCKED" });
+
     await client.dispose();
   });
 
@@ -560,16 +578,20 @@ describe("sidecar client 与假 runtime", () => {
     await client.ensureStarted();
     const params = { url: PUBLIC_URL, sitemapUrl: RAW_SITEMAP };
     await client.call("crawl.run", params);
+
     expect(sent).toStrictEqual([{ url: PUBLIC_URL, sitemapUrl: NORMALIZED_SITEMAP }]);
     expect(params).toStrictEqual({ url: PUBLIC_URL, sitemapUrl: RAW_SITEMAP });
+
     await client.dispose();
   });
 
   it("进程惰性拉起：只构造不发请求不会 spawn", async () => {
     const spawned: SpawnedHandle = { count: 0 };
     const client = makeClient(fakeCtx({}, spawned) as never, options());
+
     expect(spawned.count).toBe(0);
     expect(client.alive).toBe(false);
+
     await client.dispose();
   });
 
@@ -578,7 +600,9 @@ describe("sidecar client 与假 runtime", () => {
     const client = makeClient(fakeCtx({ reply: okReply }, spawned) as never, options());
     await client.ensureStarted();
     await client.ensureStarted();
+
     expect(spawned.count).toBe(1);
+
     await client.dispose();
   });
 
@@ -601,15 +625,19 @@ describe("sidecar client 与假 runtime", () => {
       ) as never,
       options(),
     );
+    // 第一臂故意 throw，让「本该拒绝却兑现」当场判红；`.catch` 会把这处判红吞成通过。
+    // oxlint-disable-next-line promise/prefer-catch -- 保留断言失败的可观测性
     const error = await client.call("fetch", {}).then(
       () => null,
       (error_: unknown) => error_,
     );
+
     expect(error).toMatchObject({
       code: "ACTION_FAILED",
       message: "action 1 failed",
       details: { actionIndex: 1 },
     });
+
     await client.dispose();
   });
 
@@ -636,6 +664,7 @@ describe("sidecar client 与假 runtime", () => {
       options({ requestTimeoutMs: 80 }),
     );
     await client.ensureStarted();
+
     await expect(client.call("ping")).rejects.toMatchObject({ code: "SIDECAR_TIMEOUT" });
     expect(client.alive).toBe(true);
     expect(sent.map((frame) => frame.method)).toStrictEqual(["ping", "cancel"]);
@@ -644,6 +673,7 @@ describe("sidecar client 与假 runtime", () => {
     await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
     expect(sent.map((frame) => frame.method)).toStrictEqual(["ping", "cancel", "ping"]);
     expect(spawned.count).toBe(1);
+
     await client.dispose();
   });
 
@@ -666,6 +696,7 @@ describe("sidecar client 与假 runtime", () => {
     );
     const controller = new AbortController();
     controller.abort();
+
     await expect(
       // timeoutMs: null 是「本次不设超时」那条路（爬虫那类量级不定的任务）—— settled
       // 因此拿不到 timer 要清的，#settle 里判 timer 的两个分支都得走到。
@@ -681,6 +712,7 @@ describe("sidecar client 与假 runtime", () => {
     // 换代会在这里露出来（半拆的簿记逼着重新拉起），所以这一位与上一句一起判「没留下
     // 中间态」，而不是另起一只客户端去读它自己那张表。
     expect(spawned.count).toBe(1);
+
     await client.dispose();
   });
 
@@ -690,7 +722,9 @@ describe("sidecar client 与假 runtime", () => {
       fakeCtx({ ready: null, reply: okReply }, spawned) as never,
       options({ handshakeTimeoutMs: 80 }),
     );
+
     await expect(client.ensureStarted()).rejects.toThrow(/no ready frame/u);
+
     await client.dispose();
   });
 
@@ -701,12 +735,16 @@ describe("sidecar client 与假 runtime", () => {
       reply: okReply,
     };
     const client = makeClient(fakeCtx(behaviour, spawned) as never, options());
+
     await expect(client.ensureStarted()).rejects.toThrow(/protocol/u);
     expect(client.alive).toBe(false);
+
     behaviour.ready = readyFrame();
+
     await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
     expect(spawned.count).toBe(2);
     expect(client.alive).toBe(true);
+
     await client.dispose();
   });
 
@@ -719,16 +757,20 @@ describe("sidecar client 与假 runtime", () => {
     const client = makeClient(fakeCtx(behaviour, spawned) as never, options());
 
     await expect(client.ensureStarted()).rejects.toMatchObject({ code: "SIDECAR_CRASHED" });
+
     const first = spawned.last;
+
     expect(client.capabilities).toBeUndefined();
     expect(client.alive).toBe(false);
     expect(spawned.count).toBe(1);
 
     behaviour.startupChunk = `${JSON.stringify(readyFrame())}\n`;
+
     await expect(client.ensureStarted()).resolves.toMatchObject({ scrapling: true });
     expect(spawned.count).toBe(2);
     expect(spawned.last).not.toBe(first);
     expect(client.alive).toBe(true);
+
     await client.dispose();
   });
 
@@ -749,9 +791,11 @@ describe("sidecar client 与假 runtime", () => {
     clientRef.current = client;
 
     const starting = client.ensureStarted();
+
     await expect(starting).rejects.toMatchObject({ code: "SIDECAR_CRASHED" });
     expect(client.capabilities).toBeUndefined();
     expect(spawned.count).toBe(1);
+
     if (disposing === undefined) {
       throw new Error("startup chunk 没有触发卸载");
     }
@@ -793,6 +837,7 @@ describe("sidecar client 与假 runtime", () => {
       await sent.promise;
       first.stdout!.push(malformed);
       const settled = await outcomes;
+
       expect(settled[0]).toMatchObject({ status: "rejected", reason: { code: "SIDECAR_CRASHED" } });
       expect(settled[1]).toMatchObject({ status: "rejected", reason: { code: "SIDECAR_CRASHED" } });
       expect(client.alive).toBe(false);
@@ -801,6 +846,7 @@ describe("sidecar client 与假 runtime", () => {
       expect(spawned.count).toBe(2);
       expect(spawned.last).not.toBe(first);
       expect(client.alive).toBe(true);
+
       await client.dispose();
     },
   );
@@ -818,8 +864,10 @@ describe("sidecar client 与假 runtime", () => {
       options(),
     );
     await client.ensureStarted();
+
     // 无 id 的帧不能被当成 h1 的响应 —— 真正兑现的仍是随后那帧。
     await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
+
     await client.dispose();
   });
 
@@ -847,16 +895,19 @@ describe("sidecar client 与假 runtime", () => {
       },
     );
     await client.ensureStarted();
+
     // 同一请求的响应帧排在那条事件帧之后：进程若被拆掉，这一条就等不到结果了。
     await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
     expect(client.alive).toBe(true);
     expect(lines.some((line) => line.includes("onEvent handler threw"))).toBe(true);
+
     await client.dispose();
   });
 
   it("销毁一个从未启动的客户端不会抛", async () => {
     const spawned: SpawnedHandle = { count: 0 };
     const client = makeClient(fakeCtx({}, spawned) as never, options());
+
     await expect(client.dispose()).resolves.toBeUndefined();
     expect(spawned.count).toBe(0);
   });
@@ -877,8 +928,10 @@ describe("sidecar client 与假 runtime", () => {
     const before = lines.length;
     spawned.last?.stderr.push("bridge: 一行诊断\n\n");
     await delay(0);
+
     // 按行拆，空白行丢掉：尾部那个空行不该变成第二条。
     expect(lines.slice(before)).toStrictEqual(["[sidecar] bridge: 一行诊断"]);
+
     await client.dispose();
   });
 
@@ -891,16 +944,22 @@ describe("sidecar client 与假 runtime", () => {
       ) as never,
       options(),
     );
+
     await expect(client.call("fetch", {})).rejects.toThrow(/unknown sidecar error/u);
+
     await client.dispose();
   });
 
   it("capabilities 在握手前是 undefined，握手后是能力对象", async () => {
     const spawned: SpawnedHandle = { count: 0 };
     const client = makeClient(fakeCtx({ reply: okReply }, spawned) as never, options());
+
     expect(client.capabilities).toBeUndefined();
+
     await client.ensureStarted();
+
     expect(client.capabilities?.scrapling).toBe(true);
+
     await client.dispose();
   });
 
@@ -918,7 +977,9 @@ describe("sidecar client 与假 runtime", () => {
       options(),
     );
     await client.ensureStarted();
+
     await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
+
     await client.dispose();
   });
 
@@ -945,12 +1006,14 @@ describe("sidecar client 与假 runtime", () => {
     const answers = await Promise.all(
       Array.from({ length: 8 }, async (_unused, index) => client.call("ping", { index })),
     );
+
     // 只断 `toHaveLength(8)` 时，把响应派给错误的在途请求也照样过；这里要求每个调用方
     // 反查回来的 index 正是自己那一个。id 若重复发号，`indexById.size` 先不够 8。
     expect(indexById.size).toBe(8);
     expect(answers.map((answer) => indexById.get((answer as { echo: string }).echo))).toStrictEqual(
       [0, 1, 2, 3, 4, 5, 6, 7],
     );
+
     await client.dispose();
   });
 
@@ -964,7 +1027,9 @@ describe("sidecar client 与假 runtime", () => {
     // 太早 abort 会走「进入时已中止」那条分支，测不到监听器注册与摘除。
     await delay(20);
     controller.abort();
+
     await expect(pending).rejects.toThrow(/aborted/u);
+
     await client.dispose();
   });
 
@@ -986,7 +1051,9 @@ describe("sidecar client 与假 runtime", () => {
     const pending = client.call("slow", {}, { signal: controller.signal, timeoutMs: null });
     await delay(20);
     controller.abort();
+
     await expect(pending).rejects.toThrow(/aborted/u);
+
     await client.dispose();
   });
 
@@ -994,12 +1061,14 @@ describe("sidecar client 与假 runtime", () => {
     const spawned: SpawnedHandle = { count: 0 };
     const client = makeClient(fakeCtx({ reply: okReply }, spawned) as never, options());
     await client.ensureStarted();
+
     // 爬虫那类调用就走这一档（lib/tools.ts 的 timeoutMs: null）：条目没有定时器，
     // #onFrame 里的 clearTimeout 分支是真实路径，不能被当成不可达。
     await expect(client.call("ping", {}, { timeoutMs: null })).resolves.toStrictEqual({
       pong: true,
     });
     expect(client.alive).toBe(true);
+
     await client.dispose();
   });
 
@@ -1015,9 +1084,11 @@ describe("sidecar client 与假 runtime", () => {
     // stderr 的 data 监听没有再包一层：#log 接不住这一抛就是未捕获异常。
     spawned.last?.stderr.push("bridge: 一行诊断\n");
     await delay(0);
+
     // 回帧路径里也有 #log（坏帧与未知 id），一句打印的 bug 不该让进程收摊。
     await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
     expect(client.alive).toBe(true);
+
     await client.dispose();
   });
 
@@ -1039,11 +1110,13 @@ describe("sidecar client 与假 runtime", () => {
     const second = client.call("ping");
     await delay(5);
     controller.abort();
+
     await expect(first).rejects.toThrow(/aborted/u);
     // 共享进程不能跟着首个调用方的取消一起死：否则并发抓取会被一个人的取消全带走。
     await expect(second).resolves.toStrictEqual({ pong: true });
     expect(spawned.count).toBe(1);
     expect(client.alive).toBe(true);
+
     await client.dispose();
   });
 
@@ -1083,6 +1156,7 @@ describe("sidecar client 与假 runtime", () => {
     const kept = client.call("ping");
     await delay(20);
     controller.abort();
+
     await expect(cancelled).rejects.toMatchObject({ code: "SIDECAR_ABORTED" });
     expect(sent.map((frame) => frame.method)).toStrictEqual(["slow", "ping", "cancel"]);
     expect(sent[2]?.params).toStrictEqual({ id: slowId });
@@ -1094,6 +1168,7 @@ describe("sidecar client 与假 runtime", () => {
       .toBe(true);
     await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
     expect(spawned.count).toBe(1);
+
     await client.dispose();
   });
 
@@ -1127,6 +1202,7 @@ describe("sidecar client 与假 runtime", () => {
     await client.ensureStarted();
     const timedOut = client.call("slow", {}, { timeoutMs: 30 });
     const kept = client.call("ping", {}, { timeoutMs: 1000 });
+
     await expect(timedOut).rejects.toMatchObject({ code: "SIDECAR_TIMEOUT" });
     expect(client.alive).toBe(true);
     await expect(kept).resolves.toStrictEqual({ pong: true });
@@ -1137,6 +1213,7 @@ describe("sidecar client 与假 runtime", () => {
       pong: true,
     });
     expect(spawned.count).toBe(1);
+
     await client.dispose();
   });
 
@@ -1150,6 +1227,7 @@ describe("sidecar client 与假 runtime", () => {
     );
     const starting = client.ensureStarted();
     await client.dispose();
+
     await expect(starting).rejects.toThrow(/disposed/u);
     expect(spawned.count).toBe(1);
   });
@@ -1157,7 +1235,9 @@ describe("sidecar client 与假 runtime", () => {
   it("provider 没给出管道时明确报不可用", async () => {
     const spawned: SpawnedHandle = { count: 0 };
     const client = makeClient(fakeCtx({ noStdio: true }, spawned) as never, options());
+
     await expect(client.ensureStarted()).rejects.toThrow(/stdio/u);
+
     await client.dispose();
   });
 
@@ -1171,6 +1251,7 @@ describe("sidecar client 与假 runtime", () => {
       },
     });
     await client.ensureStarted();
+
     await expect(client.dispose()).resolves.toBeUndefined();
     expect(lines.some((line) => line.includes("terminate failed"))).toBe(true);
   });
@@ -1183,6 +1264,7 @@ describe("sidecar client 与假 runtime", () => {
     // 「dispose 先到、spawn 后到」，覆盖不到 waiter 被 reject 的那条路径。
     await delay(20);
     await client.dispose();
+
     await expect(starting).rejects.toThrow(/disposed|ready frame/u);
   });
 
@@ -1210,11 +1292,13 @@ describe("sidecar client 与假 runtime", () => {
     await delay(20);
     // 直接掐掉进程：结束 stdout 让 done 以 reject 落地，触发客户端的崩溃处理。
     spawned.last?.terminate();
+
     await expect(pending).rejects.toThrow(SidecarError);
     expect(client.alive).toBe(false);
     await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
     expect(spawned.count).toBe(2);
     expect(client.alive).toBe(true);
+
     await client.dispose();
   });
 
@@ -1226,7 +1310,9 @@ describe("sidecar client 与假 runtime", () => {
     await delay(20);
     // EventEmitter 的 'error' 没有监听者时会变成未捕获异常：这条监听就是防它的。
     spawned.last?.stdout?.emit("error", new Error("stdout pipe broke"));
+
     await expect(pending).rejects.toThrow(SidecarError);
+
     await client.dispose();
   });
 
@@ -1247,11 +1333,13 @@ describe("sidecar client 与假 runtime", () => {
     // 所以判据问在被拆的那一代身上：状态位与那句拆除日志。
     spawned.last?.stderr.emit("error", new Error("stderr pipe broke"));
     await delay(20);
+
     expect(client.alive).toBe(false);
     expect(
       logs.some((line) => line.includes("stderr failed")),
       `拆除日志里没有 stderr failed：${logs.join("\n")}`,
     ).toBe(true);
+
     // 监听少一个的话，上面那句 emit 直接变成未捕获异常（EventEmitter 对无监听 'error' 的
     // 行为），这条用例连红带响。
     await client.dispose();
@@ -1264,7 +1352,9 @@ describe("sidecar client 与假 runtime", () => {
     const pending = client.call("ping");
     await delay(20);
     spawned.last?.stdin?.emit("error", new Error("stdin pipe broke"));
+
     await expect(pending).rejects.toThrow(SidecarError);
+
     await client.dispose();
   });
 
@@ -1298,19 +1388,24 @@ describe("sidecar client 与假 runtime", () => {
     const pending = client.call("slow");
     await delay(20);
     first.stderr.emit("error", new Error("old stderr broke"));
+
     await expect(pending).rejects.toThrow(SidecarError);
     // 新一代就出生在旧代卡在 waitForExit 的那段窗口里。
     await expect(client.call("ping", {}, { timeoutMs: 5000 })).resolves.toStrictEqual({
       pong: true,
     });
     expect(spawned.count).toBe(2);
+
     const second = spawned.last!;
+
     expect(second).not.toBe(first);
+
     // 现在才放第 1 代退出。`first.done` 上客户端的处理器比这里的 await 先挂上，所以
     // await 回来时那句 stale 判定已经写完日志（它同步跑在 #teardown 的入口）。
     exit.resolve(true);
     reap.resolve(true);
     await first.done;
+
     expect(client.alive).toBe(true);
     expect(
       lines.some((line) => line.includes("ignoring stale teardown")),
@@ -1319,6 +1414,7 @@ describe("sidecar client 与假 runtime", () => {
     await expect(client.call("ping", {}, { timeoutMs: 5000 })).resolves.toStrictEqual({
       pong: true,
     });
+
     await client.dispose();
   });
 
@@ -1344,6 +1440,7 @@ describe("sidecar client 与假 runtime", () => {
     const pending = client.call("slow");
     await delay(20);
     first.stdout?.emit("error", new Error("old stdout broke"));
+
     await expect(pending).rejects.toThrow(SidecarError);
     // 协议管道失败在作废请求之后就地清簿记（`#clearState` 跑在它自己任何 await 之前），
     // 所以这里不必等：下一次调用出生的必然是新一代。
@@ -1351,7 +1448,9 @@ describe("sidecar client 与假 runtime", () => {
       pong: true,
     });
     expect(spawned.count).toBe(2);
+
     first.stderr.emit("error", new Error("old stderr broke"));
+
     // 这条也不用等窗口：error 回调里的 #teardown 进门先判 origin，stale 那一句同步写出。
     expect(
       lines.some((line) => line.includes("ignoring stale teardown")),
@@ -1361,6 +1460,7 @@ describe("sidecar client 与假 runtime", () => {
     await expect(client.call("ping", {}, { timeoutMs: 5000 })).resolves.toStrictEqual({
       pong: true,
     });
+
     await client.dispose();
   });
 
@@ -1377,8 +1477,10 @@ describe("sidecar client 与假 runtime", () => {
     });
     gone.destroy();
     Object.assign(spawned.last!, { stdin: gone });
+
     await expect(client.call("ping")).rejects.toThrow(/stdin is gone/u);
     expect(client.alive).toBe(false);
+
     await client.dispose();
   });
 
@@ -1395,8 +1497,10 @@ describe("sidecar client 与假 runtime", () => {
         },
       } as unknown as Writable,
     });
+
     await expect(client.call("ping")).rejects.toThrow(/EPIPE/u);
     expect(client.alive).toBe(false);
+
     await client.dispose();
   });
 
@@ -1409,13 +1513,16 @@ describe("sidecar client 与假 runtime", () => {
     // 不等这一拍的话，dispose 会先于 call 内部的 await 完成，测的就不是这条路径了。
     await delay(20);
     await client.dispose();
+
     await expect(pending).rejects.toThrow(/disposed/u);
   });
 
   it("createSidecar 工厂返回可用的客户端", async () => {
     const spawned: SpawnedHandle = { count: 0 };
     const client = createSidecar(fakeCtx({ reply: okReply }, spawned) as never, options());
+
     await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
+
     await client.dispose();
   });
 
@@ -1424,6 +1531,7 @@ describe("sidecar client 与假 runtime", () => {
     const client = makeClient(fakeCtx({ reply: okReply }, spawned) as never, options());
     await client.ensureStarted();
     await client.dispose();
+
     await expect(client.call("ping")).rejects.toThrow(SidecarError);
     await expect(client.dispose()).resolves.toBeUndefined();
   });
@@ -1434,6 +1542,7 @@ describe("sidecar client 与假 runtime", () => {
     const spawned: SpawnedHandle = { count: 0 };
     const client = makeClient(fakeCtx({ crashOnExit: true }, spawned) as never, options());
     await client.ensureStarted();
+
     await expect(client.dispose()).resolves.toBeUndefined();
   });
 
@@ -1450,6 +1559,7 @@ describe("sidecar client 与假 runtime", () => {
         },
       } as unknown as Writable,
     });
+
     await expect(client.dispose()).resolves.toBeUndefined();
   });
 
@@ -1468,6 +1578,7 @@ describe("sidecar client 与假 runtime", () => {
       options(),
     );
     await client.ensureStarted();
+
     expect(spawned.count).toBe(1);
     // 刻意不调 `client.dispose()` —— 收尾交给 afterEach，下一条用例读那份帧记录。
   });
@@ -1537,7 +1648,9 @@ describe("sidecar client 与真实 python 进程", () => {
       options({ pythonBin: LOCAL_PYTHON, requestTimeoutMs: 30_000 }),
     );
     const caps = await client.ensureStarted();
+
     expect(caps.scrapling).toBe(true);
+
     await client.dispose();
   });
 
@@ -1547,6 +1660,7 @@ describe("sidecar client 与真实 python 进程", () => {
       options({ pythonBin: LOCAL_PYTHON, requestTimeoutMs: 30_000 }),
     );
     const caps = await client.ensureStarted();
+
     // 这里钉的是「有上报」而不是「报 true」：拦不拦得住由对端那套库有没有 route_web_socket
     // 决定，Python 侧的 run_inprocess_capabilities 拿 Page 类的真实值比它；缺这一位才说明
     // README 承诺的覆盖面报告又丢了。
@@ -1554,20 +1668,25 @@ describe("sidecar client 与真实 python 进程", () => {
       caps.websocketGuard,
       `能力报告没带 WebSocket 覆盖面：${JSON.stringify(caps)}`,
     ).toBeTypeOf("boolean");
+
     await client.dispose();
   });
 
   it.runIf(available)("ping 往返", async () => {
     const client = makeClient(realCtx as never, options({ pythonBin: LOCAL_PYTHON }));
+
     await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
+
     await client.dispose();
   });
 
   it.runIf(available)("离线正文方法已从协议面下线（清洗只剩 to_payload 那一条口）", async () => {
     const client = makeClient(realCtx as never, options({ pythonBin: LOCAL_PYTHON }));
+
     await expect(client.call("extract", { html: "<body><h1>你好</h1></body>" })).rejects.toThrow(
       /unknown method/u,
     );
+
     await client.dispose();
   });
 
@@ -1577,14 +1696,18 @@ describe("sidecar client 与真实 python 进程", () => {
       html: "<ul><li>A</li><li>B</li></ul>",
       selector: "li",
     })) as { count: number; matches: { text: string }[] };
+
     expect(result.count).toBe(2);
     expect(result.matches.map((item) => item.text)).toStrictEqual(["A", "B"]);
+
     await client.dispose();
   });
 
   it.runIf(available)("未知方法回错而不是静默", async () => {
     const client = makeClient(realCtx as never, options({ pythonBin: LOCAL_PYTHON }));
+
     await expect(client.call("nope")).rejects.toThrow(/unknown method/u);
+
     await client.dispose();
   });
 
@@ -1593,10 +1716,12 @@ describe("sidecar client 与真实 python 进程", () => {
     const answers = await Promise.all(
       Array.from({ length: 8 }, async (_unused, index) => client.call("ping", { index })),
     );
+
     // id 路由本身不在这条上判：bridge 的 ping 忽略入参（py/adapters.py 的方法表就是
     // `{"pong": True}`），八份载荷逐字相同，串不串台在这里读不出来。那条判据在假 runtime
     // 那一组，由回显请求 id 的用例钉住。
     expect(answers).toStrictEqual(Array.from({ length: 8 }, () => ({ pong: true })));
+
     await client.dispose();
   });
 
@@ -1640,11 +1765,14 @@ describe("sidecar client 与真实 python 进程", () => {
       await client.ensureStarted();
       const controller = new AbortController();
       const slow = client.call("test.slow", {}, { signal: controller.signal, timeoutMs: 5000 });
+
       await expect
         .poll(() => lines.some((line) => line.includes("[test-cancel] started")))
         .toBe(true);
+
       const kept = client.call("ping", {}, { timeoutMs: 5000 });
       controller.abort();
+
       await expect(slow).rejects.toMatchObject({ code: "SIDECAR_ABORTED" });
       await expect(kept).resolves.toStrictEqual({ pong: true });
       expect(client.alive).toBe(true);
@@ -1681,6 +1809,7 @@ describe("sidecar client 与真实 python 进程", () => {
     await client.ensureStarted();
     await client.dispose();
     const settled = await Promise.all(outcomes);
+
     expect(settled[0]?.exitCode).toBe(0);
   });
 });

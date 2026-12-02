@@ -340,6 +340,8 @@ export class SidecarClient {
 
   /** 放弃所有在途请求：进程没了，继续等下去没有意义。 */
   #rejectAll(error: SidecarError): void {
+    // 展开写法会被 unicorn/no-useless-spread 判成无用展开；Array.from 又是本条唯一接受的形态。
+    // oxlint-disable-next-line unicorn/prefer-spread -- 与 no-useless-spread 互斥
     const entries = Array.from(this.#pending.values());
     for (const entry of entries) {
       SidecarClient.#settle(entry, error);
@@ -558,6 +560,7 @@ export class SidecarClient {
       this.#handle = undefined;
       throw new SidecarError("SIDECAR_UNAVAILABLE", "sidecar client has been disposed");
     }
+    // pumpFrames 是同步迭代器，没有可 await 的位置；两个回调位是它的既有契约。
     this.#stopPump = pumpFrames(
       stdout,
       (line) => {
@@ -565,6 +568,7 @@ export class SidecarClient {
       },
       // 管道报错、帧超限或帧处理抛错都归到这里。少一个 error 监听时这些都是未捕获异常，
       // 会直接掀翻宿主进程，所以这里把 sidecar 拆掉，并让在途请求以一个明确的错误收场。
+      // oxlint-disable-next-line promise/prefer-await-to-callbacks -- 同步迭代器的回调契约
       (error: unknown) => {
         void this.#teardown(`sidecar stream failed: ${String(error)}`, "SIDECAR_CRASHED", child);
       },
@@ -587,9 +591,12 @@ export class SidecarClient {
     // done 对「正常退出」与「被信号杀死」都 resolve（只有 spawn 失败才 reject）。两个
     // 出口都要收尾：只挂 catch 的话，sidecar 自行正常退出时 #handle 仍指着已死的进程、
     // #capabilities 仍是旧的，alive 继续报 true、ensureStarted() 也直接复用陈旧能力，
-    // 在途请求只能各自等超时 —— timeoutMs 为 null 的爬虫请求则永远挂着。
+    // 在途请求只能各自等超时 —— timeoutMs 为 null 的爬虫请求则永远挂着。这里没有可 await
+    // 的位置；两臂 then 的第二臂只接 done 自身的拒绝。
+    // oxlint-disable-next-line promise/prefer-await-to-then promise/prefer-catch -- done 是故意不 await 的落定链
     void child.done.then(
       () => this.#teardown("sidecar exited", "SIDECAR_CLOSED", child),
+      // oxlint-disable-next-line promise/prefer-await-to-callbacks -- done 的拒绝臂是 then 的回调位
       (error: unknown) =>
         this.#teardown(`sidecar exited: ${String(error)}`, "SIDECAR_CRASHED", child),
     );
@@ -782,7 +789,9 @@ export class SidecarClient {
         // 管道已断（进程刚死）：写不进去就算了，下面的等待会立刻见分晓。
       }
       // done 对「正常退出」与「被信号杀死」都 resolve，reject 只留给 spawn 失败 ——
-      // 两边都按「进程没了」处理，退出形态由调用方（测试）另行断言。
+      // 两边都按「进程没了」处理，退出形态由调用方（测试）另行断言。这里同样没有可 await
+      // 的位置，两臂 then 的第二臂只接 done 自身的拒绝。
+      // oxlint-disable-next-line promise/prefer-await-to-then promise/prefer-catch -- done 是故意不 await 的落定链
       const exited = child.done.then(
         () => true,
         () => true,

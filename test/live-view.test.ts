@@ -52,15 +52,21 @@ describe("liveView", () => {
   it("属性每次访问都现算：同一个对象在引用换值后读到新值", () => {
     const color = ref("red");
     const view = liveView(() => ({ color: color.get(), size: 3 }));
+
     expect(view.color).toBe("red");
+
     commit(color, "blue");
+
     expect(view.color).toBe("blue");
   });
 
   it("键集取自第一次读取，且是真实自有属性（可枚举、可解构）", () => {
     const view = liveView(() => ({ alpha: 1, beta: 2 }));
+
     expect(Object.keys(view)).toStrictEqual(["alpha", "beta"]);
+
     const { alpha, beta } = view;
+
     expect([alpha, beta]).toStrictEqual([1, 2]);
   });
 
@@ -69,6 +75,7 @@ describe("liveView", () => {
     const view = liveView(() => ({ color: color.get() }));
     const spread = { ...view };
     commit(color, "blue");
+
     expect(view.color, "活视图本身仍然现读").toBe("blue");
     expect(spread.color, "展开后的对象冻在展开那一刻").toBe("red");
   });
@@ -86,9 +93,12 @@ describe("bindLiveTimeout", () => {
       execute: async () => ({}),
     } as unknown as ToolDefinition;
     const tool = bindLiveTimeout(built, settings);
+
     // 余量由 toolTimeoutOf 自己加：判据用同一函数算期望，只把内层超时换掉。
     expect(tool.timeoutMs).toBe(toolTimeoutOf({ ...settings, timeoutMs: 30_000 }));
+
     commit(timeoutMs, 120_000);
+
     expect(tool.timeoutMs, "改设置后同一枚工具定义的墙钟跟着变").toBe(
       toolTimeoutOf({ ...settings, timeoutMs: 120_000 }),
     );
@@ -150,9 +160,12 @@ describe("settingsViewOf", () => {
       fetchMaxOutputChars: ref(4000),
     });
     const view = settingsViewOf(config, "/tmp/data", "scrapling_fetch");
+
     expect([view.extractionType, view.mainContentOnly]).toStrictEqual(["markdown", true]);
+
     commit(extractionType, "html");
     commit(mainContentOnly, false);
+
     expect([view.extractionType, view.mainContentOnly]).toStrictEqual(["html", false]);
   });
 
@@ -165,8 +178,11 @@ describe("settingsViewOf", () => {
       fetchMaxOutputChars,
     });
     const fetchView = settingsViewOf(config, "/tmp/data", "scrapling_fetch");
+
     expect(fetchView.maxOutputBytes).toBe(4000);
+
     commit(fetchMaxOutputChars, 9000);
+
     expect(fetchView.maxOutputBytes).toBe(9000);
   });
 });
@@ -194,12 +210,14 @@ describe("工具跑到执行期时才读设置", () => {
     const exec = { signal: new AbortController().signal } as never;
 
     await tool.execute({ url: PROBE_URL }, exec);
+
     expect(frames.at(-1)?.["extractionType"]).toBe("markdown");
     expect(frames.at(-1)?.["mainContentOnly"]).toBe(true);
 
     commit(extractionType, "html");
     commit(mainContentOnly, false);
     await tool.execute({ url: PROBE_URL }, exec);
+
     expect(frames.at(-1)?.["extractionType"], "改设置后不必重建工具").toBe("html");
     expect(frames.at(-1)?.["mainContentOnly"]).toBe(false);
   });

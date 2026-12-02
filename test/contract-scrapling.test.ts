@@ -80,6 +80,7 @@ describe("indexKeys：站点重复记录就抛，不后写覆盖前写", () => {
       { site: FIXTURE_OPEN, keys: ["impersonate", "timeout"] },
       { site: FIXTURE_FETCH, keys: ["headless"] },
     ]);
+
     expect([...index.keys()].toSorted()).toStrictEqual([FIXTURE_FETCH, FIXTURE_OPEN]);
     expect(index.get(FIXTURE_OPEN)).toStrictEqual(new Set(["impersonate", "timeout"]));
   });
@@ -208,6 +209,7 @@ describe("上游 Scrapling 契约：适配器发出的关键字必须被上游�
         expect(keys?.has(key), `${site} 缺 ${key}`).toBe(true);
       }
     }
+
     expect(
       open.get(STEALTH_OPEN_SITE)?.has("executable_path"),
       "0.5.2 起不该再发 executable_path（它只会被静默丢弃），旧版上游则必须发",

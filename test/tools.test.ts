@@ -375,8 +375,11 @@ describe("工具级墙钟比内层请求超时多一份余量", () => {
     ]);
     for (const [name, build] of builders) {
       const tool = build(deps);
+
       expect(tool.name, "工厂交回的工具名对不上").toBe(name);
+
       const declared = tool.timeoutMs;
+
       expect(declared, `${name} 没声明 timeoutMs`).toBeTypeOf("number");
       expect(declared ?? 0, `${name} 的工具级墙钟没有超过内层超时，宿主会先掐断`).toBeGreaterThan(
         SETTINGS.timeoutMs,
@@ -479,15 +482,19 @@ describe("每个工具都声明调用态卡片（不留默认卡片）", () => {
       // 只在可选调用里用 `tool.presentCall`：单独取出来当值（传给 expect、先存变量）会被 lint
       // 判成 unbound method。官方实现是纯函数、不读 this，这里的调用形态正好也不需要绑定。
       const view = tool.presentCall?.(args);
+
       // 收窄到 generic 那一支才读 kind/title：ToolCallView 是 card 判别的联合，
       // 另外两支（terminal / diff）没有这两个字段。
       expect(view?.card, `${tool.name} 的卡片种类`).toBe("generic");
+
       if (view?.card !== "generic") {
         throw new Error(`${tool.name} 的卡片不是 generic`);
       }
+
       expect(view.kind, `${tool.name} 的卡片类别对不上`).toBe(KINDS.get(tool.name));
       expect(view.title.length, `${tool.name} 的标题不许为空`).toBeGreaterThan(0);
     }
+
     // 反向钉子：工具面多一个少一个这里就红。
     expect(built.map((tool) => tool.name).toSorted()).toStrictEqual([...KINDS.keys()].toSorted());
   });
@@ -517,6 +524,7 @@ describe("代理区判定的上下界（截断那条用例的判据本身）", (
 describe("capText", () => {
   it("未超预算时原样返回且没有页脚", () => {
     const result = capText("hello", 1000, "再取一次");
+
     expect(result).toStrictEqual({ text: "hello", truncated: false, notice: "" });
   });
 
@@ -533,8 +541,11 @@ describe("capText", () => {
     const body = `${head}${"x".repeat(400_000)}${tail}`;
     for (const budget of [Number.NaN, 0, 0.5]) {
       const result = capText(body, budget, "再取一次");
+
       expect(result.truncated).toBe(true);
+
       const kept = Buffer.byteLength(result.text, "utf8");
+
       // 上界只证明闸门还关着；下界与首尾两枚标记才证明兜底之后仍然留着头尾两段。
       // 只断上界时，退化成「返回空串」的 capText 照样全绿。
       expect(kept).toBeLessThanOrEqual(FALLBACK_BUDGET_BYTES);
@@ -547,6 +558,7 @@ describe("capText", () => {
   it("小数预算向下取整，尾部字节数不带小数进 TextRetainer", () => {
     const body = "A".repeat(500) + "B".repeat(500);
     const result = capText(body, 600.9, "再取一次");
+
     expect(result.truncated).toBe(true);
     expect(Buffer.byteLength(result.text, "utf8")).toBeLessThanOrEqual(600);
   });
@@ -554,6 +566,7 @@ describe("capText", () => {
   it("超预算时做头尾截断，并给出说明省了多少", () => {
     const body = "A".repeat(500) + "B".repeat(500);
     const result = capText(body, 600, "用 cssSelector 再取一次");
+
     expect(result.truncated).toBe(true);
     expect(result.text.length).toBeLessThan(body.length);
     expect(result.notice).toContain("cssSelector");
@@ -574,6 +587,7 @@ describe("capText", () => {
 
   it("恢复建议为空时页脚仍然完整", () => {
     const result = capText("x".repeat(1000), 100, "");
+
     expect(result.truncated).toBe(true);
     expect(result.notice.length).toBeGreaterThan(0);
   });
@@ -598,7 +612,9 @@ const NETWORK_LATER_URL = "https://a.test/later";
 describe("boundNetworkEntries", () => {
   it("导出精确总预算，未超预算时原样保留并报告总条数与返回条数", () => {
     expect(NETWORK_STRUCTURED_BUDGET_BYTES).toBe(120_000);
+
     const matches = networkEntries(2, 10);
+
     expect(boundNetworkEntries(matches, 120_000)).toStrictEqual({
       matches,
       count: 2,
@@ -627,6 +643,7 @@ describe("boundNetworkEntries", () => {
     const oversized: NetworkEntry = { ...first, id: 9, body: "x".repeat(1000) };
     const later: NetworkEntry = { ...first, id: 11, url: "https://a.test/4" };
     const result = boundNetworkEntries([first, second, oversized, later], 320);
+
     expect(result.matches).toStrictEqual([first, second]);
     expect(result.count).toBe(4);
     expect(result.returnedCount).toBe(2);
@@ -656,6 +673,7 @@ describe("boundNetworkEntries", () => {
       { url: NETWORK_FIRST_URL, status: 200, bytes: 0, method: "GET", resourceType: "fetch" },
     ];
     const result = boundNetworkEntries(matches, 120_000);
+
     expect(result.matches).toStrictEqual(matches);
     expect(result.truncated).toBe(false);
     expect(result).not.toHaveProperty("nextAfterId");
@@ -678,6 +696,7 @@ describe("boundNetworkEntries", () => {
       resourceType: "fetch",
     };
     const result = boundNetworkEntries([first, last], 120_000);
+
     expect(result.matches).toStrictEqual([first, last]);
     expect(result.truncated).toBe(false);
     expect(result).not.toHaveProperty("nextAfterId");
@@ -701,6 +720,7 @@ describe("boundNetworkEntries", () => {
       body: "x".repeat(1000),
     };
     const result = boundNetworkEntries([first, oversized], 320);
+
     expect(result.matches).toStrictEqual([first]);
     expect(result.truncated).toBe(true);
     expect(result).not.toHaveProperty("nextAfterId");
@@ -725,11 +745,13 @@ describe("boundNetworkEntries", () => {
       resourceType: "fetch",
     };
     const firstPage = boundNetworkEntries([oversized, later], 320);
+
     expect(firstPage.matches).toStrictEqual([]);
     expect(firstPage.truncated).toBe(true);
     expect(firstPage.nextAfterId).toBe(5);
 
     const secondPage = boundNetworkEntries([later], 320);
+
     expect(secondPage.matches).toStrictEqual([later]);
     expect(secondPage.truncated).toBe(false);
     expect(secondPage.nextAfterId).toBe(6);
@@ -762,11 +784,13 @@ describe("boundNetworkEntries", () => {
       resourceType: "fetch",
     };
     const firstPage = boundNetworkEntries([first, oversized, later], 320);
+
     expect(firstPage.matches).toStrictEqual([first]);
     expect(firstPage.truncated).toBe(true);
     expect(firstPage.nextAfterId).toBe(4);
 
     const secondPage = boundNetworkEntries([later], 320);
+
     expect(secondPage.matches).toStrictEqual([later]);
     expect(secondPage.truncated).toBe(false);
     expect(secondPage.nextAfterId).toBe(5);
@@ -784,6 +808,7 @@ describe("boundNetworkEntries", () => {
     for (const id of [0, -1, 6, 6.5, 7, 7.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       const oversized: NetworkEntry = { ...first, id, body: "x".repeat(1000) };
       const result = boundNetworkEntries([first, oversized], 320);
+
       expect(result.matches).toStrictEqual([first]);
       expect(result.truncated).toBe(true);
       expect(result).not.toHaveProperty("nextAfterId");
@@ -795,6 +820,7 @@ describe("boundNetworkEntries", () => {
       { id: 1, url: "", status: 0, bytes: 0, method: "", resourceType: "" },
       { id: 2, url: "", status: 0, bytes: 0, method: "", resourceType: "" },
     ];
+
     expect(boundNetworkEntries(matches, 139)).toStrictEqual({
       matches,
       count: 2,
@@ -866,6 +892,7 @@ describe("正文截断标记的渲染", () => {
     // Python 侧按 maxContentChars 截过时 notice 恒为空串（toFetchResult 写死 ""），
     // 只读 notice 就等于把这份正文报成完整。
     const text = renderFetch(fetchOf(true, ""), MESSAGES.zh);
+
     expect(text).toContain("正文被截断：");
     expect(text).toContain(MESSAGES.zh.contentRecoveryHint);
   });
@@ -874,6 +901,7 @@ describe("正文截断标记的渲染", () => {
     // notice 是「对端留了一句话」（例如自适应选择器失败），truncated 是「结果不完整」。
     // 只给 notice 会让模型以为正文完整 —— `py/adapters.py` 里这两件事本来就是分开算的。
     const text = renderFetch(fetchOf(true, "body 截断：省了 12 字节"), MESSAGES.zh);
+
     expect(text).toContain("body 截断：省了 12 字节");
     expect(text).toContain("正文被截断：");
   });
@@ -881,22 +909,26 @@ describe("正文截断标记的渲染", () => {
   it("notice 里已经含有同一句提示时不再重复", () => {
     const hint = MESSAGES.zh.contentTruncationHint;
     const text = renderFetch(fetchOf(true, hint), MESSAGES.zh);
+
     expect(text.split(hint).length - 1).toBe(1);
   });
 
   it("fetch 没截断就不加任何尾巴", () => {
     const text = renderFetch(fetchOf(false, ""), MESSAGES.zh);
+
     expect(text.endsWith("正文")).toBe(true);
   });
 
   it("answer 只有 truncated 标记时也补一条截断说明", () => {
     const text = renderAnswer(answerOf(true, ""), MESSAGES.zh);
+
     expect(text).toContain("正文被截断：");
     expect(text).toContain(MESSAGES.zh.contentRecoveryHint);
   });
 
   it("answer 的 notice 与截断标记同时在场时两条都给", () => {
     const text = renderAnswer(answerOf(true, "对端的说明"), MESSAGES.zh);
+
     expect(text).toContain("对端的说明");
     expect(text).toContain("正文被截断：");
   });
@@ -911,6 +943,7 @@ describe("网络历史的封顶", () => {
     // 判据不取自实现：条数放大百倍，回执字节数与渲染出的条目数都不许跟着涨。
     const many = renderBrowser(browserOf(2000), 500, MESSAGES.zh);
     const bytes = Buffer.byteLength(many, "utf8");
+
     expect(bytes).toBeLessThanOrEqual(1024);
     expect((many.match(/- \[id /gu) ?? []).length).toBeLessThan(40);
     expect(many).toContain(MESSAGES.zh.captureNetworkTruncationHint);
@@ -918,6 +951,7 @@ describe("网络历史的封顶", () => {
 
   it("网络段在预算内时不加页脚", () => {
     const text = renderBrowser(browserOf(1), 8192, MESSAGES.zh);
+
     expect(text).toContain(MESSAGES.zh.outputXhrHeading);
     expect(text).not.toContain("网络历史整体被截断");
   });
@@ -937,6 +971,7 @@ describe("网络历史的封顶", () => {
       8192,
       MESSAGES.zh,
     );
+
     expect(text).toContain(MESSAGES.zh.contentTruncationHint);
     expect(text).toContain("scrapling_session_open");
     expect(text).toContain("scrapling_session_network");
@@ -961,6 +996,7 @@ describe("scrapling_fetch", () => {
     const args = { url: SAMPLE_URL, cssSelector: "main" };
     const exec = { signal: new AbortController().signal } as never;
     const result = (await tool.execute(args, exec)) as { url: string; notice: string };
+
     expect(fake.calls).toHaveLength(1);
     expect(fake.calls[0]?.method).toBe("fetch");
     expect(fake.calls[0]?.params).toMatchObject({
@@ -981,6 +1017,7 @@ describe("scrapling_fetch", () => {
       answer: fakeAnswer,
     });
     const exec = { signal: new AbortController().signal } as never;
+
     await expect(tool.execute({ url: SAMPLE_URL }, exec)).rejects.toThrow(
       /missing a string field/u,
     );
@@ -1004,6 +1041,7 @@ describe("scrapling_fetch", () => {
       truncated: boolean;
       notice: string;
     };
+
     expect(result.truncated).toBe(true);
     expect(result.notice).not.toBe("");
   });
@@ -1026,6 +1064,7 @@ describe("scrapling_fetch", () => {
         notice: "",
       },
     );
+
     expect(meta).toStrictEqual({ url: SAMPLE_URL, statusCode: 204, truncated: true });
   });
 
@@ -1037,7 +1076,9 @@ describe("scrapling_fetch", () => {
       answer: fakeAnswer,
     });
     const pending = tool.presentCall?.({ url: SAMPLE_URL });
+
     expect(pending).toStrictEqual({ card: "generic", title: SAMPLE_URL, kind: "fetch" });
+
     const done = tool.presentResult?.(
       { url: SAMPLE_URL },
       {
@@ -1046,6 +1087,7 @@ describe("scrapling_fetch", () => {
         meta: { url: FINAL_URL, statusCode: 200, truncated: false },
       },
     );
+
     expect(done).toStrictEqual({
       card: "web",
       kind: "fetch",
@@ -1067,6 +1109,7 @@ describe("scrapling_fetch", () => {
       { url: SAMPLE_URL },
       { content: [{ type: "text", text: "boom" }], isError: true },
     );
+
     expect(done).toStrictEqual({
       card: "web",
       kind: "fetch",
@@ -1084,6 +1127,7 @@ describe("scrapling_fetch", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     // 注册级墙钟是内层超时 + 余量（见「工具级墙钟比内层请求超时多一份余量」）。
     expect(tool.timeoutMs).toBe(toolTimeoutOf(SETTINGS));
     // 这份夹具把 allowWriteMethods 开着，但这一次调用是 GET：并发判定是**按参数**问的，
@@ -1108,6 +1152,7 @@ describe("scrapling_fetch", () => {
         notice: "",
       },
     );
+
     // 期望值取自文案表而不是硬编英文：这一句的正文随语言走，硬编的断言在改语言时会红。
     expect(JSON.stringify(blocks)).toContain(
       format(MESSAGES.zh.outputFetchHead, { url: SAMPLE_URL, status: "200" }),
@@ -1132,6 +1177,7 @@ describe("scrapling_fetch", () => {
         notice: "(Content truncated.)",
       },
     );
+
     expect(JSON.stringify(blocks)).toContain("(Content truncated.)");
   });
 
@@ -1169,6 +1215,7 @@ describe("scrapling_fetch", () => {
       },
       exec,
     )) as { metadata?: Record<string, unknown> };
+
     expect(fake.calls[0]?.params).toMatchObject({
       extractionType: "json",
       params: { query: "x" },
@@ -1179,6 +1226,7 @@ describe("scrapling_fetch", () => {
       includeMetadata: true,
     });
     expect(result.metadata).toMatchObject({ contentType: "application/json" });
+
     const rendered = tool.output.render(
       { url: SAMPLE_URL },
       {
@@ -1191,6 +1239,7 @@ describe("scrapling_fetch", () => {
         metadata: { contentType: "application/json", method: "POST", redirects: 1 },
       },
     ) as { text: string }[];
+
     expect(rendered[0]?.text).toContain("contentType: application/json");
     expect(rendered[0]?.text).toContain("redirects: 1");
 
@@ -1218,8 +1267,11 @@ describe("scrapling_fetch", () => {
       answer: fakeAnswer,
     });
     await tool.execute({ url: SAMPLE_URL, timeoutSeconds: 30 }, exec);
+
     expect(fake.calls[0]?.params).toMatchObject({ timeoutSeconds: 30 });
+
     await tool.execute({ url: SAMPLE_URL }, exec);
+
     expect(fake.calls[1]?.params).toMatchObject({
       timeoutSeconds: SETTINGS.requestTimeoutSeconds,
     });
@@ -1286,6 +1338,7 @@ describe("scrapling_fetch 的写方法闸门", () => {
     for (const key of ["method", "body", "form", "json"]) {
       expect(names).not.toContain(key);
     }
+
     // 只读那一半不受影响：带凭据的 GET 是正常用法，闸门管的是「到了之后干什么」。
     expect(names).toContain("headers");
     expect(names).toContain("cookies");
@@ -1301,6 +1354,7 @@ describe("scrapling_fetch 的写方法闸门", () => {
   it("关着时帧上不带 method/body，普通 GET 照常上网线", async () => {
     const { tool, calls } = gated(false);
     await tool.execute({ url: SAMPLE_URL }, exec);
+
     expect(calls).toHaveLength(1);
     expect(calls[0]?.params).not.toHaveProperty("method");
     expect(calls[0]?.params).not.toHaveProperty("body");
@@ -1312,6 +1366,7 @@ describe("scrapling_fetch 的写方法闸门", () => {
     // 模型，拦不住重放的旧调用或代发的调用。把写请求改成 GET 是最坏的失败形态：调用方以为
     // 写成功了，对端什么都没发生，而且没有一行日志能看出这件事。
     const { tool, calls } = gated(false);
+
     await expect(
       tool.execute({ url: SAMPLE_URL, method: "POST", body: "x" }, exec),
       "写意图必须被拒，请求不该发出去",
@@ -1326,6 +1381,7 @@ describe("scrapling_fetch 的写方法闸门", () => {
   it("关着时只给 body（没给 method）同样被拒", async () => {
     // 带着 body 的 GET 在关着的时候只有一种解释：调用方想写。
     const { tool, calls } = gated(false);
+
     await expect(tool.execute({ url: SAMPLE_URL, body: { field: "value" } }, exec)).rejects.toThrow(
       /allowWriteMethods/u,
     );
@@ -1335,23 +1391,27 @@ describe("scrapling_fetch 的写方法闸门", () => {
   it("关着时 method=GET 且不带 body 不被误拒", async () => {
     const { tool, calls } = gated(false);
     await tool.execute({ url: SAMPLE_URL, method: "get" }, exec);
+
     expect(calls).toHaveLength(1);
   });
 
   it("开着时不给 method 就按 GET 上网线", async () => {
     const { tool, calls } = gated(true);
     await tool.execute({ url: SAMPLE_URL }, exec);
+
     expect(calls[0]?.params).toMatchObject({ method: "GET", body: null });
   });
 
   it("开着时模型给的写方法与请求体原样转发", async () => {
     const { tool, calls } = gated(true);
     await tool.execute({ url: SAMPLE_URL, method: "put", body: { field: "value" } }, exec);
+
     expect(calls[0]?.params).toMatchObject({ method: "put", body: { field: "value" } });
   });
 
   it("关着时手搓的 form/json 与写方法同档：隐含 POST，就地拒绝", async () => {
     const { tool, calls } = gated(false);
+
     await expect(tool.execute({ url: SAMPLE_URL, form: { a: "1" } }, exec)).rejects.toMatchObject({
       code: "WRITE_DISABLED",
     });
@@ -1364,6 +1424,7 @@ describe("scrapling_fetch 的写方法闸门", () => {
   it("显式 GET 带请求体先报组合矛盾（BAD_ARGS），不把因果推给部署开关", async () => {
     // 早先这一档落 WRITE_DISABLED，模型会照着去改部署，而它该做的是去掉 body。
     const off = gated(false);
+
     await expect(
       off.tool.execute({ url: SAMPLE_URL, method: "get", body: "x" }, exec),
     ).rejects.toMatchObject({ code: "BAD_ARGS" });
@@ -1376,14 +1437,19 @@ describe("scrapling_fetch 的写方法闸门", () => {
   it("开着时 form/json 不给 method 隐含 POST，原样转发", async () => {
     const { tool, calls } = gated(true);
     await tool.execute({ url: SAMPLE_URL, form: { a: "1" } }, exec);
+
     expect(calls[0]?.params).toMatchObject({ method: "POST", form: { a: "1" } });
+
     await tool.execute({ url: SAMPLE_URL, json: { beta: 2 } }, exec);
+
     expect(calls[1]?.params).toMatchObject({ method: "POST", json: { beta: 2 } });
+
     // 两枚都给也照原样发：互斥是 Python 侧 BAD_ARGS 的判据，Host 不替它改写语义。
     await tool.execute(
       { url: SAMPLE_URL, method: "post", form: { a: "1" }, json: { beta: 2 } },
       exec,
     );
+
     expect(calls[2]?.params).toMatchObject({
       method: "post",
       form: { a: "1" },
@@ -1423,6 +1489,7 @@ describe("scrapling_fetch 的写方法闸门", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     // 模型只看到一行 "Error: <message>"，码不进 message 它就永远看不见。
     await expect(tool.execute({ url: "http://127.0.0.1:3080" }, exec)).rejects.toThrow(
       /^URL_BLOCKED: /u,
@@ -1435,6 +1502,7 @@ describe("scrapling_fetch 的写方法闸门", () => {
 
   it("本地抛出的写闸门错误同样带 CODE 前缀（模型按码分支，不靠解析文案）", async () => {
     const off = gated(false);
+
     await expect(off.tool.execute({ url: SAMPLE_URL, form: { a: "1" } }, exec)).rejects.toThrow(
       /^WRITE_DISABLED: POST changes state/u,
     );
@@ -1463,6 +1531,7 @@ describe("scrapling_extract", () => {
       count: number;
       matches: { tag: string; text: string }[];
     };
+
     expect(result.count).toBe(2);
     // 非对象的元素被丢掉，不会污染列表。
     expect(result.matches).toStrictEqual([
@@ -1473,6 +1542,7 @@ describe("scrapling_extract", () => {
 
   it("crawl 的 mode 面收 shopify，并原样上线", async () => {
     expect(crawlModeParamTable(MESSAGES.zh).mode.enum).toContain("shopify");
+
     const fake = fakeSidecar({ crawlId: "c-1" });
     const tool = createCrawlTool({
       sidecar: fake.client,
@@ -1482,6 +1552,7 @@ describe("scrapling_extract", () => {
     });
     const exec = { signal: new AbortController().signal } as never;
     await tool.execute({ url: "https://shop.example.com/", mode: "shopify", maxPages: 3 }, exec);
+
     expect(fake.calls[0]?.params).toMatchObject({ mode: "shopify", maxPages: 3 });
   });
 
@@ -1497,6 +1568,7 @@ describe("scrapling_extract", () => {
     });
     const exec = { signal: new AbortController().signal } as never;
     await tool.execute({ html: "<ul><li>A</li></ul>", selector: "li", limit: 5000 }, exec);
+
     expect(fake.calls[0]?.params).toStrictEqual({
       html: "<ul><li>A</li></ul>",
       selector: "li",
@@ -1528,6 +1600,7 @@ describe("scrapling_extract", () => {
       { html: "<a href='/p/1'>x</a>", selector: "a", attribute: "href", includeAttributes: true },
       exec,
     )) as { matches: Record<string, unknown>[] };
+
     expect(fake.calls[0]?.params).toMatchObject({ attribute: "href", includeAttributes: true });
     // 回包里不该同时出现 text：取属性时 Python 只给 value。
     expect(result.matches[0]).toStrictEqual({
@@ -1548,11 +1621,14 @@ describe("scrapling_extract", () => {
     });
     const exec = { signal: new AbortController().signal } as never;
     await tool.execute({ html: "<p>x</p>", selector: "p", adaptive: true, url: LINKS_URL }, exec);
+
     expect(fake.calls[0]?.params).toMatchObject({
       adaptive: true,
       url: LINKS_URL,
     });
+
     await tool.execute({ html: "<p>x</p>", selector: "p" }, exec);
+
     expect(fake.calls[1]?.params).not.toHaveProperty("adaptive");
     expect(fake.calls[1]?.params).not.toHaveProperty("url");
   });
@@ -1568,6 +1644,7 @@ describe("scrapling_extract", () => {
       answer: fakeAnswer,
     });
     const exec = { signal: new AbortController().signal } as never;
+
     await expect(tool.execute({ html: "x", selector: "li" }, exec)).rejects.toThrow(
       /missing a non-negative integer field: count/u,
     );
@@ -1584,12 +1661,16 @@ describe("scrapling_extract", () => {
       { html: "", selector: "li" },
       { count: 0, truncated: false, matches: [] },
     );
+
     expect(JSON.stringify(empty)).toContain(MESSAGES.zh.outputNoMatches);
+
     const some = tool.output.render(
       { html: "", selector: "li" },
       { count: 1, truncated: false, matches: [{ tag: "li", text: "A" }] },
     );
+
     expect(JSON.stringify(some)).toContain("<li> A");
+
     // 取属性那一档的渲染：正文缺席、只有 value 与 attributes 时也要看得见，
     // 否则模型从卡片上读不出「这条匹配给的是属性值」。
     const attrs = tool.output.render(
@@ -1601,16 +1682,19 @@ describe("scrapling_extract", () => {
       },
     );
     const rendered = JSON.stringify(attrs);
+
     expect(rendered).toContain("<a> /p/1");
     // 属性表以 JSON 形式跟在行尾：断言键与值都在，不去逐字符钉转义形式。
     expect(rendered).toContain("href");
     expect(rendered).toContain("/p/1");
+
     // text 与 value 在 schema 里都是可选的，所以「两个都没有」是一份合法回包：渲染要给出
     // 标签行而不是 undefined —— 归一逻辑保证不到这一层（render 收的是已校验的回包）。
     const neither = tool.output.render(
       { html: "", selector: "li" },
       { count: 1, truncated: false, matches: [{ tag: "li" }] },
     );
+
     expect(JSON.stringify(neither)).toContain("<li> ");
   });
 
@@ -1621,6 +1705,7 @@ describe("scrapling_extract", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     expect(tool.presentCall?.({ html: "", selector: ".price" })).toStrictEqual({
       card: "generic",
       title: ".price",
@@ -1642,6 +1727,7 @@ describe("scrapling_extract", () => {
       answer: fakeAnswer,
     });
     const exec = { signal: new AbortController().signal } as never;
+
     await expect(tool.execute({ html: "x", selector: "li" }, exec)).rejects.toThrow(
       /missing an integer field: count/u,
     );
@@ -1663,6 +1749,7 @@ describe("scrapling_extract", () => {
     const result = (await tool.execute({ html: "x", selector: "li" }, exec)) as {
       matches: { tag: string; text: string }[];
     };
+
     expect(result.matches).toStrictEqual([{ tag: "", text: "" }]);
   });
 
@@ -1689,6 +1776,7 @@ describe("scrapling_extract", () => {
       { html: "<ul></ul>", selector: "li", includeHtml: true },
       exec,
     )) as { matches: Record<string, unknown>[] };
+
     // 只有 html 而没有正文的匹配是合法的：仍按既有规则补一个空正文，html 不许丢。
     expect(result.matches[0]).toStrictEqual({
       tag: "li",
@@ -1708,6 +1796,7 @@ describe("scrapling_extract", () => {
     const plainResult = (await plainTool.execute({ html: "<ul></ul>", selector: "li" }, exec)) as {
       matches: Record<string, unknown>[];
     };
+
     expect(plainResult.matches[0]).not.toHaveProperty("html");
   });
 
@@ -1727,6 +1816,7 @@ describe("scrapling_extract", () => {
       answer: fakeAnswer,
     });
     const exec = { signal: new AbortController().signal } as never;
+
     await expect(tool.execute({ url: SAMPLE_URL }, exec)).rejects.toThrow(
       /missing a non-negative integer field: status/u,
     );
@@ -1741,6 +1831,7 @@ describe("scrapling_extract", () => {
       answer: fakeAnswer,
     });
     const exec = { signal: new AbortController().signal } as never;
+
     await expect(tool.execute({ url: SAMPLE_URL }, exec)).rejects.toThrow(
       /missing a boolean field: truncated/u,
     );
@@ -1763,6 +1854,7 @@ describe("scrapling_extract", () => {
     });
     const exec = { signal: new AbortController().signal } as never;
     const result = (await tool.execute({ url: SAMPLE_URL }, exec)) as { truncated: boolean };
+
     expect(result.truncated).toBe(true);
   });
 
@@ -1784,6 +1876,7 @@ describe("scrapling_extract", () => {
       { html: "<article></article>", selector: "article", fields: { name: "h3::text" } },
       exec,
     )) as { rows: Record<string, unknown>[] };
+
     expect(result.rows[0]).toStrictEqual({
       name: "P1",
       href: "https://e.test/p1",
@@ -1792,10 +1885,12 @@ describe("scrapling_extract", () => {
     expect(fake.calls[0]?.params).toMatchObject({
       fields: { name: "h3::text" },
     });
+
     const rendered = tool.output.render(
       { html: "", selector: "article", fields: { name: "h3::text" } },
       { count: 1, truncated: false, matches: [], rows: [{ name: "P1" }] },
     ) as { type: string; text: string }[];
+
     expect(rendered[0]?.text).toContain('"name":"P1"');
   });
 
@@ -1823,6 +1918,7 @@ describe("scrapling_extract", () => {
       { html: "<p>x</p>", selector: "p", fields: { name: "p" } },
       exec,
     )) as { rows: Record<string, unknown>[] };
+
     expect(result.rows).toHaveLength(1);
     expect(result.rows[0]).toStrictEqual({
       nested: { items: [1, true, null] },
@@ -1850,12 +1946,15 @@ describe("scrapling_extract", () => {
       { html: "<p>x</p>", selector: "p", fields: { name: "p" } },
       exec,
     )) as { rows?: unknown[]; notice?: string };
+
     expect(result.rows).toStrictEqual([]);
     expect(result.notice).toBe("relocated");
+
     const rendered = tool.output.render(
       { html: "", selector: "p" },
       { count: 0, truncated: false, matches: [], rows: [], notice: "relocated" },
     ) as { text: string }[];
+
     expect(rendered[0]?.text).toContain(MESSAGES.zh.outputNoRows);
     expect(rendered[0]?.text).toContain("relocated");
   });
@@ -1883,6 +1982,7 @@ describe("scrapling_extract", () => {
       },
       exec,
     );
+
     expect(fake.calls[0]?.params).toMatchObject({
       queryType: "regex",
       adaptiveSave: true,
@@ -1892,7 +1992,9 @@ describe("scrapling_extract", () => {
       resolveUrls: true,
       includeHtml: true,
     });
+
     await tool.execute({ html: "<p>x</p>", selector: "p" }, exec);
+
     expect(fake.calls[1]?.params).not.toHaveProperty("queryType");
     expect(fake.calls[1]?.params).not.toHaveProperty("fields");
     expect(fake.calls[1]?.params).not.toHaveProperty("adaptiveSave");
@@ -1909,8 +2011,11 @@ describe("scrapling_extract", () => {
       answer: fakeAnswer,
     });
     await tool.execute({ html: "<p>x</p>", selector: "p", maxContentChars: 500 }, exec);
+
     expect(fake.calls[0]?.params).toMatchObject({ maxContentChars: 500 });
+
     await tool.execute({ html: "<p>x</p>", selector: "p" }, exec);
+
     expect(fake.calls[1]?.params).toMatchObject({ maxContentChars: SETTINGS.maxOutputBytes });
     expect(fake.calls[1]?.params).toMatchObject({ maxContentChars: 4000 });
   });
@@ -1952,8 +2057,10 @@ describe("scrapling_locate / scrapling_links", () => {
       { html: LOCATE_HTML, selector: "P1", queryType: "text" },
       exec,
     )) as { matches: { cssSelector: string }[] };
+
     expect(fake.calls[0]?.method).toBe("locate");
     expect(result.matches[0]?.cssSelector).toBe("#p1");
+
     const rendered = tool.output.render(
       { html: "", selector: "P1", queryType: "text" },
       {
@@ -1973,6 +2080,7 @@ describe("scrapling_locate / scrapling_links", () => {
         ],
       },
     ) as { type: string; text: string }[];
+
     expect(rendered[0]?.text).toContain("#p1");
   });
 
@@ -1994,6 +2102,7 @@ describe("scrapling_locate / scrapling_links", () => {
       links: { url: string }[];
       nextCandidates: { reason: string }[];
     };
+
     expect(fake.calls[0]?.method).toBe("links");
     expect(result.links).toStrictEqual([{ url: LINK_A }]);
     expect(result.nextCandidates[0]?.reason).toBe("text:next");
@@ -2053,6 +2162,7 @@ describe("scrapling_locate / scrapling_links", () => {
       }[];
       notice?: string;
     };
+
     expect(fake.calls[0]?.params).toMatchObject({
       queryType: "text",
       url: LINK_BASE,
@@ -2083,6 +2193,7 @@ describe("scrapling_locate / scrapling_links", () => {
       { html: "", selector: "P1" },
       { count: 0, truncated: false, matches: [], notice: "relocated" },
     ) as { text: string }[];
+
     expect(rendered[0]?.text).toContain(MESSAGES.zh.outputNoMatches);
     expect(rendered[0]?.text).toContain("relocated");
     expect(
@@ -2101,6 +2212,7 @@ describe("scrapling_locate / scrapling_links", () => {
     expect(tool.timeoutMs).toBe(toolTimeoutOf(SETTINGS));
 
     await tool.execute({ html: LOCATE_HTML, selector: "P1" }, exec);
+
     expect(fake.calls[1]?.params).toMatchObject({
       queryType: "css",
       limit: 200,
@@ -2124,29 +2236,36 @@ describe("scrapling_locate / scrapling_links", () => {
     });
     // 模型可见只给新名字：帧上仍是 Python 读的 queryType/selector。
     await tool.execute({ html: LOCATE_HTML, by: "text", query: "P1", maxContentChars: 123 }, exec);
+
     expect(fake.calls[0]?.params).toMatchObject({
       queryType: "text",
       selector: "P1",
       maxContentChars: 123,
     });
+
     // 老名字照旧能跑；缺省方式仍是 css，字符预算回部署值。
     await tool.execute({ html: LOCATE_HTML, selector: "h3" }, exec);
+
     expect(fake.calls[1]?.params).toMatchObject({
       queryType: "css",
       selector: "h3",
       maxContentChars: SETTINGS.maxOutputBytes,
     });
+
     // 新老同时给时以新名为准，不因兼容别名把新参数覆盖掉。
     await tool.execute(
       { html: LOCATE_HTML, by: "regex", query: String.raw`P\d`, selector: "h3", queryType: "css" },
       exec,
     );
+
     expect(fake.calls[2]?.params).toMatchObject({
       queryType: "regex",
       selector: String.raw`P\d`,
     });
+
     // 两个查询目标都没给：Host 先拦成 BAD_ARGS（Python 侧同样报这个码），文案点名 query。
     const refused = tool.execute({ html: LOCATE_HTML }, exec);
+
     await expect(refused).rejects.toBeInstanceOf(SidecarError);
     await expect(refused).rejects.toMatchObject({ code: "BAD_ARGS" });
     await expect(refused).rejects.toThrow(/query/u);
@@ -2212,6 +2331,7 @@ describe("scrapling_locate / scrapling_links", () => {
       },
       exec,
     )) as { nextCandidates: { url: string; text: string; reason: string }[] };
+
     expect(fake.calls[0]?.params).toMatchObject({
       baseUrl: LINK_BASE,
       allow: ["/a"],
@@ -2245,11 +2365,14 @@ describe("scrapling_locate / scrapling_links", () => {
         nextCandidates: [{ url: LINK_NEXT, text: "Next", reason: "text:next" }],
       },
     ) as { text: string }[];
+
     expect(rendered[0]?.text).toContain(`next: Next -> ${LINK_NEXT} (text:next)`);
+
     const empty = tool.output.render(
       { html: LINK_HTML },
       { count: 0, truncated: false, links: [], nextCandidates: [] },
     ) as { text: string }[];
+
     expect(empty[0]?.text).toBe(MESSAGES.zh.outputNoLinks);
     expect(
       tool.output.presentationMeta?.(
@@ -2272,6 +2395,7 @@ describe("scrapling_locate / scrapling_links", () => {
     expect(tool.timeoutMs).toBe(toolTimeoutOf(SETTINGS));
 
     await tool.execute({ html: LINK_HTML }, exec);
+
     expect(fake.calls[1]?.params).toMatchObject({
       baseUrl: "",
       limit: 200,
@@ -2291,6 +2415,7 @@ describe("scrapling_locate / scrapling_links", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(tool.execute({ html: "<p>x</p>", selector: "p" }, exec)).rejects.toThrow(
       /locate match is not an object/u,
     );
@@ -2310,6 +2435,7 @@ describe("scrapling_locate / scrapling_links", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(candidateTool.execute({ html: LINK_HTML }, exec)).rejects.toThrow(
       /next candidate is not an object/u,
     );
@@ -2326,6 +2452,7 @@ describe("scrapling_locate / scrapling_links", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(linkTool.execute({ html: LINK_HTML }, exec)).rejects.toThrow(
       /link entry is not an object/u,
     );
@@ -2340,6 +2467,7 @@ describe("scrapling_locate / scrapling_links", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(tool.execute({ html: "<p>x</p>", selector: "p" }, exec)).rejects.toThrow(
       /missing an array field: matches/u,
     );
@@ -2354,6 +2482,7 @@ describe("scrapling_locate / scrapling_links", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(tool.execute({ html: LINK_HTML, baseUrl: LINK_BASE }, exec)).rejects.toThrow(
       /link entry is not an object/u,
     );
@@ -2368,6 +2497,7 @@ describe("scrapling_locate / scrapling_links", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(tool.execute({ html: LINK_HTML, baseUrl: LINK_BASE }, exec)).rejects.toThrow(
       /missing an array field: nextCandidates/u,
     );
@@ -2473,6 +2603,7 @@ describe("scrapling_render 与真实 sidecar", () => {
           content: string;
           statusCode: number;
         };
+
         expect(result.statusCode).toBe(200);
         expect(result.content).toContain("Server Price");
         expect(result.content).toContain("ABC-1");
@@ -2521,6 +2652,7 @@ describe("scrapling_fetch 与真实 sidecar", () => {
           count: number;
           matches: { text: string }[];
         };
+
         expect(selected.count).toBe(2);
         expect(selected.matches.map((item) => item.text)).toStrictEqual(["alpha", "beta"]);
 
@@ -2549,6 +2681,7 @@ describe("scrapling_render", () => {
     });
     const exec = { signal: new AbortController().signal } as never;
     await tool.execute({ url: SAMPLE_URL, networkIdle: true, waitSelector: "#app h1" }, exec);
+
     expect(fake.calls[0]?.method).toBe("render");
     expect(fake.calls[0]?.params).toMatchObject({
       url: SAMPLE_URL,
@@ -2588,6 +2721,7 @@ describe("scrapling_render", () => {
       },
       exec,
     )) as { metadata?: Record<string, unknown> };
+
     expect(fake.calls[0]?.params).toMatchObject({
       cookies: [{ name: "a", value: "b" }],
       disableResources: true,
@@ -2627,6 +2761,7 @@ describe("scrapling_render", () => {
     });
     const exec = { signal: new AbortController().signal } as never;
     await tool.execute({ url: SAMPLE_URL }, exec);
+
     expect(fake.calls[0]?.params).not.toHaveProperty("waitSelector");
   });
 
@@ -2640,18 +2775,27 @@ describe("scrapling_render", () => {
       answer: fakeAnswer,
     });
     await tool.execute({ url: SAMPLE_URL, timeoutMs: 5000 }, exec);
+
     expect(fake.calls[0]?.params).toMatchObject({ timeoutMs: 5000 });
+
     // 模型没给超时值就**不发**这一位：一对同值的「内层等待 / 外层预算」会让部署调大的
     // 上限永远等不到，Python 侧的 30 秒默认才是它该用的那个。
     await tool.execute({ url: SAMPLE_URL }, exec);
+
     expect(fake.calls[1]?.params).not.toHaveProperty("timeoutMs");
+
     // 部署的 pageTimeoutMs 是天花板：给十倍也只能等到上限。
     await tool.execute({ url: SAMPLE_URL, timeoutMs: SETTINGS.pageTimeoutMs * 10 }, exec);
+
     expect(fake.calls[2]?.params).toMatchObject({ timeoutMs: SETTINGS.pageTimeoutMs });
+
     // 非法值原样透传：由 Python 的 _positive_int 报 BAD_ARGS，不在 Host 静默夹成合法值。
     await tool.execute({ url: SAMPLE_URL, timeoutMs: 0 }, exec);
+
     expect(fake.calls[3]?.params).toMatchObject({ timeoutMs: 0 });
+
     await tool.execute({ url: SAMPLE_URL, timeoutMs: -5 }, exec);
+
     expect(fake.calls[4]?.params).toMatchObject({ timeoutMs: -5 });
     // 这一格只加给 render：capture_xhr 的参数表不被顺手扩充。
     expect(parameterNames(tool)).toContain("timeoutMs");
@@ -2727,9 +2871,13 @@ describe("scrapling_render", () => {
         notice: "",
       },
     );
+
     expect(meta).toStrictEqual({ url: SAMPLE_URL, statusCode: 200, truncated: false });
+
     const pending = tool.presentCall?.({ url: SAMPLE_URL });
+
     expect(pending).toStrictEqual({ card: "generic", title: SAMPLE_URL, kind: "fetch" });
+
     const done = tool.presentResult?.(
       { url: SAMPLE_URL },
       {
@@ -2738,6 +2886,7 @@ describe("scrapling_render", () => {
         meta: { url: SAMPLE_URL, statusCode: 200, truncated: true },
       },
     );
+
     expect(done).toStrictEqual({
       card: "web",
       kind: "fetch",
@@ -2759,6 +2908,7 @@ describe("scrapling_render", () => {
       { url: SAMPLE_URL },
       { content: [{ type: "text", text: "boom" }], isError: true },
     );
+
     expect(done).toStrictEqual({
       card: "web",
       kind: "fetch",
@@ -2776,6 +2926,7 @@ describe("scrapling_render", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     expect(tool.isConcurrencySafe?.({ url: SAMPLE_URL })).toBe(false);
   });
 
@@ -2800,6 +2951,7 @@ describe("scrapling_render", () => {
       },
       exec,
     );
+
     expect(fake.calls[0]?.params).toMatchObject({
       solveCloudflare: true,
       hideCanvas: true,
@@ -2826,6 +2978,7 @@ describe("scrapling_render", () => {
         notice: "",
       },
     );
+
     expect(JSON.stringify(blocks)).not.toContain(MESSAGES.zh.outputXhrHeading);
   });
 });
@@ -2856,6 +3009,7 @@ describe("scrapling_answer", () => {
       url: string;
       statusCode: number;
     };
+
     expect(fake.calls[0]?.method).toBe("fetch");
     expect(seen[0]?.context).toBe("# 标题");
     expect(seen[0]?.question).toBe("标题是什么");
@@ -2884,6 +3038,7 @@ describe("scrapling_answer", () => {
       { url: SAMPLE_URL, question: "q", render: true },
       ANSWER_EXEC,
     )) as { rendered: boolean };
+
     expect(fake.calls[0]?.method).toBe("render");
     expect(result.rendered).toBe(true);
   });
@@ -2907,6 +3062,7 @@ describe("scrapling_answer", () => {
       },
       ANSWER_EXEC,
     )) as { answer: string };
+
     expect(fake.calls[0]?.method).toBe("render");
     expect(fake.calls[0]?.params).toMatchObject({
       cssSelector: "main",
@@ -2935,8 +3091,11 @@ describe("scrapling_answer", () => {
       { url: SAMPLE_URL, question: "q", waitSelector: ".loaded" },
       ANSWER_EXEC,
     );
+
     expect(staticFake.calls[0]?.method).toBe("fetch");
+
     const staticParams = staticFake.calls[0]?.params as Record<string, unknown> | undefined;
+
     expect(staticParams?.["timeoutSeconds"]).toBe(SETTINGS.requestTimeoutSeconds);
     // waitSelector 只属于浏览器支路：静态 fetch 的 Python 侧根本不读它。
     expect(staticParams?.["waitSelector"]).toBeUndefined();
@@ -2955,8 +3114,11 @@ describe("scrapling_answer", () => {
       answer: fakeAnswer,
     });
     await renderTool.execute({ url: SAMPLE_URL, question: "q", render: true }, ANSWER_EXEC);
+
     expect(renderFake.calls[0]?.method).toBe("render");
+
     const renderParams = renderFake.calls[0]?.params as Record<string, unknown> | undefined;
+
     expect(renderParams?.["timeoutSeconds"]).toBeUndefined();
   });
 
@@ -2969,6 +3131,7 @@ describe("scrapling_answer", () => {
       answer: (): Promise<AnswerResult> =>
         Promise.reject(new SidecarError("ANSWER_NO_ROUTE", "没路由")),
     });
+
     await expect(tool.execute({ url: SAMPLE_URL, question: "q" }, ANSWER_EXEC)).rejects.toThrow(
       "没路由",
     );
@@ -2995,6 +3158,7 @@ describe("scrapling_answer", () => {
       truncated: boolean;
       notice: string;
     };
+
     expect(result.truncated).toBe(true);
     expect(result.notice.length).toBeGreaterThan(0);
     expect(seen[0]?.context.length).toBeLessThanOrEqual(SETTINGS.maxOutputBytes);
@@ -3015,6 +3179,7 @@ describe("scrapling_answer", () => {
       string,
       unknown
     >;
+
     expect(Object.keys(result).filter((key) => !declared.has(key))).toStrictEqual([]);
   });
 
@@ -3029,6 +3194,7 @@ describe("scrapling_answer", () => {
     const result = (await tool.execute({ url: SAMPLE_URL, question: "q" }, ANSWER_EXEC)) as never;
     const blocks = tool.output.render({ url: SAMPLE_URL, question: "q" }, result);
     const text = blocks[0]?.type === "text" ? blocks[0].text : "";
+
     expect(text).toContain("fake-answer:q");
     expect(text).toContain(SAMPLE_URL);
     expect(text).toContain("fake-provider/fake-model");
@@ -3056,6 +3222,7 @@ describe("scrapling_answer", () => {
       },
     );
     const text = blocks[0]?.type === "text" ? blocks[0].text : "";
+
     expect(text).toContain("已截断");
   });
 
@@ -3066,6 +3233,7 @@ describe("scrapling_answer", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     expect(
       tool.output.presentationMeta?.(
         { url: SAMPLE_URL },
@@ -3091,6 +3259,7 @@ describe("scrapling_answer", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     expect(tool.isConcurrencySafe?.({ url: SAMPLE_URL, question: "q" })).toBe(false);
   });
 
@@ -3109,6 +3278,7 @@ describe("scrapling_answer", () => {
         meta: { url: FINAL_URL, statusCode: 200, truncated: true },
       },
     );
+
     expect(done).toStrictEqual({
       card: "web",
       kind: "fetch",
@@ -3130,6 +3300,7 @@ describe("scrapling_answer", () => {
       { url: SAMPLE_URL, question: "q" },
       { content: [], isError: false, meta: "not-a-record" },
     );
+
     expect(done).toMatchObject({ url: SAMPLE_URL, statusCode: 0, truncated: false });
   });
 
@@ -3140,6 +3311,7 @@ describe("scrapling_answer", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     // presentCall 先过参数校验，所以这里必须给出 question —— 只给 url 会被判为不合规而
     // 返回 undefined。这同时说明「必填参数缺失时卡片也不出」。
     expect(tool.presentCall?.({ url: SAMPLE_URL })).toBeUndefined();
@@ -3174,6 +3346,7 @@ describe("scrapling_capture_xhr", () => {
     const result = (await tool.execute({ url: SAMPLE_URL }, exec)) as {
       xhr: { url: string; status: number; bytes: number; method: string; resourceType: string }[];
     };
+
     expect(result.xhr).toStrictEqual([
       { url: SAMPLE_API, status: 200, bytes: 1234, method: "GET", resourceType: "" },
       { url: "https://api.test/user", status: 500, bytes: 12, method: "GET", resourceType: "" },
@@ -3198,6 +3371,7 @@ describe("scrapling_capture_xhr", () => {
     const result = (await tool.execute({ url: SAMPLE_URL }, exec)) as {
       xhr: { url: string; status: number; bytes: number; method: string; resourceType: string }[];
     };
+
     expect(result.xhr).toStrictEqual([
       { url: "", status: 0, bytes: 0, method: "GET", resourceType: "" },
     ]);
@@ -3218,6 +3392,7 @@ describe("scrapling_capture_xhr", () => {
       contentTruncated: boolean;
       xhrTruncated: boolean;
     };
+
     expect(result).toMatchObject({
       xhr: [],
       truncated: false,
@@ -3250,6 +3425,7 @@ describe("scrapling_capture_xhr", () => {
       xhrTruncated: boolean;
       nextAfterId?: number;
     };
+
     expect(Buffer.byteLength(JSON.stringify(result.xhr), "utf8")).toBeLessThanOrEqual(120_000);
     expect(result.xhr.length).toBeGreaterThan(0);
     expect(result.xhr.length).toBeLessThan(300);
@@ -3257,9 +3433,13 @@ describe("scrapling_capture_xhr", () => {
     expect(result.contentTruncated).toBe(false);
     expect(result.xhrTruncated).toBe(true);
     expect(result).not.toHaveProperty("nextAfterId");
+
     const schema = tool.output.schema as unknown as { properties: Record<string, unknown> };
+
     expect(schema.properties).not.toHaveProperty("nextAfterId");
+
     const rendered = JSON.stringify(tool.output.render({ url: SAMPLE_URL }, result as never));
+
     expect(rendered).toContain("scrapling_session_open");
     expect(rendered).toContain("scrapling_session_network");
     expect(rendered).not.toContain("nextAfterId=");
@@ -3288,6 +3468,7 @@ describe("scrapling_capture_xhr", () => {
       },
     );
     const text = JSON.stringify(blocks);
+
     expect(text).toContain(MESSAGES.zh.outputXhrNone);
     expect(text).toContain("scrapling_session_open");
     expect(text).toContain("scrapling_session_network");
@@ -3316,6 +3497,7 @@ describe("scrapling_capture_xhr", () => {
       },
     );
     const text = JSON.stringify(blocks);
+
     expect(text).toContain(MESSAGES.zh.outputXhrHeading);
     expect(text).toContain(SAMPLE_API);
   });
@@ -3349,6 +3531,7 @@ describe("scrapling_session_network", () => {
       truncated: boolean;
       matches: unknown[];
     };
+
     expect(fake.calls[0]).toStrictEqual({
       method: "session.network",
       params: {
@@ -3389,6 +3572,7 @@ describe("scrapling_session_network", () => {
       nextAfterId?: number;
       matches: NetworkEntry[];
     };
+
     expect(result.count).toBe(300);
     expect(result.returnedCount).toBe(2);
     expect(result.matches).toHaveLength(2);
@@ -3411,6 +3595,7 @@ describe("scrapling_session_network", () => {
       nextAfterId?: number;
       matches: NetworkEntry[];
     };
+
     expect(Buffer.byteLength(JSON.stringify(result.matches), "utf8")).toBeLessThanOrEqual(120_000);
     expect(result.count).toBe(300);
     expect(result.returnedCount).toBe(result.matches.length);
@@ -3419,7 +3604,9 @@ describe("scrapling_session_network", () => {
     expect(result.truncated).toBe(true);
     expect(result.nextAfterId).toBe(result.returnedCount + 1);
     expect(result.matches.at(-1)?.id).toBe(result.returnedCount);
+
     const rendered = JSON.stringify(tool.output.render({ sessionId: "s1" }, result as never));
+
     expect(rendered).toContain(`— ${String(result.returnedCount)}/300 XHR/fetch`);
     expect(rendered).toContain(MESSAGES.zh.networkTruncationHint);
     expect(rendered).toContain(`nextAfterId=${String(result.returnedCount + 1)}`);
@@ -3510,6 +3697,7 @@ describe("scrapling_session_network", () => {
         matches: NetworkEntry[];
       }
       const firstPage = (await tool.execute({ sessionId: "s1" }, sessionExec())) as Result;
+
       expect(firstPage.count).toBe(entries.length);
       expect(firstPage.returnedCount).toBe(firstIds.length);
       expect(firstPage.matches.map((entry) => entry.id)).toStrictEqual(firstIds);
@@ -3520,6 +3708,7 @@ describe("scrapling_session_network", () => {
         { sessionId: "s1", afterId: firstPage.nextAfterId },
         sessionExec(),
       )) as Result;
+
       expect(fake.calls[1]?.params).toMatchObject({ afterId: anchor });
       expect(secondPage.count).toBe(1);
       expect(secondPage.returnedCount).toBe(1);
@@ -3538,6 +3727,7 @@ describe("scrapling_session_network", () => {
       answer: fakeAnswer,
     });
     await tool.execute({ sessionId: "s1" }, sessionExec());
+
     expect(fake.calls[0]?.params).toMatchObject({
       sessionId: "s1",
       urlPattern: null,
@@ -3590,6 +3780,7 @@ describe("scrapling_session_network", () => {
       },
       sessionExec(),
     )) as { matches: { id?: number; headers?: Record<string, unknown> }[] };
+
     expect(fake.calls[0]?.params).toMatchObject({
       method: "POST",
       status: 200,
@@ -3629,6 +3820,7 @@ describe("scrapling_session_network", () => {
     const result = (await tool.execute({ sessionId: "s1" }, sessionExec())) as {
       matches: Record<string, unknown>[];
     };
+
     expect(result.matches).toStrictEqual([
       {
         url: SAMPLE_API,
@@ -3691,6 +3883,7 @@ describe("scrapling_session_network", () => {
         ],
       },
     );
+
     expect(blocks).toStrictEqual([
       {
         type: "text",
@@ -3715,6 +3908,7 @@ describe("scrapling_session_network", () => {
       { sessionId: "s9" },
       { sessionId: "s9", count: 0, returnedCount: 0, truncated: false, matches: [] },
     );
+
     expect(blocks).toStrictEqual([
       { type: "text", text: "session s9 recorded no XHR/fetch (0 matches)" },
     ]);
@@ -3731,6 +3925,7 @@ describe("scrapling_session_network", () => {
       { sessionId: "s1" },
       { sessionId: "s1", count: 1, returnedCount: 0, truncated: true, matches: [] },
     );
+
     expect(blocks).toStrictEqual([
       {
         type: "text",
@@ -3746,6 +3941,7 @@ describe("scrapling_session_network", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     expect(tool.presentCall?.({ sessionId: "s1" })).toStrictEqual({
       card: "generic",
       title: "s1",
@@ -3766,6 +3962,7 @@ describe("scrapling_session_network", () => {
       count: number;
       matches: unknown[];
     };
+
     // 回包不是对象 → 没有 count 可读，于是退回归一后的条目数（这里归一出来是 0）。
     expect(result).toStrictEqual({
       sessionId: "s1",
@@ -3798,6 +3995,7 @@ describe("scrapling_session_state_save / _load", () => {
       path: string;
       saved: boolean;
     };
+
     expect(fake.calls[0]).toStrictEqual({
       method: "session.state_save",
       params: {
@@ -3827,6 +4025,7 @@ describe("scrapling_session_state_save / _load", () => {
       path: string;
       saved: boolean;
     };
+
     expect(fake.calls[0]?.method).toBe("session.state_load");
     // 回包没有 path 时退回空串；saved 这一格按「取」这一支的规则为真（见 lib/tools.ts 的
     // toStateResult：保存时看回包，取时恒为真）。
@@ -3849,9 +4048,12 @@ describe("scrapling_session_state_save / _load", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     expect(save.isConcurrencySafe?.({ sessionId: "s1", name: "login" })).toBe(false);
     expect(load.isConcurrencySafe?.({ sessionId: "s1", name: "login" })).toBe(false);
+
     const pending = { card: "generic", title: "s1", kind: "search" };
+
     expect(save.presentCall?.({ sessionId: "s1", name: "login" })).toStrictEqual(pending);
     expect(load.presentCall?.({ sessionId: "s1", name: "login" })).toStrictEqual(pending);
   });
@@ -3869,6 +4071,7 @@ describe("scrapling_session_state_save / _load", () => {
       path: string;
       saved: boolean;
     };
+
     // 回包不是对象 → 归一函数里的 record 退回空表；path 退回空串；保存时回包没说 saved
     // 就按「没存下」判（取那一支才是恒为真）。
     expect(result).toStrictEqual({ sessionId: "s1", path: "", saved: false });
@@ -3887,6 +4090,7 @@ describe("会话工具的渲染", () => {
       { sessionType: "static" },
       { sessionId: "s1", sessionType: "browser", createdAt: "T0" },
     );
+
     expect(JSON.stringify(blocks)).toContain("session s1 (browser) opened at T0");
     // 开会话要起浏览器/连接，不能并发。
     expect(tool.isConcurrencySafe?.({ sessionType: "static" })).toBe(false);
@@ -3911,6 +4115,7 @@ describe("会话工具的渲染", () => {
         sessionId: "s1",
       },
     );
+
     expect(JSON.stringify(blocks)).toContain(MESSAGES.zh.outputFetchHead.slice(0, 2));
   });
 
@@ -3933,6 +4138,7 @@ describe("会话工具的渲染", () => {
         sessionId: "s1",
       },
     );
+
     expect(meta).toStrictEqual({ url: SAMPLE_URL, statusCode: 302, truncated: true });
   });
 
@@ -3943,6 +4149,7 @@ describe("会话工具的渲染", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     expect(tool.presentCall?.({ sessionId: "s1", url: SAMPLE_URL })).toStrictEqual({
       card: "generic",
       title: SAMPLE_URL,
@@ -3963,6 +4170,7 @@ describe("会话工具的渲染", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     expect(fetchTool.isConcurrencySafe?.({ sessionId: "s1", url: SAMPLE_URL })).toBe(false);
     expect(closeTool.isConcurrencySafe?.({ sessionId: "s1" })).toBe(false);
   });
@@ -3975,6 +4183,7 @@ describe("会话工具的渲染", () => {
       answer: fakeAnswer,
     });
     const blocks = tool.output.render({ sessionId: "s1" }, { sessionId: "s1", closed: true });
+
     expect(JSON.stringify(blocks)).toContain("session s1 closed");
   });
 });
@@ -3996,6 +4205,7 @@ describe("会话工具", () => {
       sessionId: string;
       sessionType: string;
     };
+
     expect(fake.calls[0]).toStrictEqual({
       method: "session.open",
       // 这几枚旋钮只有「开场」这一个生效位置：会话内每次 fetch 传过去会被上游
@@ -4042,6 +4252,7 @@ describe("会话工具", () => {
       answer: fakeAnswer,
     });
     await tool.execute({ sessionType: "remote" }, sessionExec());
+
     expect(fake.calls[0]?.params).toMatchObject({
       sessionType: "remote",
       deployment: { browserCdpUrl: endpoint, browserRemoteReuseLogin: true },
@@ -4073,6 +4284,7 @@ describe("会话工具", () => {
       },
       sessionExec(),
     );
+
     expect(fake.calls[0]?.params).toMatchObject({
       sessionId: "s9",
       cookies: [{ name: "a", value: "b" }],
@@ -4111,6 +4323,7 @@ describe("会话工具", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(
       tool.execute(
         {
@@ -4139,6 +4352,7 @@ describe("会话工具", () => {
       { sessionType: "static", impersonate: "firefox", sessionId: "s9" },
       sessionExec(),
     );
+
     expect(fake.calls[0]?.params).toMatchObject({
       sessionType: "static",
       impersonate: "firefox",
@@ -4158,6 +4372,7 @@ describe("会话工具", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(
       tool.execute({ sessionType: "stealth", [key]: value }, sessionExec()),
     ).rejects.toThrow(new RegExp(`${key} must be an array`, "u"));
@@ -4172,6 +4387,7 @@ describe("会话工具", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(
       fetchTool.execute({ sessionId: "s1", url: SAMPLE_URL, cookies: { a: "b" } }, sessionExec()),
     ).rejects.toThrow(/cookies must be an array/u);
@@ -4189,6 +4405,7 @@ describe("会话工具", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(
       renderTool.execute({ url: SAMPLE_URL, cookies: "a=b" }, sessionExec()),
     ).rejects.toThrow(/cookies must be an array/u);
@@ -4203,6 +4420,7 @@ describe("会话工具", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(tool.execute({ sessionType: "static" }, sessionExec())).rejects.toThrow(
       /missing a string field/u,
     );
@@ -4219,6 +4437,7 @@ describe("会话工具", () => {
     const result = (await tool.execute({ sessionId: "s1", url: SAMPLE_URL }, sessionExec())) as {
       sessionId: string;
     };
+
     expect(fake.calls[0]?.method).toBe("session.fetch");
     expect(fake.calls[0]?.params).toMatchObject({ sessionId: "s1", url: SAMPLE_URL });
     expect(result.sessionId).toBe("s1");
@@ -4248,6 +4467,7 @@ describe("会话工具", () => {
       },
       sessionExec(),
     );
+
     expect(fake.calls[0]?.params).toMatchObject({
       waitSelectorState: "visible",
       disableResources: true,
@@ -4274,13 +4494,16 @@ describe("会话工具", () => {
       answer: fakeAnswer,
     });
     await tool.execute({ sessionId: "s1", url: SAMPLE_URL }, sessionExec());
+
     expect(fake.calls[0]?.params).not.toHaveProperty("blockedDomains");
     expect(fake.calls[0]?.params).not.toHaveProperty("disableResources");
+
     // 同一帧、同一工具里显式给时必须照发 —— 证明上一条不是「这两个键永远不发」。
     await tool.execute(
       { sessionId: "s1", url: SAMPLE_URL, blockedDomains: [], disableResources: false },
       sessionExec(),
     );
+
     expect(fake.calls[1]?.params).toMatchObject({
       blockedDomains: [],
       disableResources: false,
@@ -4304,6 +4527,7 @@ describe("会话工具", () => {
     const result = (await tool.execute({}, sessionExec())) as {
       sessions: { sessionId: string; sessionType: string; createdAt: string }[];
     };
+
     expect(result.sessions).toStrictEqual([
       { sessionId: "s1", sessionType: "static", createdAt: "t1" },
       { sessionId: "s2", sessionType: "unknown", createdAt: "" },
@@ -4332,6 +4556,7 @@ describe("会话工具", () => {
       answer: fakeAnswer,
     });
     const result = (await tool.execute({}, sessionExec())) as { sessions: unknown[] };
+
     // 给了的三项逐字段原样出现（不重新归一并丢字段），没给的那一条一个键都不补。
     expect(result.sessions).toStrictEqual([
       {
@@ -4344,6 +4569,7 @@ describe("会话工具", () => {
       },
       { sessionId: "s2", sessionType: "static", createdAt: "t2" },
     ]);
+
     // schema 必须声明这三枚，否则 additionalProperties:false 会把它们判成未声明字段。
     const schema = tool.output.schema as unknown as {
       properties: { sessions: { items: { properties: Record<string, unknown> } } };
@@ -4366,6 +4592,7 @@ describe("会话工具", () => {
       sessionType: string;
       createdAt: string;
     };
+
     expect(result.sessionType).toBe("unknown");
     expect(result.createdAt).toBe("");
   });
@@ -4378,6 +4605,7 @@ describe("会话工具", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(tool.execute({ sessionType: "static" }, sessionExec())).rejects.toThrow(
       /missing a string field/u,
     );
@@ -4385,7 +4613,9 @@ describe("会话工具", () => {
 
   it("没有浏览器时 sessionType 只剩 static，参数说明也跟着变", () => {
     expect(sessionTypeParam(true).enum).toStrictEqual(["static", "stealth"]);
+
     const withoutBrowser = sessionTypeParam(false);
+
     expect(withoutBrowser.enum).toStrictEqual(["static"]);
     // 取值摘掉了，说明里也不能再介绍一个选不到的档。
     expect(withoutBrowser.description).not.toContain("stealth");
@@ -4393,6 +4623,7 @@ describe("会话工具", () => {
 
   it("配好部署级 CDP 端点后才暴露 remote 会话", () => {
     const endpoint = "ws://127.0.0.1:9222/devtools/browser/test";
+
     expect(sessionTypeParam(true, endpoint).enum).toStrictEqual(["static", "stealth", "remote"]);
     expect(sessionTypeParam(false, endpoint).enum).toStrictEqual(["static"]);
     expect(sessionTypeParam(false, endpoint, true).enum).toStrictEqual(["static", "remote"]);
@@ -4408,10 +4639,13 @@ describe("会话工具", () => {
     });
     await tool.execute({ sessionId: "s1", url: SAMPLE_URL }, sessionExec());
     const params = fake.calls[0]?.params as Record<string, unknown>;
+
     expect(params["timeoutSeconds"]).toBe(SETTINGS.requestTimeoutSeconds);
     // 与 render 同一条规则：模型没给 timeoutMs 就不发，让 Python 用自己的默认。
     expect(params).not.toHaveProperty("timeoutMs");
+
     await tool.execute({ sessionId: "s1", url: SAMPLE_URL, timeoutMs: 2000 }, sessionExec());
+
     expect(fake.calls[1]?.params).toMatchObject({ timeoutMs: 2000 });
   });
 
@@ -4424,6 +4658,7 @@ describe("会话工具", () => {
       answer: fakeAnswer,
     });
     const result = (await tool.execute({}, sessionExec())) as { sessions: unknown[] };
+
     expect(result.sessions).toStrictEqual([]);
   });
 
@@ -4440,6 +4675,7 @@ describe("会话工具", () => {
     const result = (await tool.execute({}, sessionExec())) as {
       sessions: { sessionId: string }[];
     };
+
     expect(result.sessions).toHaveLength(2);
     // 缺 sessionId 的条目补空串，而不是漏 undefined。
     expect(result.sessions[0]?.sessionId).toBe("");
@@ -4457,6 +4693,7 @@ describe("会话工具", () => {
     const result = (await tool.execute({}, sessionExec())) as {
       sessions: { sessionId: string; sessionType: string; createdAt: string }[];
     };
+
     expect(JSON.stringify(tool.output.render({}, result))).toContain("no open sessions");
   });
 
@@ -4471,6 +4708,7 @@ describe("会话工具", () => {
     const result = (await tool.execute({}, sessionExec())) as {
       sessions: { sessionId: string; sessionType: string; createdAt: string }[];
     };
+
     expect(result.sessions).toStrictEqual([]);
   });
 
@@ -4486,6 +4724,7 @@ describe("会话工具", () => {
       sessionId: string;
       closed: boolean;
     };
+
     expect(fake.calls[0]).toStrictEqual({ method: "session.close", params: { sessionId: "s1" } });
     expect(result).toStrictEqual({ sessionId: "s1", closed: true });
   });
@@ -4502,6 +4741,7 @@ describe("会话工具", () => {
       sessionId: string;
       closed: boolean;
     };
+
     expect(result).toStrictEqual({ sessionId: "s9", closed: false });
     expect(JSON.stringify(tool.output.render({}, result))).toContain("not closed");
   });
@@ -4523,6 +4763,7 @@ describe("会话工具", () => {
         startCrawlJob: fakeJobStarter,
         answer: fakeAnswer,
       });
+
       expect(tool.isConcurrencySafe?.({})).toBe(false);
       // 注册级墙钟是内层超时 + 余量（见「工具级墙钟比内层请求超时多一份余量」）。
       expect(tool.timeoutMs).toBe(toolTimeoutOf(SETTINGS));
@@ -4533,6 +4774,7 @@ describe("会话工具", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     expect(list.isConcurrencySafe?.({})).toBe(true);
   });
 });
@@ -4558,6 +4800,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
       title: string;
       content: string;
     };
+
     expect(fake.calls[0]?.method).toBe("session.read");
     expect(result).toMatchObject({ title: "T", content: "BODY" });
     expect(JSON.stringify(tool.output.render({}, result))).toContain("BODY");
@@ -4581,14 +4824,17 @@ describe("浏览器会话读/动作/媒体工具", () => {
       { sessionId: "s1", snapshotType: "aria", cssSelector: "main" },
       exec,
     )) as { snapshotType: string };
+
     expect(fake.calls[0]?.params).toMatchObject({
       snapshotType: "aria",
       cssSelector: "main",
     });
     expect(result.snapshotType).toBe("aria");
+
     const schema = tool.parameters as unknown as {
       properties?: Record<string, { enum?: string[] }>;
     };
+
     expect(schema.properties?.["snapshotType"]?.enum).toStrictEqual(["text", "aria"]);
   });
 
@@ -4604,6 +4850,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
     const result = (await tool.execute({ sessionId: "s1", actions, slowly: true }, exec)) as {
       completed: number;
     };
+
     expect(fake.calls[0]?.params).toMatchObject({ actions, slowly: true });
     expect(result.completed).toBe(2);
   });
@@ -4626,6 +4873,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
       string,
       unknown
     >;
+
     expect(fake.calls[0]?.params).toMatchObject({
       filename: "a.png",
       deployment: {
@@ -4655,18 +4903,27 @@ describe("浏览器会话读/动作/媒体工具", () => {
     });
     // 不给：用部署值（天花板本身）。
     await tool.execute({ url: SAMPLE_URL }, exec);
+
     expect(fake.calls[0]?.params).toMatchObject({ maxBytes: 5000 });
+
     // 给得比天花板小：原值，不抬到天花板上。
     await tool.execute({ url: SAMPLE_URL, maxBytes: 1234 }, exec);
+
     expect(fake.calls[1]?.params).toMatchObject({ maxBytes: 1234 });
+
     // 给得比天花板大：夹到天花板。
     await tool.execute({ url: SAMPLE_URL, maxBytes: 999_999_999 }, exec);
+
     expect(fake.calls[2]?.params).toMatchObject({ maxBytes: 5000 });
+
     // 0 与负数不是「夹成 1」：原样透传，由 Python 的 _max_bytes 报 BAD_ARGS ——
     // 静默改成一次合法下载等于把明确的参数错误藏起来。
     await tool.execute({ url: SAMPLE_URL, maxBytes: 0 }, exec);
+
     expect(fake.calls[3]?.params).toMatchObject({ maxBytes: 0 });
+
     await tool.execute({ url: SAMPLE_URL, maxBytes: -5 }, exec);
+
     expect(fake.calls[4]?.params).toMatchObject({ maxBytes: -5 });
   });
 
@@ -4689,6 +4946,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
       notice: string;
       metadata: { nested: { items: unknown[] }; bad: unknown };
     };
+
     expect(result.notice).toContain("n");
     expect(result.metadata.nested.items).toStrictEqual([1, true, null]);
     expect(result.metadata.bad).toBeNull();
@@ -4716,24 +4974,29 @@ describe("浏览器会话读/动作/媒体工具", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(missing.execute({ sessionId: "s1" }, exec)).rejects.toThrow(
       /missing a string field: content/u,
     );
+
     const badBool = createSessionReadTool({
       sidecar: fakeSidecar({ url: SAMPLE_URL, title: "T", content: "x", truncated: "no" }).client,
       settings: SETTINGS,
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(badBool.execute({ sessionId: "s1" }, exec)).rejects.toThrow(
       /missing a boolean field: truncated/u,
     );
+
     const notObject = createSessionReadTool({
       sidecar: fakeSidecar("nope").client,
       settings: SETTINGS,
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(notObject.execute({ sessionId: "s1" }, exec)).rejects.toMatchObject({
       code: "SIDECAR_REQUEST_FAILED",
     });
@@ -4752,6 +5015,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(tool.execute({ sessionId: "s1" }, exec)).rejects.toThrow(
       /^NO_SUCH_SESSION: no such session: s1$/u,
     );
@@ -4770,6 +5034,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
       finalUrl: SAMPLE_URL,
       title: "T",
     };
+
     expect(
       (
         tool.output.render({ sessionId: "s1", actions: [] }, view) as {
@@ -4793,6 +5058,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(bad.execute({ sessionId: "s1", actions: [] }, exec)).rejects.toThrow(
       /missing an integer field: completed/u,
     );
@@ -4819,6 +5085,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
       { url: SAMPLE_URL, headers, cookies, timeoutSeconds: 9 },
       exec,
     )) as Record<string, unknown>;
+
     expect(fake.calls[0]?.method).toBe("document.read");
     expect(fake.calls[0]?.params).toMatchObject({
       url: SAMPLE_URL,
@@ -4834,9 +5101,11 @@ describe("浏览器会话读/动作/媒体工具", () => {
       },
     });
     expect(result).toMatchObject({ pageCount: 2, pagesRead: 2, content: "PDF BODY" });
+
     const rendered = (
       tool.output.render({ url: SAMPLE_URL }, result as never) as { text: string }[]
     )[0]?.text;
+
     expect(rendered).toContain("PDF BODY");
     expect(rendered).toContain("2");
     expect(tool.presentCall?.({ url: SAMPLE_URL })).toStrictEqual({
@@ -4865,18 +5134,23 @@ describe("浏览器会话读/动作/媒体工具", () => {
       { url: SAMPLE_URL, maxBytes: 999_999, maxPages: 99, maxOutputChars: 999_999 },
       exec,
     );
+
     expect(fake.calls[0]?.params).toMatchObject({
       maxBytes: 5000,
       maxPages: 3,
       maxOutputChars: SETTINGS.maxOutputBytes,
     });
+
     await tool.execute({ url: SAMPLE_URL, maxBytes: 1234, maxPages: 1, maxOutputChars: 100 }, exec);
+
     expect(fake.calls[1]?.params).toMatchObject({
       maxBytes: 1234,
       maxPages: 1,
       maxOutputChars: 100,
     });
+
     await tool.execute({ url: SAMPLE_URL, maxBytes: 0, maxPages: -1, maxOutputChars: 0 }, exec);
+
     expect(fake.calls[2]?.params).toMatchObject({ maxBytes: 0, maxPages: -1, maxOutputChars: 0 });
   });
 
@@ -4887,6 +5161,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(tool.execute({ url: SAMPLE_URL }, exec)).rejects.toThrow(
       /missing an integer field: pageCount/u,
     );
@@ -4907,6 +5182,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
         startCrawlJob: fakeJobStarter,
         answer: fakeAnswer,
       });
+
       await expect(tool.execute({ url: SAMPLE_URL }, exec)).rejects.toMatchObject({
         code: "SIDECAR_REQUEST_FAILED",
       });
@@ -4930,6 +5206,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
       answer: fakeAnswer,
     });
     const capped = (await tool.execute({ url: SAMPLE_URL }, exec)) as Record<string, unknown>;
+
     expect(capped["truncated"]).toBe(true);
     expect(String(capped["content"]).length).toBeLessThanOrEqual(10);
     expect(tool.output.presentationMeta?.({ url: SAMPLE_URL }, capped as never)).toStrictEqual({
@@ -4958,6 +5235,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
       answer: fakeAnswer,
     });
     const result = (await second.execute({ url: SAMPLE_URL }, exec)) as Record<string, unknown>;
+
     expect(result["truncated"]).toBe(true);
   });
 
@@ -4976,6 +5254,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
       answer: fakeAnswer,
     });
     await tool.execute({ url: SAMPLE_URL }, exec);
+
     expect(empty.calls[0]?.params).toMatchObject({
       filename: "",
       maxBytes: SETTINGS.downloadMaxBytes,
@@ -4984,12 +5263,14 @@ describe("浏览器会话读/动作/媒体工具", () => {
       impersonate: "",
       useBrowser: false,
     });
+
     const view = { path: "/tmp/x", bytes: 1, sha256: "s", contentType: "", status: 200 };
     const rendered = (
       tool.output.render({ url: SAMPLE_URL }, view) as {
         text: string;
       }[]
     )[0]?.text;
+
     expect(rendered).toContain("(unknown)");
     // 存下来的文件是用户在文件管理器里打开的成品，不是喂回模型的正文：回执必须点出交付
     // 路径（present），否则模型把它当一条日志读完就算完，用户永远找不到那个文件。
@@ -5013,6 +5294,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(bad.execute({ url: SAMPLE_URL }, exec)).rejects.toThrow(
       /missing a string field: contentType/u,
     );
@@ -5025,6 +5307,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     await expect(noAttachment.execute({ sessionId: "s1" }, exec)).rejects.toMatchObject({
       code: "ATTACHMENT_UNAVAILABLE",
     });
@@ -5038,6 +5321,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
         saveImage: async () => ({ attachmentId: "a" }),
       },
     });
+
     await expect(badType.execute({ sessionId: "s1" }, exec)).rejects.toMatchObject({
       code: "SIDECAR_REQUEST_FAILED",
     });
@@ -5065,6 +5349,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
     const result = (await tool.execute({ sessionId: "s1", imageType: "jpeg" }, exec)) as {
       attachment: unknown;
     };
+
     expect(saved).toStrictEqual(["screenshot.jpg"]);
     expect(
       (
@@ -5108,6 +5393,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
         },
       },
     });
+
     await expect(tool.execute({ sessionId: "s1" }, exec)).rejects.toMatchObject({
       code: "SIDECAR_REQUEST_FAILED",
     });
@@ -5132,6 +5418,7 @@ describe("浏览器会话读/动作/媒体工具", () => {
         },
       },
     });
+
     await expect(emptyTool.execute({ sessionId: "s1" }, exec)).rejects.toMatchObject({
       code: "SIDECAR_REQUEST_FAILED",
     });
@@ -5162,9 +5449,12 @@ describe("浏览器会话读/动作/媒体工具", () => {
     const result = (await tool.execute({ sessionId: "s1", imageType: "png" }, exec)) as {
       attachment: unknown;
     };
+
     expect(saved).toStrictEqual([{ bytes: 5, mediaType: "image/png" }]);
     expect(JSON.stringify(result.attachment)).toContain("a1");
+
     const blocks = tool.output.render({}, result as never) as { type: string }[];
+
     expect(blocks[0]?.type).toBe("image");
   });
 
@@ -5195,24 +5485,40 @@ describe("浏览器会话读/动作/媒体工具", () => {
     // 外层帧按 settings.timeoutMs 到期，而超时按设计拆进程：模型给得比它大时，
     // 一次点击或截图超时会换成全部浏览器会话陪葬，所以只许往下调。
     await act.execute({ sessionId: "s1", actions: [] }, exec);
+
     expect(actFake.calls[0]?.params).toMatchObject({ timeoutMs: 4000 });
+
     await act.execute({ sessionId: "s1", actions: [], timeoutMs: 1234 }, exec);
+
     expect(actFake.calls[1]?.params).toMatchObject({ timeoutMs: 1234 });
+
     await act.execute({ sessionId: "s1", actions: [], timeoutMs: 60_000 }, exec);
+
     expect(actFake.calls[2]?.params).toMatchObject({ timeoutMs: 4000 });
+
     // 0 与负数不在这一层改写：由 Python 的 _positive_int 报 BAD_ARGS。
     await act.execute({ sessionId: "s1", actions: [], timeoutMs: 0 }, exec);
+
     expect(actFake.calls[3]?.params).toMatchObject({ timeoutMs: 0 });
+
     await act.execute({ sessionId: "s1", actions: [], timeoutMs: -5 }, exec);
+
     expect(actFake.calls[4]?.params).toMatchObject({ timeoutMs: -5 });
 
     await shot.execute({ sessionId: "s1" }, exec);
+
     expect(shotFake.calls[0]?.params).toMatchObject({ timeoutMs: 4000 });
+
     await shot.execute({ sessionId: "s1", timeoutMs: 1234 }, exec);
+
     expect(shotFake.calls[1]?.params).toMatchObject({ timeoutMs: 1234 });
+
     await shot.execute({ sessionId: "s1", timeoutMs: 60_000 }, exec);
+
     expect(shotFake.calls[2]?.params).toMatchObject({ timeoutMs: 4000 });
+
     await shot.execute({ sessionId: "s1", timeoutMs: -5 }, exec);
+
     expect(shotFake.calls[3]?.params).toMatchObject({ timeoutMs: -5 });
   });
 });
@@ -5231,6 +5537,7 @@ describe("scrapling_crawl", () => {
       jobId: string;
       maxPages: number;
     };
+
     expect(result.jobId).toBe("job-1");
     expect(result.maxPages).toBe(3);
     // crawlId 是 Python 侧内部句柄：作业异步调度，execute 返回时它还不存在，所以绝不能
@@ -5311,6 +5618,7 @@ describe("scrapling_crawl", () => {
       },
       sessionExec(),
     );
+
     expect(runParams).toMatchObject({
       mode: "feed",
       feedType: "xml",
@@ -5362,6 +5670,7 @@ describe("scrapling_crawl", () => {
       },
       exec,
     );
+
     expect(fake.calls[0]?.params).toMatchObject({
       cssSelector: "main",
       mainContentOnly: false,
@@ -5393,6 +5702,7 @@ describe("scrapling_crawl", () => {
       answer: fakeAnswer,
     });
     await tool.execute({ url: SAMPLE_URL }, { signal: new AbortController().signal } as never);
+
     expect(appended.some((line) => line.includes("PAGE-BODY"))).toBe(true);
   });
 
@@ -5406,6 +5716,7 @@ describe("scrapling_crawl", () => {
     });
     const exec = { signal: new AbortController().signal } as never;
     const result = (await tool.execute({ url: SAMPLE_URL }, exec)) as { maxPages: number };
+
     expect(result.maxPages).toBe(20);
   });
 
@@ -5421,6 +5732,7 @@ describe("scrapling_crawl", () => {
     const result = (await tool.execute({ url: SAMPLE_URL, maxPages: 50 }, exec)) as {
       maxPages: number;
     };
+
     expect(result.maxPages).toBe(5);
   });
 
@@ -5438,6 +5750,7 @@ describe("scrapling_crawl", () => {
     const result = (await tool.execute({ url: SAMPLE_URL, maxPages: 0 }, exec)) as {
       maxPages: number;
     };
+
     expect(result.maxPages).toBe(0);
   });
 
@@ -5455,6 +5768,7 @@ describe("scrapling_crawl", () => {
         answer: fakeAnswer,
       });
       const exec = { signal: new AbortController().signal } as never;
+
       await expect(
         tool.execute({ url: SAMPLE_URL, maxPages: invalid }, exec),
       ).rejects.toBeInstanceOf(ToolArgsError);
@@ -5474,6 +5788,7 @@ describe("scrapling_crawl", () => {
       { jobId: SAMPLE_JOB_ID, url: SAMPLE_URL, maxPages: 20 },
     );
     const text = JSON.stringify(blocks);
+
     expect(text).toContain(SAMPLE_JOB_ID);
     expect(text).toContain("job_output");
     // 输出里不该再出现那个内部句柄的名头，更不该出现它后面空着的半截文案。
@@ -5487,6 +5802,7 @@ describe("scrapling_crawl", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     expect(tool.isConcurrencySafe?.({ url: SAMPLE_URL })).toBe(false);
     expect(tool.presentCall?.({ url: SAMPLE_URL })).toStrictEqual({
       card: "generic",
@@ -5542,6 +5858,7 @@ describe("scrapling_crawl", () => {
       answer: fakeAnswer,
     });
     await tool.execute({ url: SAMPLE_URL, maxPages: 2 }, sessionExec());
+
     expect(since).toStrictEqual([0, 1]);
     expect(appended).toHaveLength(2);
     expect(appended[1]).toContain("#2");
@@ -5588,6 +5905,7 @@ describe("scrapling_crawl", () => {
     await tool.execute({ url: SAMPLE_URL, maxPages: 5 }, {
       signal: new AbortController().signal,
     } as never);
+
     expect(statusCalls).toBe(2);
     expect(progress.at(-1)).toBe(PAGE_PROGRESS);
   });
@@ -5607,6 +5925,7 @@ describe("结果侧投影（结果行读的就是这几个键）", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     expect(
       extract.output.presentationMeta?.({}, { count: 2, truncated: false, matches: [] }),
     ).toStrictEqual({ count: 2 });
@@ -5617,6 +5936,7 @@ describe("结果侧投影（结果行读的就是这几个键）", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     expect(
       open.output.presentationMeta?.(
         {},
@@ -5632,6 +5952,7 @@ describe("结果侧投影（结果行读的就是这几个键）", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     expect(
       list.output.presentationMeta?.(
         {},
@@ -5650,6 +5971,7 @@ describe("结果侧投影（结果行读的就是这几个键）", () => {
       startCrawlJob: fakeJobStarter,
       answer: fakeAnswer,
     });
+
     expect(
       crawl.output.presentationMeta?.({}, { jobId: SAMPLE_JOB_ID, url: SAMPLE_URL, maxPages: 2 }),
     ).toStrictEqual({ jobId: SAMPLE_JOB_ID });
@@ -5672,6 +5994,7 @@ describe("结果侧投影（结果行读的就是这几个键）", () => {
       const blocks = list.output.render({}, { sessions: [row] });
       return blocks[0]?.type === "text" ? blocks[0].text : "";
     };
+
     expect(rendered({ sessionId: "s1", sessionType: "static", createdAt: "t", alive: true })).toBe(
       "s1 (static) opened t · alive",
     );
@@ -5718,6 +6041,7 @@ describe("取消信号的合成", () => {
     });
     const exec = { signal: new AbortController().signal } as never;
     await tool.execute({ url: SAMPLE_URL, maxPages: 1 }, exec);
+
     // 假 sidecar 不真的中止，只记录信号状态 —— 断言的是「合成后的信号已中止」。
     expect(seen[0]?.aborted).toBe(true);
   });
@@ -5753,6 +6077,7 @@ describe("取消信号的合成", () => {
     await tool.execute({ url: SAMPLE_URL, maxPages: 1 }, {
       signal: execController.signal,
     } as never);
+
     expect(seen[0]?.aborted).toBe(true);
   });
 });
@@ -5801,6 +6126,7 @@ describe("爬虫报错的传播", () => {
     await tool.execute({ url: SAMPLE_URL, maxPages: 1 }, {
       signal: new AbortController().signal,
     } as never);
+
     expect(String(caught)).toContain("selector blew up");
   });
 
@@ -5840,6 +6166,7 @@ describe("爬虫报错的传播", () => {
       signal: new AbortController().signal,
     } as never);
     const text = notes.join("\n");
+
     expect(text).toContain("runtime budget");
     expect(text).toContain(PAGE_PROGRESS);
   });
@@ -5882,6 +6209,7 @@ describe("爬虫报错的传播", () => {
       signal: new AbortController().signal,
     } as never);
     const notices = lines.filter((line) => line.startsWith("crawl notice:"));
+
     expect(notices).toStrictEqual([
       "crawl notice: shopify mode: response is not a store JSON; recorded the page as text",
     ]);
@@ -5916,6 +6244,7 @@ describe("爬虫报错的传播", () => {
     await tool.execute({ url: SAMPLE_URL, maxPages: 2 }, {
       signal: new AbortController().signal,
     } as never);
+
     expect(lines.some((line) => line.startsWith("crawl notice:"))).toBe(false);
   });
 
@@ -5957,6 +6286,7 @@ describe("爬虫报错的传播", () => {
     await tool.execute({ url: SAMPLE_URL, maxPages: 1 }, {
       signal: new AbortController().signal,
     } as never);
+
     expect(methods).toStrictEqual(["crawl.run", "crawl.status", CRAWL_STOP]);
     expect(String(caught)).toContain("aborted");
   });
@@ -5997,6 +6327,7 @@ describe("爬虫报错的传播", () => {
     await tool.execute({ url: SAMPLE_URL, maxPages: 1 }, {
       signal: new AbortController().signal,
     } as never);
+
     expect(String(caught)).toContain("status poll failed");
   });
 });
@@ -6039,6 +6370,7 @@ describe("结果投影补全（schema 里声明的面必须在文本里看得见
         matches: [{ tag: "a", text: "x", html: '<a href="/x">x</a>' }],
       },
     ) as { text: string }[];
+
     expect(rendered[0]?.text).toContain('html: <a href="/x">x</a>');
   });
 
@@ -6059,7 +6391,9 @@ describe("结果投影补全（schema 里声明的面必须在文本里看得见
         rows: [],
       },
     ) as { text: string }[];
+
     expect(empty[0]?.text).toBe(MESSAGES.zh.outputNoRows);
+
     const filled = tool.output.render(
       { html: "x", fields: {} },
       {
@@ -6069,6 +6403,7 @@ describe("结果投影补全（schema 里声明的面必须在文本里看得见
         rows: [{ name: "Ada" }],
       },
     ) as { text: string }[];
+
     expect(filled[0]?.text).toContain('{"name":"Ada"}');
   });
 
@@ -6103,6 +6438,7 @@ describe("结果投影补全（schema 里声明的面必须在文本里看得见
       },
     ) as { text: string }[];
     const text = rendered[0]?.text ?? "";
+
     expect(text).toContain('attributes: {"href":"/x"}');
     expect(text).toContain("full css: html > body > a");
     expect(text).toContain('ancestors: <body> {"class":"page"} < <html>');
@@ -6126,6 +6462,7 @@ describe("结果投影补全（schema 里声明的面必须在文本里看得见
         nextCandidates: [],
       },
     ) as { text: string }[];
+
     // links 只有 limit 一个旋钮：提示不能提 maxContentChars（它没有那个参数）。
     expect(rendered[0]?.text).toContain("链接被截断");
     expect(rendered[0]?.text).toContain("limit");
@@ -6152,6 +6489,7 @@ describe("结果投影补全（schema 里声明的面必须在文本里看得见
         xhr: [],
       },
     ) as { text: string }[];
+
     expect(rendered[0]?.text).toContain(MESSAGES.zh.outputXhrNone);
   });
 
@@ -6182,6 +6520,7 @@ describe("结果投影补全（schema 里声明的面必须在文本里看得见
       },
     ) as { text: string }[];
     const text = rendered[0]?.text ?? "";
+
     expect(text).toContain("[id 7] GET https://api.test/x (HTTP 200, 12B, xhr)");
     expect(text).toContain('headers: {"content-type":"application/json"}');
   });
@@ -6190,6 +6529,7 @@ describe("结果投影补全（schema 里声明的面必须在文本里看得见
 describe("sidecar 失败的归一（模型可见文案带码、且不重复加码）", () => {
   it("非 SidecarError 原样上抛：别把宿主/进程错译成 sidecar 码", async () => {
     const tool = throwingFetchTool(new Error("boom"));
+
     await expect(
       tool.execute({ url: SAMPLE_URL }, { signal: new AbortController().signal } as never),
     ).rejects.toThrow("boom");
@@ -6200,12 +6540,15 @@ describe("sidecar 失败的归一（模型可见文案带码、且不重复加�
     const tool = throwingFetchTool(new SidecarError("BAD_ARGS", ALREADY_PREFIXED));
     const error = await tool
       .execute({ url: SAMPLE_URL }, { signal: new AbortController().signal } as never)
+      // 第一臂故意 throw，让「本该拒绝却兑现」当场判红；`.catch` 会把这处判红吞成通过。
+      // oxlint-disable-next-line promise/prefer-catch -- 保留断言失败的可观测性
       .then(
         () => {
           throw new Error("应当抛错");
         },
         (error_: unknown) => error_ as Error,
       );
+
     expect(error.message).toBe(ALREADY_PREFIXED);
   });
 
@@ -6213,12 +6556,15 @@ describe("sidecar 失败的归一（模型可见文案带码、且不重复加�
     const tool = throwingFetchTool(new SidecarError("BAD_ARGS", "too many pages"));
     const error = await tool
       .execute({ url: SAMPLE_URL }, { signal: new AbortController().signal } as never)
+      // 第一臂故意 throw，让「本该拒绝却兑现」当场判红；`.catch` 会把这处判红吞成通过。
+      // oxlint-disable-next-line promise/prefer-catch -- 保留断言失败的可观测性
       .then(
         () => {
           throw new Error("应当抛错");
         },
         (error_: unknown) => error_ as Error,
       );
+
     expect(error.message).toBe("BAD_ARGS: too many pages");
   });
 });
@@ -6233,10 +6579,13 @@ describe("anySignal / drainCrawl 的边界", () => {
     const job = new AbortController();
     const before = listenerCountOf(turn.signal);
     const merged = anySignal([turn.signal, job.signal]);
+
     expect(merged.aborted).toBe(false);
     // AbortSignal.any 以弱引用登记源信号，不往源信号上挂普通监听。
     expect(listenerCountOf(turn.signal)).toBe(before);
+
     job.abort();
+
     expect(merged.aborted).toBe(true);
   });
 
@@ -6253,6 +6602,7 @@ describe("anySignal / drainCrawl 的边界", () => {
       progress: (): void => undefined,
       signal: new AbortController().signal,
     };
+
     await expect(drainCrawl(sidecar as never, "c1", sink, sink.signal, 0)).rejects.toThrow(
       /more=true without new pages or rows/u,
     );
@@ -6281,6 +6631,7 @@ describe("anySignal / drainCrawl 的边界", () => {
       },
       signal: new AbortController().signal,
     };
+
     await expect(drainCrawl(sidecar as never, "c1", sink, sink.signal, 0)).resolves.toBe(1);
     expect(appended).toStrictEqual(['- {"title":"A"}\n']);
     expect(progress.at(-1)).toBe(PAGE_PROGRESS);
@@ -6296,6 +6647,7 @@ describe("anySignal / drainCrawl 的边界", () => {
       },
       signal: new AbortController().signal,
     };
+
     await expect(drainCrawl(sidecar as never, "c1", sink, sink.signal, 0)).resolves.toBe(0);
     expect(progress.at(-1)).toBe("0 page(s) crawled");
   });
@@ -6315,6 +6667,7 @@ describe("anySignal / drainCrawl 的边界", () => {
       progress: (): void => undefined,
       signal: new AbortController().signal,
     };
+
     await expect(drainCrawl(sidecar as never, "c1", sink, sink.signal, 0)).resolves.toBe(1);
   });
 });

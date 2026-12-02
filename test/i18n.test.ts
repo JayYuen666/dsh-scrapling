@@ -218,8 +218,10 @@ describe("英文装配：工具说明与参数说明里零汉字", () => {
     let total = 0;
     for (const [name, build] of BUILDERS) {
       const tool = build(deps);
+
       expect(tool.name, "工厂交回的工具名对不上").toBe(name);
       expect(tool.description, `${name} 的工具描述残留中文`).not.toMatch(HAN);
+
       // 传整份 schema（而不是它的 properties 那张表）：摊平函数按 `properties`/`items` 这些
       // 关键字往下走，直接把属性表喂进去会一条都收不到，判据静默空转。
       const descriptions = collectDescriptions(tool.parameters);
@@ -231,6 +233,7 @@ describe("英文装配：工具说明与参数说明里零汉字", () => {
         expect(text, `${name} 的参数说明残留中文`).not.toMatch(HAN);
       }
     }
+
     expect(empty, "没有参数说明的工具与期望表对不上").toStrictEqual(WITHOUT_PARAMETERS);
     // 全局下限：20 个工具的参数说明合起来是几百条，跌到两位数说明摊平函数又没走到。
     expect(total, "摊平到的参数说明太少，说明遍历没走到底").toBeGreaterThan(150);
@@ -244,6 +247,7 @@ describe("英文装配：工具说明与参数说明里零汉字", () => {
         properties?: Record<string, { enum?: string[]; description?: string }>;
       }
     ).properties?.["sessionType"];
+
     expect(sessionType?.enum, "没有浏览器时只该剩 static 一档").toStrictEqual(["static"]);
     expect(sessionType?.description ?? "").not.toMatch(HAN);
   });
@@ -256,7 +260,9 @@ describe("英文装配：工具说明与参数说明里零汉字", () => {
     // 这几枚只在 allowWriteMethods 为真时进参数表；它们漏翻与否决定「开关一开就露出中文」。
     for (const key of ["method", "body", "form", "json"]) {
       expect(Object.keys(properties), `开放写方法后参数表里缺 ${key}`).toContain(key);
+
       const text = (properties[key] as { description?: string }).description ?? "";
+
       expect(text, `${key} 的参数说明残留中文`).not.toMatch(HAN);
     }
   });
@@ -286,17 +292,21 @@ describe("英文装配：system prompt 的指引段", () => {
   it("十六段全开时每行都是英文，且真的一行一段", () => {
     const text = guidanceFor(ALL_ON, () => true, MESSAGES.en);
     const lines = text.split("\n");
+
     expect(lines, "全开时该有十六条指引").toHaveLength(16);
+
     for (const line of lines) {
       expect(line, "英文指引行残留中文").not.toMatch(HAN);
       expect(line.startsWith("- "), "指引行没以列表符号开头").toBe(true);
     }
+
     // 反向钉子：中文那一份必须仍是中文，否则上面那条可能因为两份都空而通过。
     expect(guidanceFor(ALL_ON, () => true, MESSAGES.zh)).toMatch(HAN);
   });
 
   it("工具不可见时对应行消失（判据落在那张表上，不是文案表）", () => {
     const onlyFetch = guidanceFor(ALL_ON, (tool) => tool === "scrapling_fetch", MESSAGES.en);
+
     expect(onlyFetch).toContain("scrapling_fetch");
     expect(onlyFetch.split("\n")).toHaveLength(1);
   });
@@ -305,12 +315,14 @@ describe("英文装配：system prompt 的指引段", () => {
 describe("文案缺省与回落", () => {
   it("deps 不带 messages 时按中文（改造前的行为不变）", () => {
     const { messages: _omitted, ...rest } = depsOf(MESSAGES.en, true);
+
     expect(messagesOf(rest)).toBe(MESSAGES.zh);
     expect(createFetchTool(rest).description).toMatch(HAN);
   });
 
   it("带上英文时 description 与字典逐字一致（不是另一份手抄文案）", () => {
     const deps = depsOf(MESSAGES.en, true);
+
     expect(createFetchTool(deps).description).toBe(MESSAGES.en.fetchToolDescription);
     expect(createExtractTool(deps).description).toBe(MESSAGES.en.extractToolDescription);
   });
@@ -318,6 +330,7 @@ describe("文案缺省与回落", () => {
   it("带占位符的文案在英文下真被填过（不是留着 {keys} 的模板）", () => {
     // 会话开单的 static 档忽略提示是唯一一条带插值的模型可见拒绝理由。
     const rendered = format(MESSAGES.en.staticSessionIgnores, { keys: "useragent, locale" });
+
     expect(rendered).toContain("useragent, locale");
     expect(rendered).not.toContain("{keys}");
     expect(rendered).not.toMatch(HAN);

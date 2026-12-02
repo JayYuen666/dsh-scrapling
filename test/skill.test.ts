@@ -68,6 +68,7 @@ describe("registerGuidanceSkill（指引全文注册成虚拟 skill）", () => {
     } catch (error) {
       threw = error;
     }
+
     expect(threw, "缺服务不该抛：它是可选依赖，不进 inject 表").toBeUndefined();
     expect(registered).toBe(false);
   });
@@ -75,6 +76,7 @@ describe("registerGuidanceSkill（指引全文注册成虚拟 skill）", () => {
   it("服务在时用本包的名字与调用点给的说明、正文调一次 register", () => {
     const recorded: Recorded[] = [];
     const ok = registerGuidanceSkill(fakeSkills(recorded), "指引全文", "目录那行说明");
+
     expect(ok).toBe(true);
     expect(recorded, "每次装配只注册一次").toHaveLength(1);
     expect(recorded[0]).toStrictEqual({
@@ -92,6 +94,7 @@ describe("registerGuidanceSkill（指引全文注册成虚拟 skill）", () => {
 
   it("正文为空时不注册（一个工具都没注册的降级装配）", () => {
     const recorded: Recorded[] = [];
+
     expect(registerGuidanceSkill(fakeSkills(recorded), "", "目录那行说明")).toBe(false);
     expect(recorded, "空 skill 只会让模型目录里多一条点开什么都没有的条目").toStrictEqual([]);
   });
@@ -132,20 +135,22 @@ describe("registerGuidanceSkill（指引全文注册成虚拟 skill）", () => {
         execute()();
       },
     };
+
     expect(registerGuidanceSkill(ctx, "正文", "说明")).toBe(true);
     expect(labels).toStrictEqual([`registerSkill(${JSON.stringify(SKILL_NAME)})`]);
     expect(disposed, "交给 fiber 的那枚 disposer 就是宿主 register 交回的那一枚").toHaveLength(1);
   });
 
   it("取服务本身抛错时也不抛，只回 false", () => {
-    // shared 的 `registerSkill` 把 `register` 与 `effect` 各包了 try/catch，但**取服务这一步
-    // 在它之外**：装配期 `ctx.get` 打在正在卸载的 fiber 上会抛。穿出去的后果不是少一枚
-    // skill，而是整条 apply 落 failed、插件装不上。
+    // 装配期 `ctx.get` 打在正在卸载的 fiber 上会抛。穿出去的后果不是少一枚 skill，而是
+    // 整条 apply 落 failed、插件装不上。接住它的是 shared 0.3.3 的 `registerSkill`（`ctx.get`
+    // 在它自己的 try 里）；本仓的 `registerGuidanceSkill` 只是转发，不再多包一层 catch。
     const ctx = {
       get: (): unknown => {
         throw new Error("service is being disposed");
       },
     };
+
     expect(registerGuidanceSkill(ctx, "正文", "说明")).toBe(false);
   });
 });
