@@ -51,6 +51,7 @@ describe.each(ARTIFACTS)("$file 与当前源码同步", ({ file, build }) => {
 
   it.skipIf(!existsSync(target))("存在时与内存构建逐字节一致", async () => {
     const generated = await build();
+
     expect(artifactDrift(generated, readFileSync(target, "utf8"), file)).toBeNull();
   });
 });
@@ -110,21 +111,26 @@ describe("client.js 的 ModuleLoader 外壳", () => {
     const { name } = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as {
       name: string;
     };
+
     expect(loadClientModule(code).id).toBe(name);
   });
 
   it("结果行样式通过 meta.stylesheets 注册，入口不再手动插入 style", async () => {
     const registration = loadClientModule(await buildClient());
     const sheets = registration.meta?.().stylesheets;
+
     expect(Object.keys(sheets ?? {})).toStrictEqual(["client.css"]);
     expect(sheets?.["client.css"]?.text()).toContain(".dsh-scrapling-page");
+
     const entry = readFileSync(path.join(root, "src", "client-entry.ts"), "utf8");
+
     expect(entry).not.toMatch(/createElement\(["']style["']\)/u);
     expect(entry).not.toContain("installStyle");
   });
 
   it("factory 体的第一条语句是严格模式指令（被包进 外壳 后放回原位）", async () => {
     const code = await buildClient();
+
     expect(code).toMatch(/factory: \(require\) => \{\n\s*['"]use strict['"];/u);
   });
 
@@ -134,6 +140,7 @@ describe("client.js 的 ModuleLoader 外壳", () => {
       code.matchAll(/require\((?<quote>["'`])(?<spec>.*?)\k<quote>\)/gu),
       (match) => match.groups?.["spec"] ?? "",
     );
+
     // shared 的客户端行由 patch 的固定 id 供应行提供（唯一外置的 shared 子路径）；
     // 0.3.0 前读取器从 shared/lib/typert-client 取用时该子路径会被内联（宿主模块表只
     // 物化供应行声明的 /client，外置它会让 require 落空、整卡不激活）；旧子路径删除后
@@ -161,6 +168,7 @@ describe("client.js 的 ModuleLoader 外壳", () => {
   it("用假 require 执行 factory 后，exports 上是可运行的 apply 与宿主装配清单 inject", async () => {
     const code = await buildClient();
     const exports = loadClientModule(code).factory(() => stubModule());
+
     // 导出名清单按 src/client-entry.ts 当场实测独立写死：产物少导出一位，宿主按名字取就拿到 undefined。
     expect(Object.keys(exports).toSorted()).toStrictEqual([
       "ROW_TOOLS",
@@ -172,10 +180,12 @@ describe("client.js 的 ModuleLoader 外壳", () => {
       "toolRowTone",
     ]);
     expect(exports["apply"]).toBeTypeOf("function");
+
     // inject 是宿主用来装配注入的清单（src/client-entry.ts 里的字面量），不是函数。
     // 先按可迭代对象取出来再比：factory 在 node:vm 的新上下文里跑，产出的数组不是本上下文的
     // Array 实例，直接 toStrictEqual 会因为「不是同一个类」判不等，而值本身逐位相同。
     const inject = exports["inject"] as Iterable<unknown>;
+
     expect([...inject]).toStrictEqual(["slots", "configForms", "locale"]);
   });
 });

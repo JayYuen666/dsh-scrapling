@@ -105,6 +105,7 @@ describe("门禁脚本", () => {
     );
     for (const entry of entries) {
       const output = outputOf(entry.result);
+
       expect(output).not.toBe("");
       expect(output).toContain(entry.item.marker);
     }
@@ -124,16 +125,29 @@ describe("门禁脚本", () => {
       'const notArray = mod.shippedFiles({ files: "py/adapters.py" });',
       'const glob = mod.shippedFiles({ files: ["py/*.py"] });',
       "const noFloor = mod.floorFromScripts({ scripts: {} });",
-      'const floor = mod.floorFromScripts({ scripts: { "coverage:floor": "x --fail-under=75 && node coverage-floor.mjs" } });',
-      jsonBody("{ ok, notArray, glob, noFloor, floor }"),
+      'const floor = mod.floorFromScripts({ scripts: { "coverage:floor": "x --fail-under=100 && node coverage-floor.mjs" } });',
+      "const totalOk = mod.totalFailureOf({ totals: { percent_covered: 100 } });",
+      "const totalBad = mod.totalFailureOf({ totals: { percent_covered: 99.99 } });",
+      "const totalMissing = mod.totalFailureOf({ totals: {} });",
+      'const perFileOk = mod.failuresOf(["py/a.py"], new Map([["py/a.py", { summary: { percent_covered: 100 } }]]));',
+      'const perFileBad = mod.failuresOf(["py/a.py"], new Map([["py/a.py", { summary: { percent_covered: 99.99 } }]]));',
+      jsonBody(
+        "{ ok, notArray, glob, noFloor, floor, totalOk, totalBad, totalMissing, perFileOk, perFileBad }",
+      ),
     ].join(NEWLINE);
     const result = await evalModule(COVERAGE_FLOOR, body);
     const payload = JSON.parse(result.stdout.trim()) as Record<string, unknown>;
+
     expect(payload["ok"]).toStrictEqual(["py/adapters.py"]);
     expect(payload["notArray"]).toBeNull();
     expect(payload["glob"]).toBeNull();
     expect(payload["noFloor"]).toBeNull();
-    expect(payload["floor"]).toBe(75);
+    expect(payload["floor"]).toBe(100);
+    expect(payload["totalOk"]).toBeNull();
+    expect(payload["totalBad"]).toContain("99.99% < 100%");
+    expect(payload["totalMissing"]).toContain("?% < 100%");
+    expect(payload["perFileOk"]).toStrictEqual([]);
+    expect(payload["perFileBad"]).toStrictEqual(["py/a.py: 99.99% < 100%"]);
     expect(result.stderr).toContain("不是数组");
     expect(result.stderr).toContain("不是字面文件名");
   });
@@ -141,6 +155,7 @@ describe("门禁脚本", () => {
   it("coverage-floor 能点出磁盘上有、files 里没登记的 py 源文件", async () => {
     const result = await evalModule(COVERAGE_FLOOR, jsonBody("mod.missingFromFiles([])"));
     const missing = JSON.parse(result.stdout.trim()) as string[];
+
     expect(missing).toContain("py/bridge.py");
     expect(missing.length).toBeGreaterThan(0);
   });
@@ -156,6 +171,7 @@ describe("门禁脚本", () => {
     ].join(NEWLINE);
     const result = await evalModule(FACE_PY, body);
     const payload = JSON.parse(result.stdout.trim()) as Record<string, unknown>;
+
     expect(payload["dirOk"]).toBe(true);
     expect(payload["fileNo"]).toBe(false);
     expect(payload["missing"]).toBe(false);
@@ -169,6 +185,7 @@ describe("门禁脚本", () => {
     writeFileSync(path.join(dir, "tests", "c.py"), "");
     const expression = ["mod.countPy(", JSON.stringify(dir), ")"].join("");
     const result = await evalModule(FACE_PY, jsonBody(expression));
+
     expect(JSON.parse(result.stdout.trim())).toBe(2);
   });
 });
@@ -197,6 +214,7 @@ describe("eol-gate 的判据", () => {
       EOL_GATE,
       jsonBody(["mod.parseCheckAttr(", JSON.stringify(receipt), ")"].join("")),
     );
+
     expect(JSON.parse(result.stdout.trim())).toStrictEqual({
       "host.ts": "lf",
       "probe.bat": "crlf",
@@ -209,6 +227,7 @@ describe("eol-gate 的判据", () => {
       EOL_GATE,
       jsonBody(["mod.indexOffenders(", JSON.stringify(EOL_ROWS), ")"].join("")),
     );
+
     expect(JSON.parse(result.stdout.trim())).toStrictEqual([
       "i/crlf lib/runtime.ts",
       "i/mixed py/bridge.py",
@@ -226,6 +245,7 @@ describe("eol-gate 的判据", () => {
       EOL_GATE,
       jsonBody(["mod.crlfSources(", JSON.stringify(entries), ")"].join("")),
     );
+
     expect(JSON.parse(result.stdout.trim())).toStrictEqual(["src/a.ts", "py/b.py"]);
   });
 
@@ -243,6 +263,7 @@ describe("eol-gate 的判据", () => {
       EOL_GATE,
       jsonBody(["mod.missingRules(", JSON.stringify(flipped), ")"].join("")),
     );
+
     expect(JSON.parse(intactResult.stdout.trim())).toStrictEqual([]);
     expect(JSON.parse(flippedResult.stdout.trim())).toStrictEqual([mainRule]);
   });
@@ -258,13 +279,18 @@ describe("格式化工具的配置表", () => {
       properties?: Record<string, unknown>;
     };
     const known = Object.keys(schema.properties ?? {});
+
     // 空集的 schema 会让「键都在里面」变成真空通过，先要求它确实读到过一张表。
     expect(known.length).toBeGreaterThan(0);
+
     const config = oxfmtConfig;
+
     expect(Object.keys(config).toSorted()).toStrictEqual(["endOfLine", "ignorePatterns"]);
+
     for (const key of Object.keys(config)) {
       expect(known).toContain(key);
     }
+
     // 两条不变量的内容：键名对而值漂了，也要在这里红，而不是只红在格式检查上。
     expect(config.endOfLine).toBe("lf");
     expect(config.ignorePatterns).toContain("bin/**");

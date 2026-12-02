@@ -231,7 +231,7 @@ class RedisStorageSystem(StorageSystemMixin):
 
     def save(self, element: Any, identifier: str) -> None:
         from orjson import dumps
-        from scrapling.core.utils import _StorageTools
+        from scrapling.core.utils import _StorageTools  # type: ignore[attr-defined]  # 上游私有工具，契约由测试钉住
 
         payload = dumps(_StorageTools.element_to_dict(element)).decode("utf-8")
         # 不加锁：redis-py 的客户端与连接池本身线程安全，单条 SET 也没有可被撕开的中间态；

@@ -5,51 +5,15 @@ import type {
 } from "@jayyuen66/dsh-plugin-shared/config/oxlint";
 
 /**
- * 每一处「关规则」的理由。
+ * 包级 off 已清零：
+ * - `typescript/dot-notation` 用 `allowIndexSignaturePropertyAccess` 打开
+ *   （索引签名上的方括号访问是 TS4111 的要求）；
+ * - `node/no-top-level-await`、两条 `promise/prefer-await-to-*`、`promise/prefer-catch`、
+ *   `unicorn/prefer-spread` 改为命中处的行内 `oxlint-disable-next-line`，规则在其余位置仍生效。
  *
- * 正向（关了的必须有理由）由 shared 的 `assertOffsDocumented` 在配置加载时强制，缺理由
- * 就是 `pnpm lint` 直接抛；反向（记了理由的必须真的还关着）与「override 指向的文件还在」
- * 由 `test/lint-deviations.test.ts` 钉住 —— 规则被基线改掉或那处写法被修好之后，留着的
- * 理由就是一条查无实据的说明，而它读起来比缺说明更容易骗过下一个人。
- *
- * `measured` 是把那一行 `off` 删掉（让基线的档位连同它的选项一起生效）之后，`oxlint .`
- * 在该 scope 内新增的条数。重量的动作就照这句话做：删行 → 跑 `./node_modules/.bin/oxlint .`
- * → 数那条规则名的报错行 → 把行放回去。它没有自动判据（自动复核要在用例里重做一遍配置、
- * 再起一次 oxlint），所以动过 `extraOverrides` 或那几处写法之后，数字得由人重新量一次 ——
- * 它是登记那一刻的读数，不是现状。
+ * 保留空表，让 `test/lint-deviations.test.ts` 继续有稳定的导入面。
  */
-export const OFF_REASONS = {
-  "typescript/dot-notation": {
-    kind: "与已启用规则互斥",
-    measured: 16,
-    note: "16 处命中全在 src/client-entry.ts：`Record<string, unknown>` 上的属性访问被 TS 的 noPropertyAccessFromIndexSignature 强制要求方括号（TS4111），本规则却要求点号。两条规则在索引签名上无解，只能关一侧，且必须关本条 —— 换成点号就编译不过。",
-  },
-  "node/no-top-level-await": {
-    kind: "仅限特定文件",
-    measured: 1,
-    note: "只剩 cli-main.ts 一处。构建脚本迁到 build-*.mjs 后把 await 收进 async main、只在 invokedDirectly 为真时执行，顶层不再有 await；cli-main.ts 打成 bin/dsh-scrapling.mjs 这个 ESM 入口，不是被 require(esm) 同步加载进来的库代码，本规则担心的那条代价路径不存在，而 CLI 必须 await 一次运行。",
-  },
-  "promise/prefer-await-to-then": {
-    kind: "实测有害",
-    measured: 2,
-    note: "两处都在 lib/sidecar.ts 的 `child.done` 上：退出清理的 `void child.done.then(…)`，与 `dispose()` 里把两种退出形态都折成 true 的 `exited`。子进程存活期间这条链永远 pending，本就不存在可 await 的位置；改成 await 会让 spawn 一直挂在那里，sidecar 永远起不来。",
-  },
-  "promise/prefer-await-to-callbacks": {
-    kind: "与已启用规则互斥",
-    measured: 2,
-    note: "lib/sidecar.ts 的两个回调位：`pumpFrames` 的错误回调，与 `child.done.then(…)` 的 rejection 臂。让本条满足就得把进程退出清理改成 await，而那正是上一条实测否证掉的写法 —— 同一行上两条规则各要一个答案。",
-  },
-  "promise/prefer-catch": {
-    kind: "实测有害",
-    measured: 8,
-    note: "8 处两臂 `then` 的第二臂都**只**接 Promise 自身的拒绝：lib/sidecar.ts 两处要按 done 的落定形态选收尾文案，改成 `.then(f).catch(r)` 会把 f 自己的拒绝也算成 spawn 失败并再收一次尾；六个用例的第一臂故意 `throw`，让「本该拒绝却兑现」当场判红，`.catch` 会把这处判红吞成通过。规则建议的写法在这里不是等价改写。",
-  },
-  "unicorn/prefer-spread": {
-    kind: "与已启用规则互斥",
-    measured: 1,
-    note: "唯一命中是 lib/sidecar.ts 里 `#rejectAll` 的 `Array.from(this.#pending.values())`。基线同时开着 unicorn/no-useless-spread，它会把 `[…map.values()]` 判成无用展开；改用 Array.from 又被本条判成应用展开。同一表达式在两条开启的规则下无解，只能关一侧 —— 这里选关 prefer-spread，因为 no-useless-spread 的判据（迭代器展开成无用数组）确实成立。",
-  },
-} satisfies Record<string, OffJustification>;
+export const OFF_REASONS = {} satisfies Record<string, OffJustification>;
 
 /**
  * node/no-sync 的例外，按文件登记（基线的只读组统一放行：existsSync / readFileSync /
@@ -100,64 +64,23 @@ export const SYNC_IO_SCOPES = [
 ] satisfies NonNullable<PluginLintOptions["syncIoScopes"]>;
 
 /**
- * 本仓自己追加的 override 块。与 `OFF_REASONS` 是同一件事的两半（哪里关了哪条规则 /
- * 为什么可以关），所以两边必须一一对应，由 `test/lint-deviations.test.ts` 钉住。
+ * 本仓自己追加的 override 块。
  *
  * shared 的 SCRIPTS_OVERRIDES 只按 `scripts/**`、`*.mjs`、`*.mts` 收窄文体；类型信息类规则
  * 只在 UNTYPED_SCRIPT_OVERRIDES 的 `.mjs` 上关。本仓的构建脚本在包根、是 `.mjs`，两个 scope 都命中：
  * 文体按脚本收窄，类型信息类规则随 `.mjs` 整族豁免（没有 program 时那类判定无从计算）。源码侧的
- * `.ts` 不在这两个 scope 里，仍按生产规则判——`cli-main.ts` 就是个例子。构建脚本真正需要的例外
- * 因此只剩「两条已启用规则对同一处写法各要一个答案」这一类，其余一律走基线。
- * 下面这些 override 只处理那一类规则。
+ * `.ts` 不在这两个 scope 里，仍按生产规则判——`cli-main.ts` 就是个例子。
+ *
+ * 这里只剩 `dot-notation` 的 TS 兼容选项；其余包级 off 已改为行内 disable。
  */
 export const EXTRA_OVERRIDES = [
   {
     files: ["src/client-entry.ts"],
     rules: {
-      // Record<string, unknown> 上的属性访问：TS 要求方括号
-      // （noPropertyAccessFromIndexSignature，报 TS4111），本规则要求点号。
-      // 两者直接互斥，只能关一侧 —— 必须留方括号，否则构建根本过不去。
-      "typescript/dot-notation": "off",
-    },
-  },
-  {
-    files: ["cli-main.ts"],
-    rules: {
-      // CLI 入口是 ESM 顶层直接执行（打成 bin 的那个 mjs），不是被 require 进来的库代码，
-      // 所以顶层 await 没有本规则要防的那条代价路径。
-      "node/no-top-level-await": "off",
-    },
-  },
-  {
-    files: ["lib/sidecar.ts"],
-    rules: {
-      // child.done 是一条**故意不 await** 的链：子进程活着的时候它永远 pending，
-      // 这里只是在它落定的那一刻做清理。没有可 await 的位置，改成 async/await 反而
-      // 会把整个 spawn 挂住。
-      "promise/prefer-await-to-then": "off",
-      // 同两处的回调位（pumpFrames 的错误回调与 child.done.then 的第二臂）：让本条满足
-      // 就得改成 await，而那正是上一条否证掉的写法。
-      "promise/prefer-await-to-callbacks": "off",
-      // 两臂 then 的第二臂只接 done 自身的拒绝；`.then(f).catch(r)` 会把 f 的拒绝
-      // 也算成 spawn 失败并二次收尾。理由与实测条数见 OFF_REASONS。
-      "promise/prefer-catch": "off",
-      // 与 unicorn/no-useless-spread 直接互斥：Map/Set 的 values() 展开会被那条规则
-      // 判成 no-useless-spread，改用 Array.from 又会被本条判成 prefer-spread。
-      "unicorn/prefer-spread": "off",
-    },
-  },
-  {
-    // 这些用例用两臂 then 把「兑现」写成 `throw`（断言失败），只让拒绝臂接
-    // Promise 自身的拒绝；`.then(f).catch(r)` 会把断言失败吞进拒绝臂。理由与
-    // 实测条数见 OFF_REASONS。
-    files: [
-      "test/mcp-server.test.ts",
-      "test/host.test.ts",
-      "test/tools.test.ts",
-      "test/sidecar.test.ts",
-    ],
-    rules: {
-      "promise/prefer-catch": "off",
+      // Record<string, unknown> 上的属性访问：TS 的 noPropertyAccessFromIndexSignature
+      // 要求方括号（TS4111），本规则默认要求点号。打开 allowIndexSignaturePropertyAccess
+      // 让索引签名上的方括号访问合法，规则继续管其余属性访问。
+      "typescript/dot-notation": ["error", { allowIndexSignaturePropertyAccess: true }],
     },
   },
 ] satisfies NonNullable<PluginLintOptions["extraOverrides"]>;

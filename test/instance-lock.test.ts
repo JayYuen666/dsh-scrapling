@@ -62,10 +62,35 @@ describe("claimInstance", () => {
     assert.deepEqual(trace.provided, [], "读到在册就该直接返回，不必再试一次 provide");
   });
 
-  it("读与写之间被抢走（provide 抛错）：让路，不把异常抛给调用方", () => {
-    const { ctx } = makeCtx({ provideThrows: true });
+  it("读与写之间被另一份抢走（provide 抛错且锁名现在读得到）：让路，不把异常抛给调用方", () => {
     // 关键：不抛。抛出去就会穿出 apply、把 fiber 打成 failed —— 那正是本模块要消除的形态。
+    // 判据是「现在读得到这把锁」，不是「provide 抛了」：先写进表再抛，模拟别人刚抢到。
+    const services = new Map<string, unknown>();
+    const ctx = {
+      get: (name: string): unknown => services.get(name),
+      reflect: {
+        provide: (name: string): unknown => {
+          services.set(name, { held: true });
+          throw new Error(`service "${name}" has been registered`);
+        },
+      },
+    };
     assert.equal(claimInstance(ctx, KEY), false);
+    assert.equal(services.has(KEY), true, "让路的判据是锁名读得到，不是抛了什么");
+  });
+
+  it("provide 因别的原因失败（锁名读不到）：原样上抛，不安静关掉整份插件", () => {
+    // fiber 已 dispose / 键非法 / cordis 内部错误都走这条。读成「已有一份在册」会让整份插件
+    // 一个能力都不注册且没有诊断，比让 fiber 带真实错因落 failed 更难排查。
+    const { ctx } = makeCtx({ provideThrows: true });
+    let caught: unknown;
+    try {
+      claimInstance(ctx, KEY);
+    } catch (error) {
+      caught = error;
+    }
+    assert.ok(caught instanceof Error, "上抛的必须是 provide 那一手的错因实例");
+    assert.match(caught.message, /has been registered/u, "错因原样上抛，不包装、不吞掉");
   });
 
   it("上下文没有注册口（替身 / 精简宿主）：放行，因为「没有注册口」是能力缺席而不是重复", () => {

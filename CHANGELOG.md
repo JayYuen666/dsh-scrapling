@@ -6,6 +6,25 @@
 标准六类之外的小节（本仓的 `Boundaries` 收各版本的验证范围与能力边界，即哪些平台/档位真跑过、
 哪些只到本地夹具为止）。
 
+## 0.2.2
+
+shared 经 catalog 抬到 `^0.3.3`（两份 README 与第三方声明同步）；开发工具链 catalog 与 CI 同步到当期现量（oxfmt 0.81.0 / oxlint 1.96.0 / vite 8.4.1，pnpm 12.25.1）。
+
+### Changed
+
+- **Python 依赖按哈希重新锁定**：`redis` 8.2.0、`httpx2` / `httpcore2` 2.17.0、`apify-fingerprint-datapoints` 0.17.0、`coverage` 7.18.0，运行时依赖 `fs-native-extensions` 抬到 1.6.0；两份 requirements 的哈希表随版本一起重算。
+- **包级 lint 豁免清零**：`oxlint.config.ts` 的 `OFF_REASONS` 空表化，`typescript/dot-notation` 用 `allowIndexSignaturePropertyAccess` 打开（索引签名上的方括号访问是 TS4111 的要求），其余五条改成命中处的行内 `oxlint-disable-next-line` 并写明理由，规则在其余位置仍生效。
+
+### Fixed
+
+- **指引 skill 的注册面不再多包一层 catch**：shared 0.3.3 起 `registerSkill` 自己接住「取服务」那一步的抛错（它的 `ctx.get` 在 try 里），函数契约就是「任何失败形态都回 false」。本仓原先在 `registerGuidanceSkill` 外面又包了一层 `try/catch`，那层从此不可达——留着只会让覆盖率把「有分支保护」记在本仓，而真正保护它的是 shared。现在直接转发。宿主装配期 `ctx.get` 打在正在卸载的 fiber 上仍会抛，接住它的是 shared。
+- **MCP server 自述版本对齐 0.2.2**：`MCP_SERVER_VERSION` 与 `package.json` 的 version 同源门禁（`test/publish-manifest.test.ts`）之前停在 0.2.1。
+
+### Tests
+
+- `test/instance-lock.test.ts` 的单实例锁用例按 shared 0.3.3 的 `claimInstance` 契约拆成两条：`provide` 抛错但锁名随后读得到（被另一份抢走）→ 让路；`provide` 抛错且锁名读不到 → 原样上抛，异常实例保持同一性。`test/skill.test.ts` 的注释同步到「接住抛错的是 shared」。新增 `py/tests/test_coverage_extra.py` 补齐随包源码的未覆盖行。
+- **Python 覆盖率地板抬到 100%**：`coverage-floor.mjs` 从「整包平均 74」改为两级判据——`coverage json` 的原始总数（`TOTAL_FLOOR`）与每份随包 Python 源文件（`PER_FILE_FLOOR`）都必须 100%；`package.json` 的 `--fail-under=100` 只作显示档门面，与 `TOTAL_DISPLAY_FLOOR` 不一致时先判红。
+
 ## 0.2.1
 
 ### Changed

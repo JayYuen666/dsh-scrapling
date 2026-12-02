@@ -54,13 +54,10 @@ export function registerGuidanceSkill(
   content: string,
   description: string,
 ): boolean {
-  // 接住 `get` 本身抛错的那一态：本函数的契约是「不抛」。shared 的 `registerSkill` 已经把
-  // `register` 与 `effect` 各自包了 try/catch，但**取服务这一步在它之外**——宿主装配期
-  // `ctx.get` 打在一个正在卸载的 fiber 上时是会抛的（服务被摘掉与取用同拍）。让它穿出去
-  // 的后果不是「少一枚 skill」，而是整条 `apply` 落 failed、插件装不上。
-  try {
-    return registerSkill(ctx, { name: SKILL_NAME, description, content });
-  } catch {
-    return false;
-  }
+  // 这里不再包 try：shared 0.3.3 起 `registerSkill` 自己接住「取服务」那一步的抛错（它的
+  // `ctx.get` 在 try 里），函数契约就是「任何失败形态都回 false、不抛」。本仓曾经在外面多包
+  // 一层 catch，那层从那一刻起就不可能命中——留着只会让 `get` 抛错的路径在覆盖率上显示成
+  // 「有分支保护」，而真正保护它的是 shared。宿主装配期 `ctx.get` 打在正在卸载的 fiber 上仍
+  // 会抛，但接住它的是 shared，不是这里。
+  return registerSkill(ctx, { name: SKILL_NAME, description, content });
 }

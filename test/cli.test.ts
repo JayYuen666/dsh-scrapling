@@ -229,9 +229,11 @@ async function withEnvDataDir<Result>(
 
 describe("runCli", () => {
   let restorePlatform: (() => void) | undefined;
+
   beforeAll(() => {
     restorePlatform = mockPlatform("darwin", "arm64");
   });
+
   afterEach(() => {
     for (const dir of created.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
@@ -244,6 +246,7 @@ describe("runCli", () => {
 
   it("--status 只读状态，不安装", async () => {
     const { deps, lines, calls } = harness();
+
     await expect(runCli([SETUP, STATUS], deps)).resolves.toBe(0);
     expect(calls).toStrictEqual([]);
     expect(lines.join("\n")).toContain("runtime");
@@ -255,8 +258,11 @@ describe("runCli", () => {
   // 那个结果就是宿主会用的，必须在输出里说清「未读 profile」。
   it("--status 没给 --profile 时明说没读 profile", async () => {
     const { deps, lines } = harness();
+
     await expect(runCli([SETUP, STATUS], deps)).resolves.toBe(0);
+
     const status = parseStatus(lines);
+
     expect(status.profile.path).toBeNull();
     expect(status.profile.pythonBin).toBeNull();
     expect(status.profile.note ?? "").toContain("未读 profile");
@@ -270,8 +276,11 @@ describe("runCli", () => {
       dataDir,
       `- id: scrapling\n  name: "@jayyuen66/dsh-scrapling"\n  config:\n    pythonBin: ${configured}\n`,
     );
+
     await expect(runCli([SETUP, STATUS, PROFILE, profile], deps)).resolves.toBe(0);
+
     const status = parseStatus(lines);
+
     expect(status.profile.path).toBe(profile);
     expect(status.profile.pythonBin).toBe(configured);
     expect(status.profile.note).toBeUndefined();
@@ -297,8 +306,11 @@ describe("runCli", () => {
       dataDir,
       `- id: scrapling\n  name: "@jayyuen66/dsh-scrapling"\n  config:\n    pythonBin: ${configured}\n    dataDir: ${deployed}\n`,
     );
+
     await expect(runCli([SETUP, STATUS, PROFILE, profile], deps)).resolves.toBe(0);
+
     const status = parseStatus(lines);
+
     expect(status.dataDir).toBe(deployed);
     expect(status.profile.dataDir).toBe(deployed);
     expect(status.packs?.core).toBe("ready");
@@ -307,8 +319,11 @@ describe("runCli", () => {
   it("--status 的 profile 没写 pythonBin 时回落并说明", async () => {
     const { deps, lines, dataDir } = harness();
     const profile = profileDir(dataDir, `- id: scrapling\n  name: "@jayyuen66/dsh-scrapling"\n`);
+
     await expect(runCli([SETUP, STATUS, PROFILE, profile], deps)).resolves.toBe(0);
+
     const status = parseStatus(lines);
+
     expect(status.profile.path).toBe(profile);
     expect(status.profile.pythonBin).toBeNull();
     expect(status.profile.note ?? "").toContain("没有 scrapling 的 pythonBin");
@@ -324,8 +339,11 @@ describe("runCli", () => {
       dataDir,
       `- id: scrapling\n  name: "@jayyuen66/dsh-scrapling"\n  config:\n    dataDir: ${deployed}\n`,
     );
+
     await expect(runCli([SETUP, STATUS, PROFILE, profile], deps)).resolves.toBe(0);
+
     const status = parseStatus(lines);
+
     expect(status.profile.pythonBin).toBeNull();
     expect(status.profile.note ?? "").toContain("没有 scrapling 的 pythonBin");
     expect(status.profile.dataDir).toBe(deployed);
@@ -341,8 +359,11 @@ describe("runCli", () => {
       dataDir,
       `- id: other\n  config:\n    pythonBin:\n- id: scrapling\n  name: "@jayyuen66/dsh-scrapling"\n  config:\n    pythonBin: ${configured}\n`,
     );
+
     await expect(runCli([SETUP, STATUS, PROFILE, profile], deps)).resolves.toBe(0);
+
     const status = parseStatus(lines);
+
     expect(status.profile.pythonBin).toBe(configured);
     expect(status.runtime.via).toBe("configured");
   });
@@ -355,8 +376,11 @@ describe("runCli", () => {
       dataDir,
       `- id: scrapling\n  name: "@jayyuen66/dsh-scrapling"\n  config:\n    pythonBin: venv/bin/python\n`,
     );
+
     await expect(runCli([SETUP, STATUS, PROFILE, profile], deps)).resolves.toBe(0);
+
     const status = parseStatus(lines);
+
     // profile 段报的是**原始文本**（用户写下的那一份），展开值只用于解析。
     expect(status.profile.pythonBin).toBe("venv/bin/python");
     expect(status.profile.note ?? "").toContain("相对路径");
@@ -371,8 +395,11 @@ describe("runCli", () => {
       dataDir,
       `- id: scrapling\n  name: "@jayyuen66/dsh-scrapling"\n  config:\n    pythonBin: python3\n`,
     );
+
     await expect(runCli([SETUP, STATUS, PROFILE, profile], deps)).resolves.toBe(0);
+
     const status = parseStatus(lines);
+
     expect(status.profile.pythonBin).toBe("python3");
     expect(status.profile.note ?? "").not.toContain("相对路径");
     expect(status.runtime.pythonPath).not.toBe(path.resolve("python3"));
@@ -380,6 +407,7 @@ describe("runCli", () => {
 
   it("--feature core --apply 交给 installer 的包安装入口", async () => {
     const { deps, calls, lines } = harness();
+
     await expect(runCli([SETUP, FEATURE, CORE, APPLY], deps)).resolves.toBe(0);
     expect(calls).toStrictEqual([CORE]);
     expect(lines.join("\n")).toContain("installed core");
@@ -387,12 +415,14 @@ describe("runCli", () => {
 
   it("browser 包原样交给 installer", async () => {
     const { deps, calls } = harness();
+
     await expect(runCli([SETUP, FEATURE, BROWSER, APPLY], deps)).resolves.toBe(0);
     expect(calls).toStrictEqual([BROWSER]);
   });
 
   it("默认 dry-run 不落地", async () => {
     const { deps, calls, lines } = harness();
+
     await expect(runCli([SETUP, FEATURE, CORE], deps)).resolves.toBe(0);
     expect(calls).toStrictEqual([]);
     expect(lines.join("\n")).toContain("dry-run");
@@ -403,6 +433,7 @@ describe("runCli", () => {
   // 安装入口有没有被调用 + dataDir 里有没有新东西，而不是只看退出码。
   it("--apply 与 --dry-run 同时给出时按 dry-run 走：不下载、也不写 runtime", async () => {
     const { deps, calls, lines, dataDir } = harness();
+
     await expect(runCli([SETUP, FEATURE, CORE, APPLY, DRY_RUN], deps)).resolves.toBe(0);
     expect(calls).toStrictEqual([]);
     expect(readdirSync(dataDir)).toStrictEqual([]);
@@ -410,6 +441,7 @@ describe("runCli", () => {
 
     // --repair 走的是另一个入口（repairPackFn），同一个门也得挡住它。
     const repaired = harness();
+
     await expect(
       runCli([SETUP, REPAIR, FEATURE, CORE, APPLY, DRY_RUN], repaired.deps),
     ).resolves.toBe(0);
@@ -419,6 +451,7 @@ describe("runCli", () => {
 
   it("--repair 默认 dry-run，--apply 时交给 repair 入口", async () => {
     const { deps, calls, lines } = harness();
+
     await expect(runCli([SETUP, REPAIR, FEATURE, CORE], deps)).resolves.toBe(0);
     expect(calls).toStrictEqual([]);
     expect(lines.join("\n")).toContain("dry-run");
@@ -428,6 +461,7 @@ describe("runCli", () => {
 
   it("documents 能力包走安装入口并打印独立 requirements", async () => {
     const packs = harness();
+
     await expect(runCli([SETUP, FEATURE, DOCUMENTS], packs.deps)).resolves.toBe(0);
     expect(packs.calls).toStrictEqual([]);
     expect(packs.lines.join("\n")).toContain("documents-requirements.txt");
@@ -437,8 +471,10 @@ describe("runCli", () => {
 
   it("offline 走资产目录；adaptive-redis 与 mcp 都走安装入口", async () => {
     const packs = harness();
+
     await expect(runCli([SETUP, FEATURE, "adaptive-redis"], packs.deps)).resolves.toBe(0);
     expect(packs.lines.join("\n")).toContain("dry-run");
+
     const offline = harness();
     const assets = tempDir();
     const seen: boolean[] = [];
@@ -448,15 +484,19 @@ describe("runCli", () => {
         seen.push(options.assets === assets);
       },
     };
+
     await expect(runCli([SETUP, FEATURE, CORE, OFFLINE, assets, APPLY], withAssets)).resolves.toBe(
       0,
     );
     expect(seen).toStrictEqual([true]);
+
     const empty = harness();
+
     await expect(runCli([SETUP, FEATURE, CORE, OFFLINE, ""], empty.deps)).resolves.toBe(2);
     expect(empty.lines.join("\n")).toContain("资产目录");
 
     const promoted = harness();
+
     await expect(runCli([SETUP, FEATURE, MCP], promoted.deps)).resolves.toBe(0);
     expect(promoted.lines.join("\n")).toContain("dry-run");
     await expect(runCli([SETUP, FEATURE, MCP, APPLY], promoted.deps)).resolves.toBe(0);
@@ -465,6 +505,7 @@ describe("runCli", () => {
 
   it("参数错误退 2，--mode 非法时点名合法取值", async () => {
     const { deps, lines } = harness();
+
     await expect(runCli(["nope"], deps)).resolves.toBe(2);
     expect(lines.join("\n")).toContain("用法：dsh-scrapling");
     await expect(runCli([SETUP, FEATURE, "unknown"], deps)).resolves.toBe(2);
@@ -483,8 +524,11 @@ describe("runCli", () => {
 
   it("--mode mcp 默认 dry-run：打印条目与安装命令，不写文件", async () => {
     const { deps, lines, dataDir } = harness();
+
     await expect(runCli([SETUP, MODE, MCP], deps)).resolves.toBe(0);
+
     const text = lines.join("\n");
+
     expect(text).toContain(HTTP_LINE);
     expect(text).toContain(HTTP_URL_LINE);
     expect(text).toContain(TOOL_LOADING_EAGER_LINE);
@@ -497,8 +541,11 @@ describe("runCli", () => {
 
   it("--mode mcp --apply 写到数据目录下，profile 一个字都不碰", async () => {
     const { deps, lines, dataDir } = harness();
+
     await expect(runCli([SETUP, MODE, MCP, APPLY], deps)).resolves.toBe(0);
+
     const written = path.join(dataDir, "mcp", "mcp.patch.yml");
+
     expect(readFileSync(written, "utf8")).toContain(HTTP_LINE);
     expect(lines.join("\n")).toContain(written);
   });
@@ -506,16 +553,19 @@ describe("runCli", () => {
   it("--mode mcp 从 --profile 的 mcpToolLoading 派生条目，不新增第二真源", async () => {
     const { deps, lines, dataDir } = harness();
     const profile = profileDir(dataDir, ON_DEMAND_CONFIG);
+
     await expect(runCli([SETUP, MODE, MCP, PROFILE, profile], deps)).resolves.toBe(0);
     expect(lines.join("\n")).toContain(TOOL_LOADING_ON_DEMAND_LINE);
   });
 
   it("--port 与 --with-auth 跟着进条目文本", async () => {
     const ported = harness();
+
     await expect(runCli([SETUP, MODE, MCP, PORT, "45991"], ported.deps)).resolves.toBe(0);
     expect(ported.lines.join("\n")).toContain("        url: http://127.0.0.1:45991/mcp");
 
     const authed = harness();
+
     await expect(runCli([SETUP, MODE, MCP, WITH_AUTH], authed.deps)).resolves.toBe(0);
     expect(authed.lines.join("\n")).toContain(
       `          Authorization: !!js '\`Bearer \${process.env.DSH_SCRAPLING_MCP_TOKEN}\`'`,
@@ -526,9 +576,12 @@ describe("runCli", () => {
 
   it("--dry-run 压过 --apply；端口不合法退 2", async () => {
     const { deps, dataDir } = harness();
+
     await expect(runCli([SETUP, MODE, MCP, APPLY, DRY_RUN], deps)).resolves.toBe(0);
     expect(existsSync(path.join(dataDir, "mcp"))).toBe(false);
+
     const bad = harness();
+
     await expect(runCli([SETUP, MODE, MCP, PORT, "abc"], bad.deps)).resolves.toBe(2);
     await expect(runCli([SETUP, MODE, MCP, PORT, "70000"], bad.deps)).resolves.toBe(2);
     await expect(runCli([SETUP, MODE, MCP, PORT, "0"], bad.deps)).resolves.toBe(2);
@@ -536,10 +589,13 @@ describe("runCli", () => {
 
   it("--mode native 不留条目", async () => {
     const { deps, lines, dataDir } = harness();
+
     await expect(runCli([SETUP, MODE, "native"], deps)).resolves.toBe(0);
     expect(lines.join("\n")).not.toContain("- insert:");
     await expect(runCli([SETUP, MODE, "native", APPLY], deps)).resolves.toBe(0);
+
     const written = path.join(dataDir, "mcp", "native.patch.yml");
+
     expect(readFileSync(written, "utf8")).not.toContain("- insert:");
   });
 
@@ -549,11 +605,13 @@ describe("runCli", () => {
       enabled.dataDir,
       `${ENABLED_LINE}    mcpToolLoading: on-demand\n${SERVER_LINE}\n`,
     );
+
     await expect(runCli([SETUP, MODE, OFFICIAL, PROFILE, on], enabled.deps)).resolves.toBe(1);
     expect(enabled.lines.join("\n")).toContain("RISK_NOT_ACCEPTED");
 
     const noSwitch = harness();
     const plain = profileDir(noSwitch.dataDir, PLAIN_PATCH);
+
     await expect(
       runCli([SETUP, MODE, OFFICIAL, ACCEPT_RISK, PROFILE, plain], noSwitch.deps),
     ).resolves.toBe(1);
@@ -574,10 +632,13 @@ describe("runCli", () => {
       dataDir,
       `${ENABLED_LINE}    browserExecutablePath: /tmp/custom chromium\n${SERVER_LINE}\n`,
     );
+
     await expect(
       runCli([SETUP, MODE, OFFICIAL, ACCEPT_RISK, PROFILE, profile], deps),
     ).resolves.toBe(0);
+
     const output = lines.join("\n");
+
     expect(output).toContain("        env:");
     expect(output).toContain('          SCRAPLING_EXECUTABLE_PATH: "/tmp/custom chromium"');
   });
@@ -588,6 +649,7 @@ describe("runCli", () => {
       dataDir,
       `${ENABLED_LINE}    browserExecutablePath: bin/chromium\n${SERVER_LINE}\n`,
     );
+
     await expect(
       runCli([SETUP, MODE, OFFICIAL, ACCEPT_RISK, PROFILE, profile], deps),
     ).resolves.toBe(1);
@@ -600,6 +662,7 @@ describe("runCli", () => {
     mkdirSync(bin, { recursive: true });
     writeFileSync(path.join(bin, "scrapling-mcp"), "#!/bin/sh\n", { mode: 0o755 });
     const profile = profileDir(dataDir, `${ENABLED_LINE}${SERVER_LINE}\n`);
+
     await expect(
       runCli([SETUP, MODE, OFFICIAL, ACCEPT_RISK, PROFILE, profile], deps),
     ).resolves.toBe(0);
@@ -609,10 +672,13 @@ describe("runCli", () => {
 
   it("doctor 缺 --profile 退 2；一致时退 0", async () => {
     const { deps } = harness();
+
     await expect(runCli([DOCTOR, MODE, MCP], deps)).resolves.toBe(2);
     await expect(runCli([DOCTOR], deps)).resolves.toBe(2);
     await expect(runCli([DOCTOR, MODE, "nope"], deps)).resolves.toBe(2);
+
     const ok = harness();
+
     await expect(
       runCli(
         [DOCTOR, MODE, MCP, PROFILE, profileDir(ok.dataDir, CLEAN_MCP_ENTRY, PINNED_CLIENT)],
@@ -625,11 +691,14 @@ describe("runCli", () => {
   it("doctor 拿 --port 比条目里的端口；端口写坏退 2", async () => {
     const { deps, lines, dataDir } = harness();
     const profile = profileDir(dataDir, CLEAN_MCP_ENTRY, PINNED_CLIENT);
+
     await expect(runCli([DOCTOR, MODE, MCP, PROFILE, profile, PORT, "45991"], deps)).resolves.toBe(
       1,
     );
     expect(lines.join("\n")).toContain("MCP_PORT_MISMATCH");
+
     const drift = harness();
+
     await expect(
       runCli([DOCTOR, MODE, MCP, PROFILE, profile, PORT, "abc"], drift.deps),
     ).resolves.toBe(2);
@@ -640,8 +709,11 @@ describe("runCli", () => {
     const profile = profileDir(dataDir, TWO_ENTRIES, {
       "@deepseek-ai/dsh-mcp-client": "0.0.1-rc.1",
     });
+
     await expect(runCli([DOCTOR, MODE, MCP, PROFILE, profile], deps)).resolves.toBe(1);
+
     const text = lines.join("\n");
+
     expect(text).toContain("MCP_MODE_CONFLICT");
     expect(text).toContain("MCP_CLIENT_UNPINNED");
     expect(text).toContain(MCP_DEFAULT_CLIENT_PIN);
@@ -650,8 +722,11 @@ describe("runCli", () => {
   it("doctor 提示 searchProvider 没配，并把「后端缺失」说成预期行为", async () => {
     const { deps, lines, dataDir } = harness();
     const profile = profileDir(dataDir, CLEAN_MCP_ENTRY, PINNED_CLIENT);
+
     await expect(runCli([DOCTOR, MODE, MCP, PROFILE, profile], deps)).resolves.toBe(0);
+
     const text = lines.join("\n");
+
     expect(text).toContain("SEARCH_PROVIDER_NOT_CONFIGURED");
     expect(text).toContain("searchProvider: scrapling");
     expect(text).toContain("SEARCH_BACKEND_MISSING");
@@ -662,8 +737,11 @@ describe("runCli", () => {
   it("doctor 在配了 tavilyApiKey 时不再报后端缺失", async () => {
     const { deps, lines, dataDir } = harness();
     const profile = profileDir(dataDir, `${CLEAN_MCP_ENTRY}${SEARCH_WITH_KEY}`, PINNED_CLIENT);
+
     await expect(runCli([DOCTOR, MODE, MCP, PROFILE, profile], deps)).resolves.toBe(0);
+
     const text = lines.join("\n");
+
     expect(text).not.toContain("SEARCH_BACKEND_MISSING");
     // searchProvider 仍然没写，所以接管提示还在：它说的是另一件事，不该被 key 挡住。
     expect(text).toContain("SEARCH_PROVIDER_NOT_CONFIGURED");
@@ -677,8 +755,11 @@ describe("runCli", () => {
       `${CLEAN_MCP_ENTRY}${WEB_POINTS_HERE}${SEARCH_WITHOUT_KEY}`,
       PINNED_CLIENT,
     );
+
     await expect(runCli([DOCTOR, MODE, MCP, PROFILE, profile], deps)).resolves.toBe(1);
+
     const text = lines.join("\n");
+
     expect(text).toContain("WEB_PROVIDER_CONFIGURED_UNAVAILABLE");
     expect(text).toContain("searchPublicFallback");
     // 已经指名道姓指向本插件时，不再是「预期行为」那条提示，而是一条真配置错。
@@ -695,8 +776,11 @@ describe("runCli", () => {
       `${CLEAN_MCP_ENTRY}${WEB_POINTS_HERE}${SEARCH_WITH_KEY}`,
       PINNED_CLIENT,
     );
+
     await expect(runCli([DOCTOR, MODE, MCP, PROFILE, profile], deps)).resolves.toBe(1);
+
     const text = lines.join("\n");
+
     expect(text).toContain("WEB_PROVIDER_CONFIGURED_UNAVAILABLE");
     expect(text).toContain("setup --feature core --apply");
   });
@@ -712,11 +796,13 @@ describe("runCli", () => {
         `${CLEAN_MCP_ENTRY}${WEB_POINTS_HERE}${SEARCH_WITH_KEY}`,
         PINNED_CLIENT,
       );
+
       await expect(runCli([DOCTOR, MODE, MCP, PROFILE, profile], deps)).resolves.toBe(1);
     } finally {
       restore();
     }
     const text = lines.join("\n");
+
     expect(text).toContain("WEB_PROVIDER_CONFIGURED_UNAVAILABLE");
     expect(text).toContain("blocked");
     // 关键：不能出现那条在这台机器上永远修不好的命令。
@@ -732,6 +818,7 @@ describe("runCli", () => {
       `${CLEAN_MCP_ENTRY}${WEB_POINTS_HERE}${SEARCH_WITH_KEY}`,
       PINNED_CLIENT,
     );
+
     await expect(runCli([DOCTOR, MODE, MCP, PROFILE, profile], deps)).resolves.toBe(0);
     expect(lines.join("\n")).toContain("一致");
   });
@@ -746,8 +833,11 @@ describe("runCli", () => {
       `${CLEAN_MCP_ENTRY}${WEB_POINTS_HERE}${SEARCH_ENTRY_ID}\n  config:\n    searchBackend: brve\n`,
       PINNED_CLIENT,
     );
+
     await expect(runCli([DOCTOR, MODE, MCP, PROFILE, profile], deps)).resolves.toBe(1);
+
     const text = lines.join("\n");
+
     expect(text).toContain("SEARCH_BACKEND_INVALID");
     expect(text).toContain("searchBackend=brve 不是本包实现的后端");
     expect(text).toContain(
@@ -765,9 +855,12 @@ describe("runCli", () => {
       `${CLEAN_MCP_ENTRY}${WEB_POINTS_HERE}${SEARCH_ENTRY_ID}\n  config:\n    searchBackend:\n`,
       PINNED_CLIENT,
     );
+
     // 空值 ⇒ 未配置 ⇒ auto，于是走的还是「指向本插件而后端没配」那一条判据（退 1）。
     await expect(runCli([DOCTOR, MODE, MCP, PROFILE, profile], deps)).resolves.toBe(1);
+
     const text = lines.join("\n");
+
     expect(text).not.toContain("SEARCH_BACKEND_INVALID");
     expect(text).toContain("WEB_PROVIDER_CONFIGURED_UNAVAILABLE");
   });
@@ -782,8 +875,11 @@ describe("runCli", () => {
       "",
     ].join("\n")}`;
     const profile = profileDir(dataDir, patch, PINNED_CLIENT);
+
     await expect(runCli([DOCTOR, MODE, MCP, PROFILE, profile], deps)).resolves.toBe(1);
+
     const text = lines.join("\n");
+
     expect(text).toContain("SEARCH_AUTH");
     expect(text).toContain("braveApiKey");
   });
@@ -798,8 +894,11 @@ describe("runCli", () => {
       "",
     ].join("\n")}`;
     const profile = profileDir(dataDir, patch, PINNED_CLIENT);
+
     await expect(runCli([DOCTOR, MODE, MCP, PROFILE, profile], deps)).resolves.toBe(0);
+
     const text = lines.join("\n");
+
     // 没闭合的引号读不成 scrapling：不该判「已指向本插件却不可用」，仍按「没配」解释。
     expect(text).not.toContain("WEB_PROVIDER_CONFIGURED_UNAVAILABLE");
     expect(text).toContain("SEARCH_BACKEND_MISSING");
@@ -814,8 +913,11 @@ describe("runCli", () => {
       "",
     ].join("\n")}`;
     const profile = profileDir(dataDir, patch, PINNED_CLIENT);
+
     await expect(runCli([DOCTOR, MODE, MCP, PROFILE, profile], deps)).resolves.toBe(0);
+
     const text = lines.join("\n");
+
     expect(text).toContain("SEARCH_AUTH searchBackend=brave");
     expect(text).toContain("braveApiKey");
     expect(text).toContain("一致");
@@ -823,6 +925,7 @@ describe("runCli", () => {
 
   it("安装失败按 InstallError 的 code 报出并退 1", async () => {
     const { deps, lines } = harness();
+
     await expect(
       runCli([SETUP, FEATURE, CORE, APPLY], {
         ...deps,
@@ -836,6 +939,7 @@ describe("runCli", () => {
 
   it("未知错误也统一处理为退 1", async () => {
     const { deps, lines } = harness();
+
     await expect(
       runCli([SETUP, FEATURE, CORE, APPLY], {
         ...deps,
@@ -855,6 +959,7 @@ describe("runCli", () => {
     // 读字段而不是比子串：输出是 JSON，Windows 的路径反斜杠在 JSON 里是转义过的
     // （`C:\\Users\\…`），拿原始路径去 toContain 只在 POSIX 上成立。
     const parsed = JSON.parse(lines.join("\n")) as { dataDir?: string };
+
     expect(parsed.dataDir).toBe(dir);
   });
 
@@ -865,6 +970,7 @@ describe("runCli", () => {
       await expect(runCli([SETUP, STATUS])).resolves.toBe(0);
     });
     const parsed = JSON.parse(lines.join("\n")) as { dataDir?: string };
+
     // 期望值独立写死：绝对化就是「按当前工作目录接上这一段」。
     expect(parsed.dataDir).toBe(path.join(process.cwd(), "scratch-data"));
     expect(path.isAbsolute(parsed.dataDir ?? "")).toBe(true);
@@ -874,6 +980,7 @@ describe("runCli", () => {
     const { lines } = await withEnvDataDir("", async () => {
       await expect(runCli([SETUP, STATUS])).resolves.toBe(0);
     });
+
     // 空串按「没设」处理，落回的就是 defaultDataDir() 那一支：断的是字段值，
     // 不是「有没有输出」——任何一行非空输出（含错误行）都能过后半句。
     expect(parseStatus(lines).dataDir).toBe(path.join(os.homedir(), ".dsh-scrapling"));
@@ -881,16 +988,19 @@ describe("runCli", () => {
 
   it("uninstall 把包与 purge 原样交给 installer", async () => {
     const { deps, lines } = harness();
+
     await expect(runCli([SETUP, UNINSTALL, CORE, PURGE, APPLY], deps)).resolves.toBe(0);
     expect(lines.join("\n")).toContain("uninstalled core (purged data)");
 
     const browser = harness();
+
     await expect(runCli([SETUP, UNINSTALL, BROWSER, APPLY], browser.deps)).resolves.toBe(0);
     expect(browser.lines.join("\n")).toContain("uninstalled browser");
   });
 
   it("uninstall 的假实现收到 purge 位", async () => {
     const { deps, calls } = harness();
+
     await expect(runCli([SETUP, UNINSTALL, CORE, PURGE, APPLY], deps)).resolves.toBe(0);
     await expect(runCli([SETUP, UNINSTALL, MCP, APPLY], deps)).resolves.toBe(0);
     expect(calls).toStrictEqual([`${CORE}:purge`, MCP]);
@@ -899,6 +1009,7 @@ describe("runCli", () => {
   // 卸载与安装是同一类写动词：不带 --apply 时只能是计划，不能删文件。
   it("uninstall 默认只打印计划，一个文件都不动", async () => {
     const { deps, lines, calls, dataDir } = harness();
+
     await expect(runCli([SETUP, UNINSTALL, CORE], deps)).resolves.toBe(0);
     expect(calls).toStrictEqual([]);
     expect(lines.join("\n")).toContain("dry-run; add --apply to uninstall");
@@ -908,6 +1019,7 @@ describe("runCli", () => {
 
   it("--apply 与 --dry-run 同时给出时卸载也按 dry-run 走", async () => {
     const { deps, lines, calls } = harness();
+
     await expect(runCli([SETUP, UNINSTALL, CORE, APPLY, DRY_RUN], deps)).resolves.toBe(0);
     expect(calls).toStrictEqual([]);
     expect(lines.join("\n")).toContain("dry-run：--dry-run 压过 --apply");

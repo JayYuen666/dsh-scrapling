@@ -10,6 +10,9 @@
 import { runCli } from "./lib/cli.ts";
 
 try {
+  // CLI 是 ESM 顶层入口（打成 bin 的 mjs），不是被 require(esm) 同步加载的库代码；
+  // 这条顶层 await 是入口的必要动作，没有本规则要防的那条代价路径。
+  // oxlint-disable-next-line node/no-top-level-await -- ESM CLI 入口的顶层执行
   process.exitCode = await runCli(process.argv.slice(2));
 } catch (error) {
   // 与 `lib/cli.ts` 的 `reportFailure` 同一句式和同一个退出码：走到这里的是装配期失败

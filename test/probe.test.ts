@@ -157,11 +157,14 @@ describe("runProbe 的启动失败分支", () => {
         const failure: unknown = await runProbe({ pythonPath: interpreter }).catch(
           (error: unknown) => error,
         );
+
         expect(failure).toBeInstanceOf(Error);
         // 整条路径点名：只匹配 basename 时 tmpdir 前缀不参与判据，「点名解释器路径」这条需求
         // 其实没被钉住。
         expect(messageOf(failure)).toContain(`探针起不来：${interpreter}`);
+
         const cause = causeFields(failure);
+
         expect(cause.code).toBe("EACCES");
         expect(cause.path).toBe(interpreter);
       });
@@ -174,6 +177,7 @@ describe("runProbe 的启动失败分支", () => {
     await withTempDir("dsh-probe-hang-", async (dir) => {
       const script = path.join(dir, "hang.mjs");
       writeFileSync(script, "setInterval(() => {}, 1000);\n", { mode: 0o644 });
+
       await expect(
         runProbe({
           pythonPath: process.execPath,
@@ -194,6 +198,7 @@ describe("runProbe 的输出判据", () => {
       // Reflect 而不是 delete：`delete obj.calls` 在这个形状上会被 TS 要求字段可选。
       Reflect.deleteProperty(broken, "calls");
       const script = fakeProbe(dir, `console.log(${JSON.stringify(JSON.stringify(broken))});\n`);
+
       await expect(runProbe({ pythonPath: process.execPath, probePath: script })).rejects.toThrow(
         /calls 应为数组，实际是 undefined/u,
       );
@@ -207,6 +212,7 @@ describe("runProbe 的输出判据", () => {
         `console.log(${JSON.stringify(JSON.stringify(MINIMAL_REPORT))});\n`,
       );
       const report = await runProbe({ pythonPath: process.execPath, probePath: script });
+
       expect(report.facts.selectorCssDefaultPercentage).toBe(50);
       expect(report.methods).toStrictEqual([]);
     });
@@ -218,6 +224,7 @@ describe("runProbe 的输出判据", () => {
     await withTempDir("dsh-probe-elem-", async (dir) => {
       const broken: Record<string, unknown> = { ...MINIMAL_REPORT, calls: ["foo"] };
       const script = fakeProbe(dir, `console.log(${JSON.stringify(JSON.stringify(broken))});\n`);
+
       await expect(runProbe({ pythonPath: process.execPath, probePath: script })).rejects.toThrow(
         /calls\[0\] 应为对象，实际是 string/u,
       );
@@ -231,6 +238,7 @@ describe("runProbe 的输出判据", () => {
         calls: [{ site: 1, keys: [] }],
       };
       const script = fakeProbe(dir, `console.log(${JSON.stringify(JSON.stringify(broken))});\n`);
+
       await expect(runProbe({ pythonPath: process.execPath, probePath: script })).rejects.toThrow(
         /calls\[0\]\.site 应为字符串，实际是 number/u,
       );
@@ -241,6 +249,7 @@ describe("runProbe 的输出判据", () => {
     await withTempDir("dsh-probe-strings-", async (dir) => {
       const broken: Record<string, unknown> = { ...MINIMAL_REPORT, methods: ["a", 2] };
       const script = fakeProbe(dir, `console.log(${JSON.stringify(JSON.stringify(broken))});\n`);
+
       await expect(runProbe({ pythonPath: process.execPath, probePath: script })).rejects.toThrow(
         /methods\[1\] 应为字符串，实际是 number/u,
       );
@@ -255,6 +264,7 @@ describe("runProbe 的输出判据", () => {
       Reflect.deleteProperty(facts, "responseInitParams");
       const broken: Record<string, unknown> = { ...MINIMAL_REPORT, facts };
       const script = fakeProbe(dir, `console.log(${JSON.stringify(JSON.stringify(broken))});\n`);
+
       await expect(runProbe({ pythonPath: process.execPath, probePath: script })).rejects.toThrow(
         /facts\.responseInitParams 应为数组，实际是 undefined/u,
       );
@@ -271,6 +281,7 @@ describe("runProbe 的输出判据", () => {
       };
       const broken: Record<string, unknown> = { ...MINIMAL_REPORT, facts };
       const script = fakeProbe(dir, `console.log(${JSON.stringify(JSON.stringify(broken))});\n`);
+
       await expect(runProbe({ pythonPath: process.execPath, probePath: script })).rejects.toThrow(
         /facts\.spiderDefaults\.download_delay 应为数字，实际是 string/u,
       );
@@ -286,7 +297,9 @@ describe("runProbe 的输出判据", () => {
       const report: Record<string, unknown> = { ...MINIMAL_REPORT, facts };
       const script = fakeProbe(dir, `console.log(${JSON.stringify(JSON.stringify(report))});\n`);
       const ok = await runProbe({ pythonPath: process.execPath, probePath: script });
+
       expect(ok.facts.spiderDefaults.output_dir).toBeNull();
+
       const badFacts: Record<string, unknown> = {
         ...MINIMAL_REPORT.facts,
         spiderDefaults: { ...MINIMAL_REPORT.facts.spiderDefaults, output_dir: 7 },
@@ -296,6 +309,7 @@ describe("runProbe 的输出判据", () => {
         dir,
         `console.log(${JSON.stringify(JSON.stringify(badReport))});\n`,
       );
+
       await expect(
         runProbe({ pythonPath: process.execPath, probePath: badScript }),
       ).rejects.toThrow(/facts\.spiderDefaults\.output_dir 应为字符串或 null，实际是 number/u);
@@ -305,6 +319,7 @@ describe("runProbe 的输出判据", () => {
   it("stdout 不是 JSON 时报错带着头几行，而不是整段刷屏", async () => {
     await withTempDir("dsh-probe-nojson-", async (dir) => {
       const script = fakeProbe(dir, 'console.log("INFO first line");');
+
       await expect(runProbe({ pythonPath: process.execPath, probePath: script })).rejects.toThrow(
         /探针输出不是 JSON[\s\S]*INFO first line/u,
       );
@@ -315,6 +330,7 @@ describe("runProbe 的输出判据", () => {
     // 上游往 stdout 刷日志（而不是写那一行结论）时，两种红话指向完全不同的排查方向。
     await withTempDir("dsh-probe-blowup-", async (dir) => {
       const script = fakeProbe(dir, 'process.stdout.write("x".repeat(9 * 1024 * 1024));\n');
+
       await expect(runProbe({ pythonPath: process.execPath, probePath: script })).rejects.toThrow(
         /stdout 超过 \d+ 字节上限/u,
       );
@@ -335,6 +351,7 @@ describe("runProbe 的输出判据", () => {
         (error: unknown) => error,
       );
       const message = messageOf(failure);
+
       expect(message).toContain("LAST-STDERR-LINE");
       expect(message).not.toContain("FILLER-000");
     });

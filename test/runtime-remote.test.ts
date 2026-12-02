@@ -288,9 +288,11 @@ function serviceOf(ctx: Context): ScraplingRuntimeService {
 
 describe("官方 Typert Remote：runtime 服务", () => {
   let restorePlatform: (() => void) | undefined;
+
   beforeAll(() => {
     restorePlatform = mockPlatform("darwin", "arm64");
   });
+
   afterEach(cleanup);
 
   afterAll(() => {
@@ -301,6 +303,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     const jobs = fakeJobs();
     const ctx = new Context();
     const deps = depsOf(tempDir(), jobs);
+
     expect(installRuntimeRemote(ctx, deps)).toBe(true);
     expect(
       remoteMethods(serviceOf(ctx))
@@ -316,9 +319,11 @@ describe("官方 Typert Remote：runtime 服务", () => {
     const methods = remoteMethods(serviceOf(ctx))
       .map((marker) => marker.method)
       .toSorted();
+
     expect(RUNTIME_DESCRIPTORS.map((descriptor) => descriptor.method).toSorted()).toStrictEqual(
       methods,
     );
+
     for (const descriptor of RUNTIME_DESCRIPTORS) {
       expect(descriptor.service).toBe(RUNTIME_REMOTE_NAMESPACE);
       expect(descriptor.namespace).toBe(RUNTIME_REMOTE_NAMESPACE);
@@ -331,6 +336,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
 
   it("注册口缺席时返回 false", () => {
     const deps = depsOf(tempDir(), fakeJobs());
+
     expect(installRuntimeRemote({} as never, deps)).toBe(false);
   });
 
@@ -339,6 +345,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     const ctx = new Context();
     installRuntimeRemote(ctx, depsOf(tempDir(), jobs));
     const status = await serviceOf(ctx).status();
+
     expect(status.packs.core).toBe("missing");
     expect(status.packs.browser).toBe("missing");
     expect(status.packs.search).toBe("missing");
@@ -357,6 +364,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     const ctx = new Context();
     installRuntimeRemote(ctx, depsOf(dataDir, fakeJobs()));
     const status = await serviceOf(ctx).status();
+
     expect(status.packs.core).toBe("corrupt");
     expect(status.packs.browser).toBe("corrupt");
   });
@@ -372,6 +380,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     const ctx = new Context();
     installRuntimeRemote(ctx, depsOf(dataDir, fakeJobs()));
     const status = await serviceOf(ctx).status();
+
     expect(status.ok).toBe(true);
     expect(status.packs).toStrictEqual({});
     expect(status.jobsReady).toBe(true);
@@ -402,8 +411,11 @@ describe("官方 Typert Remote：runtime 服务", () => {
       throw new TypeError("job hooks were not recorded");
     }
     const outcome = await hooks.done;
+
     expect(outcome.status).toBe("completed");
+
     const status = await service.status();
+
     expect(status.packs.core).toBe("ready");
   });
 
@@ -415,6 +427,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     const ctx = new Context();
     installRuntimeRemote(ctx, depsOf(dataDir, fakeJobs(), { pythonBin: "/x/python3" }));
     const status = await serviceOf(ctx).status();
+
     expect(status.packs.core).toBe("ready");
     expect(status.packs.browser).toBe("ready");
     expect(status.python).toMatchObject({ path: "/x/python3", via: "configured" });
@@ -424,12 +437,15 @@ describe("官方 Typert Remote：runtime 服务", () => {
     const ctx = new Context();
     installRuntimeRemote(ctx, depsOf(tempDir(), fakeJobs()));
     const service = serviceOf(ctx);
+
     expect(service.installPack(null).ok).toBe(false);
     expect(service.installPack({ pack: "nope" }).ok).toBe(false);
     // 同一时刻只允许一条安装作业：两个包各起一个服务来验「不再被拦」。
     expect(service.installPack({ pack: "adaptive-redis" }).ok).toBe(true);
+
     const second = new Context();
     installRuntimeRemote(second, depsOf(tempDir(), fakeJobs()));
+
     expect(serviceOf(second).installPack({ pack: "mcp" }).ok).toBe(true);
   });
 
@@ -437,8 +453,11 @@ describe("官方 Typert Remote：runtime 服务", () => {
     const ctx = new Context();
     installRuntimeRemote(ctx, depsOf(tempDir(), fakeJobs({ jobs: false })));
     const service = serviceOf(ctx);
+
     expect(service.installPack({ pack: CORE })).toMatchObject({ ok: false, status: 503 });
+
     const status = await service.status();
+
     expect(status.jobsReady).toBe(false);
   });
 
@@ -449,16 +468,21 @@ describe("官方 Typert Remote：runtime 服务", () => {
     installRuntimeRemote(ctx, depsOf(dataDir, jobs));
     const service = serviceOf(ctx);
     const started = service.installPack({ pack: CORE });
+
     expect(started.ok).toBe(true);
+
     if (!started.ok) {
       return;
     }
     const { jobId } = started;
     const running = await service.status();
+
     expect(running.packs.core).toBe("installing");
     expect(running.job?.id).toBe(jobId);
     expect(running.job?.output).toContain("installing core");
+
     const finished = await jobs.hooks.get(jobId)?.done;
+
     // 不加判空地 await，会在 hooks 缺席时静默 resolve 成 undefined，作业到底有没有跑完、是不是 failed
     // 都不影响这条用例通过——结算状态必须断出来。
     expect(finished?.status).toBe("completed");
@@ -466,7 +490,9 @@ describe("官方 Typert Remote：runtime 服务", () => {
     expect(jobs.progress.get(jobId)).toStrictEqual(["installing core", "core ready"]);
     // 起了几次 controller 就得摘掉几次，包括 start 之后那一步。
     expect([jobs.attached, jobs.detached]).toStrictEqual([1, 1]);
+
     const done = await service.status();
+
     expect(done.packs.core).toBe("ready");
     expect(done.job?.status).toBe("completed");
     expect(jobs.specs[0]?.kind).toBe("scrapling-runtime");
@@ -484,8 +510,11 @@ describe("官方 Typert Remote：runtime 服务", () => {
       throw new Error("browser install was refused");
     }
     const finished = await jobs.hooks.get(started.jobId)?.done;
+
     expect(finished?.status).toBe("completed");
+
     const status = await service.status();
+
     expect(status.packs.browser).toBe("ready");
     expect(status.job?.status).toBe("completed");
   });
@@ -499,8 +528,11 @@ describe("官方 Typert Remote：runtime 服务", () => {
     if (!started.ok) {
       throw new Error("repair was refused");
     }
+
     expect(jobs.specs[0]?.label).toBe("repair core");
+
     const finished = await jobs.hooks.get(started.jobId)?.done;
+
     expect(finished?.status).toBe("completed");
   });
 
@@ -514,14 +546,19 @@ describe("官方 Typert Remote：runtime 服务", () => {
       throw new Error(INSTALL_REFUSED);
     }
     const firstOutcome = await jobs.hooks.get(first.jobId)?.done;
+
     expect(firstOutcome?.status).toBe("completed");
+
     const second = service.installPack({ pack: BROWSER });
+
     expect(second.ok).toBe(true);
     expect(jobs.specs[1]?.label).toBe("install browser");
+
     if (!second.ok) {
       throw new Error(INSTALL_REFUSED);
     }
     const secondOutcome = await jobs.hooks.get(second.jobId)?.done;
+
     expect(secondOutcome?.status).toBe("completed");
   });
 
@@ -532,12 +569,17 @@ describe("官方 Typert Remote：runtime 服务", () => {
     const ctx = new Context();
     installRuntimeRemote(ctx, depsOf(tempDir(), jobs));
     const service = serviceOf(ctx);
+
     expect(service.installPack({ pack: CORE }).ok).toBe(true);
+
     const second = service.installPack({ pack: CORE });
+
     expect(second).toMatchObject({ ok: false, status: 500 });
+
     if (second.ok) {
       throw new Error("the second install was not refused");
     }
+
     // 拒收理由要可路由：带上注册表那次读失败的原因。
     expect(second.error).toContain("no view");
     // 第二次真的没被启动：作业表里仍然只有第一条。
@@ -552,13 +594,18 @@ describe("官方 Typert Remote：runtime 服务", () => {
     const ctx = new Context();
     installRuntimeRemote(ctx, depsOf(tempDir(), jobs));
     const service = serviceOf(ctx);
+
     expect(service.installPack({ pack: CORE }).ok).toBe(true);
+
     jobs.forget();
     const second = service.installPack({ pack: CORE });
+
     expect(second.ok).toBe(true);
     expect(jobs.specs).toHaveLength(2);
+
     // 卡片不再拿那条陌生作业当现状。
     const view = await service.status();
+
     expect(view.job).toBeNull();
   });
 
@@ -583,10 +630,13 @@ describe("官方 Typert Remote：runtime 服务", () => {
       throw new Error(INSTALL_REFUSED);
     }
     const running = await service.status();
+
     expect(running.job?.status).toBe("running");
     expect(service.installPack({ pack: CORE })).toMatchObject({ ok: false, status: 409 });
+
     gate.resolve(undefined);
     const outcome = await jobs.hooks.get(first.jobId)?.done;
+
     expect(outcome?.status).toBe("completed");
   });
 
@@ -594,6 +644,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     const jobs = fakeJobs({ startThrows: true });
     const ctx = new Context();
     installRuntimeRemote(ctx, depsOf(tempDir(), jobs));
+
     expect(serviceOf(ctx).installPack({ pack: CORE })).toMatchObject({ ok: false, status: 500 });
     // 服务侧那句 `try { jobs.start(spec) } finally { detach() }`：把 finally 去掉或只在成功
     // 路径摘，就等于往宿主那一层常驻一扇「有人能收这桶作业」的闸门。
@@ -617,6 +668,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
       throw new Error(INSTALL_REFUSED);
     }
     const outcome = await jobs.hooks.get(started.jobId)?.done;
+
     expect(outcome?.status).toBe("failed");
     expect(outcome?.detail).toContain("pip exploded");
   });
@@ -627,13 +679,16 @@ describe("官方 Typert Remote：runtime 服务", () => {
     const ctx = new Context();
     installRuntimeRemote(ctx, depsOf(dataDir, jobs));
     const service = serviceOf(ctx);
+
     expect(service.cancelJob(null)).toMatchObject({ ok: false, status: 400 });
     expect(service.cancelJob({ jobId: "" })).toMatchObject({ ok: false, status: 400 });
     expect(service.cancelJob({ jobId: "someone-else" })).toMatchObject({ ok: false, status: 404 });
+
     const started = service.installPack({ pack: CORE });
     if (!started.ok) {
       throw new Error(INSTALL_REFUSED);
     }
+
     expect(service.cancelJob({ jobId: started.jobId })).toMatchObject({ ok: true });
     expect(jobs.kills).toStrictEqual([started.jobId]);
 
@@ -642,6 +697,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     const noJobs = fakeJobs({ jobs: false });
     const noJobsCtx = new Context();
     installRuntimeRemote(noJobsCtx, depsOf(tempDir(), noJobs));
+
     expect(serviceOf(noJobsCtx).cancelJob({ jobId: "x" })).toMatchObject({
       ok: false,
       status: 404,
@@ -655,6 +711,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     if (!running.ok) {
       throw new Error(INSTALL_REFUSED);
     }
+
     expect(killingService.cancelJob({ jobId: running.jobId })).toMatchObject({
       ok: false,
       status: 500,
@@ -675,6 +732,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
       throw new Error(INSTALL_REFUSED);
     }
     live = false;
+
     expect(service.cancelJob({ jobId: started.jobId })).toMatchObject({ ok: false, status: 503 });
   });
 
@@ -706,6 +764,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
       throw new Error(INSTALL_REFUSED);
     }
     broken = true;
+
     // 判据是「本包统一的那句 + 500」：让异常直接冒出去的话，卡片拿到的是原始错误串，
     // 与这张卡其余失败回执的形态不一致。
     expect(service.cancelJob({ jobId: started.jobId })).toMatchObject({
@@ -727,6 +786,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     // 把它报成 `{ ok: true }` 会让卡片显示「已取消」，而安装其实以别的结论收场了。
     jobs.views.set(started.jobId, "completed");
     const refused = service.cancelJob({ jobId: started.jobId });
+
     expect(refused).toMatchObject({ ok: false, status: 409 });
     // 报完之后这条作业不再被本服务记着：下一次安装不该被一条已结束的作业挡住。
     expect(service.installPack({ pack: BROWSER }).ok).toBe(true);
@@ -738,6 +798,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     const ctx = new Context();
     installRuntimeRemote(ctx, depsOf(dataDir, fakeJobs()));
     const status = await serviceOf(ctx).status();
+
     expect(status.packs.core).toBe("missing");
   });
 
@@ -749,6 +810,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     const ctx = new Context();
     installRuntimeRemote(ctx, depsOf(dataDir, fakeJobs()));
     const status = await serviceOf(ctx).status();
+
     expect(status.packs.browser).toBe("corrupt");
   });
 
@@ -778,6 +840,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     service.cancelJob({ jobId: started.jobId });
     gate.resolve(undefined);
     const outcome = await jobs.hooks.get(started.jobId)?.done;
+
     expect(outcome?.status).toBe("killed");
     expect(outcome?.detail).toContain("cancelled");
   });
@@ -802,6 +865,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
       throw new Error(INSTALL_REFUSED);
     }
     const outcome = await jobs.hooks.get(started.jobId)?.done;
+
     expect(outcome?.status).toBe("killed");
     expect(outcome?.detail).toBe("cancelled from settings card");
   });
@@ -815,6 +879,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
       throw new Error(INSTALL_REFUSED);
     }
     const status = await service.status();
+
     expect(status.job).toBeNull();
   });
 
@@ -827,6 +892,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
       throw new Error(INSTALL_REFUSED);
     }
     const status = await service.status();
+
     // 输出环形缓冲失效不改变「有一个安装在跑」：整份视图退回 null 会把正在装的环境显示成没在装，
     // 而卡片正是在这一位上决定要不要再给一次安装按钮。
     expect(status.job?.status).toBe("running");
@@ -848,10 +914,13 @@ describe("官方 Typert Remote：runtime 服务", () => {
       throw new Error(INSTALL_REFUSED);
     }
     const outcome = await jobs.hooks.get(started.jobId)?.done;
+
     expect(outcome?.status).toBe("failed");
     expect(outcome?.detail).toContain(PIP_FAILURE);
+
     // 作业视图只透出 status 与 output：detail 不进输出的话，界面就只看得见一个 failed。
     const shown = await service.status();
+
     expect(shown.job?.output).toContain("FAILED:");
     expect(shown.job?.output).toContain(PIP_FAILURE);
   });
@@ -869,6 +938,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     if (started.ok) {
       throw new Error("a registry that refuses the job must not report it as started");
     }
+
     // `this.job` 没写上，但那次安装已经在跑：不 abort 就是下一次安装的互斥盲区。
     expect(signals[0]?.aborted).toBe(true);
   });
@@ -888,6 +958,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     if (again.ok) {
       throw new Error("a live job of our kind must block a second install");
     }
+
     expect(again.error).toContain(started.jobId);
   });
 
@@ -905,6 +976,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     if (refused.ok) {
       throw new Error("a forgotten job must not report a successful cancel");
     }
+
     expect(refused.status).toBe(404);
     // 缺席按自愈处理之后，同一实例不必再被这条作业挡住。
     expect(service.installPack({ pack: BROWSER }).ok).toBe(true);
@@ -923,6 +995,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     // 首尾各放一个可辨识标记，长度与两端同时判。
     jobs.outputs.set(started.jobId, `HEAD${"-".repeat(5000)}TAIL`);
     const status = await service.status();
+
     expect(status.job?.output.length).toBe(4000);
     expect(status.job?.output.startsWith("HEAD")).toBe(false);
     expect(status.job?.output.endsWith("TAIL")).toBe(true);
@@ -956,6 +1029,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     }
     jobs.outputs.set(started.jobId, `${"-".repeat(9000)}TAIL`);
     const status = await service.status();
+
     expect(status.job?.output.endsWith("TAIL")).toBe(true);
     // 9004 个字符（9000 个横线 + TAIL）、尾窗 4000 ⇒ 起点是 5004。
     expect(seen).toStrictEqual([5004]);
@@ -1044,6 +1118,7 @@ describe("客户端读取器", () => {
     if (reader === undefined) {
       throw new TypeError(READER_MISSING);
     }
+
     await expect(reader.status()).resolves.toMatchObject({ job: null });
     await expect(reader.install(CORE)).resolves.toMatchObject({ ok: true, jobId: "job-1" });
     await expect(reader.repair(BROWSER)).resolves.toMatchObject({ ok: true, jobId: "job-2" });
@@ -1053,10 +1128,13 @@ describe("客户端读取器", () => {
 
   it("remote 缺席或命名空间没挂上时点名报错", async () => {
     const none = createRuntimeReader(hostOf({ remote: 42 }).host);
+
     await expect(none?.status() ?? Promise.reject(new Error("no reader"))).rejects.toThrow(
       /remote/u,
     );
+
     const unmounted = createRuntimeReader(hostOf({ namespace: 42 }).host);
+
     await expect(unmounted?.status() ?? Promise.reject(new Error("no reader"))).rejects.toThrow(
       /未提供/u,
     );
@@ -1071,9 +1149,11 @@ describe("客户端读取器", () => {
     if (reader === undefined) {
       throw new TypeError(READER_MISSING);
     }
+
     await expect(reader.install(CORE)).rejects.toThrow(/gateway restarted/u);
     await expect(reader.install(CORE)).resolves.toMatchObject({ ok: true });
     expect(mounts).toHaveLength(2);
+
     const refusing = createRuntimeReader(
       hostOf({
         namespace: namespaceStub({
@@ -1081,6 +1161,7 @@ describe("客户端读取器", () => {
         }),
       }).host,
     );
+
     await expect(
       refusing?.cancel("job-1") ?? Promise.reject(new Error("no reader")),
     ).rejects.toThrow(/refused/u);
@@ -1100,6 +1181,7 @@ describe("客户端读取器", () => {
     if (reader === undefined) {
       throw new TypeError(READER_MISSING);
     }
+
     await expect(reader.cancel("job-1")).rejects.toThrow(/at status/u);
   });
 
@@ -1126,6 +1208,7 @@ describe("客户端读取器", () => {
     if (reader === undefined) {
       throw new TypeError(READER_MISSING);
     }
+
     await expect(reader.status()).rejects.toThrow(/packs/u);
   });
 
@@ -1149,6 +1232,7 @@ describe("客户端读取器", () => {
     }
     const packParser = packTypert.create();
     const cancelParser = cancelTypert.create();
+
     expect(() => packParser.parse({ pack: "nope" })).toThrow(/known pack/u);
     expect(() => cancelParser.parse({ jobId: "" })).toThrow(/jobId/u);
     // 纯空白同样算「没有 jobId」：`min(1)` 只看长度，先 trim 才判得住。
@@ -1167,6 +1251,7 @@ describe("客户端读取器", () => {
     if (reader === undefined) {
       throw new TypeError(READER_MISSING);
     }
+
     await expect(reader.cancel("job-1")).rejects.toThrow(/REMOTE_BAD_ENVELOPE/u);
   });
 
@@ -1184,6 +1269,7 @@ describe("客户端读取器", () => {
     if (reader === undefined) {
       throw new TypeError(READER_MISSING);
     }
+
     await expect(reader.cancel("job-1")).rejects.toThrow(/^REMOTE_BAD_ENVELOPE: $/u);
   });
 
@@ -1210,8 +1296,11 @@ describe("客户端读取器", () => {
     if (reader === undefined) {
       throw new TypeError(READER_MISSING);
     }
+
     await expect(reader.status()).rejects.toThrow(/未提供/u);
+
     namespaceAvailable = true;
+
     await expect(reader.status()).resolves.toMatchObject({ job: null });
     expect(mounts, "第二次调用应当重新走一遍 $mount，而不是复用那条已 resolve 的 promise").toBe(2);
   });
@@ -1223,6 +1312,7 @@ describe("客户端读取器", () => {
       namespace: namespaceStub({ status: async () => undefined as never }),
     });
     const reader = createRuntimeReader(host);
+
     await expect(reader?.status() ?? Promise.reject(new Error("no reader"))).rejects.toThrow(
       /malformed envelope/u,
     );
@@ -1240,6 +1330,7 @@ describe("客户端读取器", () => {
     if (reader === undefined) {
       throw new TypeError(READER_MISSING);
     }
+
     await expect(reader.status()).rejects.toThrow(/malformed envelope: \{ ok, self \}/u);
   });
 
@@ -1253,6 +1344,7 @@ describe("客户端读取器", () => {
     if (reader === undefined) {
       throw new TypeError(READER_MISSING);
     }
+
     await expect(reader.status()).rejects.toThrow(/malformed envelope: \{\}/u);
   });
 });

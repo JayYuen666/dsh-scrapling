@@ -1,15 +1,20 @@
-// coverage-floor.mjs —— 逐份核对随包发布的 Python 源文件覆盖率。
+// coverage-floor.mjs —— 核对 Python 覆盖率的两级地板。
 //
-// coverage report --fail-under=74 量的是**整包平均**，一份文件掉下去会被别处抬平；
-// 这个脚本把 package.json.files 里那几份 py 源文件逐个对到 coverage json 的分文件读数，
-// 并要求每一份都 >= 下限。下限写在两处（本文件的 FLOOR 与 package.json 的
-// --fail-under），两处不一致时先判红：否则改一处就等于悄悄换了判据。
+// coverage report --fail-under=100 是**整包平均**的门面判据，但它按显示用的整数比较：
+// 真实 99.5% 会显示成 100% 并通过。这个脚本先从 coverage json 读原始总数，要求
+// >= TOTAL_FLOOR；再把 package.json.files 里那几份 py 源文件逐个对到分文件读数，
+// 要求每一份都 >= PER_FILE_FLOOR。package.json 的 --fail-under 与 TOTAL_DISPLAY_FLOOR
+// 不一致时先判红，否则改一处就等于悄悄换了判据。
 
 import { readFileSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 const ROOT = import.meta.dirname;
-const FLOOR = 74;
+// 门面判据：coverage.py 的 --fail-under 只按显示整数比较。
+export const TOTAL_DISPLAY_FLOOR = 100;
+// 精确判据：coverage json 里的原始总数。
+export const TOTAL_FLOOR = 100;
+export const PER_FILE_FLOOR = 100;
 // 只认字面文件名：目录或 glob 写进 files 之后，下面按名字比对会静默对空。
 const LITERAL_PY = /^py\/[\w.-]+\.py$/u;
 
@@ -128,9 +133,9 @@ function validateShipped(pkg) {
   if (scriptFloor === null) {
     return null;
   }
-  if (scriptFloor !== FLOOR) {
+  if (scriptFloor !== TOTAL_DISPLAY_FLOOR) {
     process.stderr.write(
-      `地板两处不一致：coverage:floor 的 --fail-under=${String(scriptFloor)}，本文件 FLOOR=${String(FLOOR)}\n`,
+      `地板不一致：coverage:floor 的 --fail-under=${String(scriptFloor)}，本文件 TOTAL_DISPLAY_FLOOR=${String(TOTAL_DISPLAY_FLOOR)}\n`,
     );
     return null;
   }
@@ -147,7 +152,7 @@ function validateShipped(pkg) {
   return shipped;
 }
 
-function failuresOf(shipped, measured) {
+export function failuresOf(shipped, measured) {
   const failures = [];
   for (const entry of shipped) {
     const info = measured.get(entry);
@@ -156,15 +161,29 @@ function failuresOf(shipped, measured) {
       continue;
     }
     const pct = info.summary?.percent_covered;
-    // `typeof NaN === "number"` 为真，而 `NaN < FLOOR` 恒假 —— 只判 typeof 会把
+    // `typeof NaN === "number"` 为真，而 `NaN < PER_FILE_FLOOR` 恒假 —— 只判 typeof 会把
     // “读数缺了/坏了” 当成“通过”。必须用 isFinite 把 NaN 与 Infinity 一起排掉。
-    if (typeof pct !== "number" || !Number.isFinite(pct) || pct < FLOOR) {
+    if (typeof pct !== "number" || !Number.isFinite(pct) || pct < PER_FILE_FLOOR) {
       failures.push(
-        `${entry}: ${typeof pct === "number" && Number.isFinite(pct) ? pct.toFixed(2) : "?"}% < ${String(FLOOR)}%`,
+        `${entry}: ${typeof pct === "number" && Number.isFinite(pct) ? pct.toFixed(2) : "?"}% < ${String(PER_FILE_FLOOR)}%`,
       );
     }
   }
   return failures;
+}
+
+/**
+ * 原始总覆盖率是否低于精确地板。
+ *
+ * @param coverage - coverage json 内容
+ * @returns 失败说明；通过时返回 null
+ */
+export function totalFailureOf(coverage) {
+  const total = coverage.totals?.percent_covered;
+  if (typeof total !== "number" || !Number.isFinite(total) || total < TOTAL_FLOOR) {
+    return `总覆盖率 ${typeof total === "number" && Number.isFinite(total) ? total.toFixed(2) : "?"}% < ${String(TOTAL_FLOOR)}%`;
+  }
+  return null;
 }
 
 function main() {
@@ -181,13 +200,20 @@ function main() {
   if (measured === null) {
     return 1;
   }
+  const totalFailure = totalFailureOf(coverage);
+  if (totalFailure !== null) {
+    process.stderr.write(`${totalFailure}\n`);
+    return 1;
+  }
   const failures = failuresOf(shipped, measured);
   if (failures.length > 0) {
-    process.stderr.write(`Python 分文件覆盖率低于 ${String(FLOOR)}%：\n${failures.join("\n")}\n`);
+    process.stderr.write(
+      `Python 分文件覆盖率低于 ${String(PER_FILE_FLOOR)}%：\n${failures.join("\n")}\n`,
+    );
     return 1;
   }
   process.stdout.write(
-    `Python 分文件覆盖率：${String(shipped.length)} 份，均 >= ${String(FLOOR)}%\n`,
+    `Python 覆盖率：总 ${coverage.totals.percent_covered.toFixed(2)}% >= ${String(TOTAL_FLOOR)}%，分文件 ${String(shipped.length)} 份均 >= ${String(PER_FILE_FLOOR)}%\n`,
   );
   return 0;
 }

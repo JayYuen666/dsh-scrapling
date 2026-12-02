@@ -467,13 +467,16 @@ describe("测试架：展开器与 effect 时机", () => {
       type: Symbol.for("react.fragment"),
       props: { children: [{ type: "input", props: { "data-field": "wrapped" } }] },
     };
+
     expect(hostNodes(expand(fragment)).map((node) => node.props["data-field"])).toStrictEqual([
       "wrapped",
     ]);
+
     const memoLike = {
       type: { $$typeof: Symbol.for("react.memo") },
       props: { children: [{ type: "span", props: { children: "inside" } }] },
     };
+
     expect(textOf(expand(memoLike))).toContain("inside");
     expect(() => {
       expand({ type: 7, props: {} });
@@ -494,17 +497,24 @@ describe("测试架：展开器与 effect 时机", () => {
       return { type: "output", props: { value: count } };
     };
     const rendered = expand(renderProbe());
+
     // 渲染期一次都不执行：effect 里那句 setCount 若在此刻跑，drawCard 的 cursor 归零会让
     // 后续槽位错位，而本卡 54 个控件的断言仍可能全绿。
     expect(seen).toStrictEqual([]);
     expect(hostNodes(rendered)[0]?.props.value).toBe(0);
+
     runPendingEffects();
+
     expect(seen).toStrictEqual(["effect"]);
+
     runCleanups();
+
     expect(seen).toStrictEqual(["effect", "cleanup"]);
+
     // 提交阶段那次 setState 落在槽位上：按 drawCard 的做法把 cursor 归零再渲染，读到的就是新值。
     runtime.box.cursor = 0;
     const rerendered = expand(renderProbe());
+
     expect(hostNodes(rerendered)[0]?.props.value).toBe(1);
   });
 
@@ -523,12 +533,15 @@ describe("测试架：展开器与 effect 时机", () => {
     };
     drawOnce();
     drawOnce();
+
     // 卡片把 useCallback 的结果写进 effect 的依赖里：这里每次给新闭包，那条 effect 就会每轮
     // 重跑，真实 React 里它不会——计时器与请求序号都因此被测成另一个东西。
     expect(callbacks[1]).toBe(callbacks[0]);
     expect(memos[1]).toBe(memos[0]);
+
     dep = { tick: 2 };
     drawOnce();
+
     expect(callbacks[2]).not.toBe(callbacks[1]);
     expect(memos[2]).not.toBe(memos[1]);
   });
@@ -552,8 +565,11 @@ describe("测试架：展开器与 effect 时机", () => {
       throw new Error("探针没有登记 setState");
     }
     writeCount(0);
+
     expect(rerenders).toBe(0);
+
     writeCount(5);
+
     expect(rerenders).toBe(1);
   });
 });
@@ -569,15 +585,19 @@ describe("scrapling 设置卡：渲染结构", () => {
     const { form } = formOf({});
     const card = mountCard({ ...PAGE, t, form });
     const tree = card.tree();
+
     expect(textOf(tree)).toContain(t("group.runtime.title"));
     expect(textOf(tree)).toContain(t("group.network.note"));
+
     let fields = 0;
     for (const group of SETTINGS_GROUPS) {
       for (const field of group.fields) {
         fields += 1;
+
         expect(controlOf(tree, field.key), `字段 ${field.key} 没有控件`).toBeDefined();
       }
     }
+
     // 这两个数字**刻意不从 SETTINGS_GROUPS 推导**：上面那个循环的期望值来自同一张表，
     // 表被删空时它照样全绿。独立写死的规模才是「字段表面变了要有人确认」的哨兵，
     // 代价是改表时要同步这两个数（本仓判据要求期望值独立写死，不接受自证）。
@@ -588,13 +608,18 @@ describe("scrapling 设置卡：渲染结构", () => {
   it("控件按字段种类选型：开关 / 下拉 / 数字文本框 / 密码框", () => {
     const { form } = formOf({});
     const tree = mountCard({ ...PAGE, t, form }).tree();
+
     expect(controlOf(tree, "failFastOnMissingPython").props.role).toBe("switch");
     expect(controlOf(tree, "extractionType").props.role).toBe("combobox");
+
     const numeric = controlOf(tree, "crawlMaxItems");
+
     expect(numeric.type).toBe("input");
     expect(numeric.props.inputMode).toBe("numeric");
     expect(numeric.props.type).toBe("text");
+
     const secret = controlOf(tree, "proxyUrl");
+
     expect(secret.type).toBe("input");
     expect(secret.props.type).toBe("password");
   });
@@ -605,14 +630,24 @@ describe("scrapling 设置卡：渲染结构", () => {
       failFastOnMissingPython: false,
       extractionType: "html",
     });
-    const tree = mountCard({ ...PAGE, t, form }).tree();
+    const card = mountCard({ ...PAGE, t, form });
+    const tree = card.tree();
+
     expect(controlOf(tree, "crawlMaxItems").props.value).toBe("42");
     expect(controlOf(tree, "failFastOnMissingPython").props["aria-checked"]).toBe(false);
+
     const enumTrigger = controlOf(tree, "extractionType");
+
     expect(textOf(enumTrigger.props.children)).toContain("html");
-    const optionText = hostNodes(tree)
+
+    // 共享 SelectField 收起时只留一个空的 listbox 外壳，候选项要到展开后才铺进树里。
+    // 所以这里必须先真的把下拉打开一次：直接扫收起态的树会一条 `role="option"` 都拿不到，
+    // 那样写成的 `arrayContaining` 断言等于在验一个空集合。
+    click(enumTrigger);
+    const optionText = hostNodes(card.tree())
       .filter((node) => node.props.role === "option")
       .map((node) => textOf(node.props.children));
+
     expect(optionText).toStrictEqual(
       expect.arrayContaining([
         expect.stringContaining("markdown"),
@@ -627,6 +662,7 @@ describe("scrapling 设置卡：渲染结构", () => {
     // 显式写成 false，测的是「宿主值优先」；这一位没写时读成 false 就把默认行为反着显示了。
     const { form } = formOf({ crawlMaxItems: 1000 });
     const tree = mountCard({ ...PAGE, t, form }).tree();
+
     expect(controlOf(tree, "failFastOnMissingPython").props["aria-checked"]).toBe(true);
   });
 
@@ -636,6 +672,7 @@ describe("scrapling 设置卡：渲染结构", () => {
     change(card.tree(), "crawlMaxItems", "250");
     click(saveButton(card.tree()));
     await flush();
+
     expect(fixture.calls).toHaveLength(1);
     expect(textOf(card.tree())).toContain(t("failed", { reason: "Error: channel closed" }));
     // 草稿必须还在：写失败后把输入框抹回宿主值，用户就不知道自己刚改过什么。
@@ -645,6 +682,7 @@ describe("scrapling 设置卡：渲染结构", () => {
   it("summary 视图不渲染表单控件", () => {
     const { form } = formOf({});
     const tree = mountCard({ view: "summary", t, form }).tree();
+
     expect(hostNodes(tree).filter((node) => node.props["data-field"] !== undefined)).toStrictEqual(
       [],
     );
@@ -659,14 +697,18 @@ describe("scrapling 设置卡：渲染结构", () => {
     if (reveal === undefined) {
       throw new Error("找不到凭据字段的显示按钮");
     }
+
     expect(controlOf(card.tree(), "proxyUrl").props.type).toBe("password");
+
     click(reveal);
+
     expect(controlOf(card.tree(), "proxyUrl").props.type).toBe("text");
   });
 
   it("只读：控件与保存按钮一起禁用，状态说明可见", () => {
     const { form } = formOf({}, { writable: false });
     const tree = mountCard({ ...PAGE, t, form }).tree();
+
     expect(controlOf(tree, "pythonBin").props.disabled).toBe(true);
     expect(controlOf(tree, "failFastOnMissingPython").props.disabled).toBe(true);
     expect(saveButton(tree).props.disabled).toBe(true);
@@ -676,6 +718,7 @@ describe("scrapling 设置卡：渲染结构", () => {
   it("没有运行环境读取接口时给出可照抄的 CLI 命令", () => {
     const { form } = formOf({});
     const tree = mountCard({ ...PAGE, t, form }).tree();
+
     expect(textOf(tree)).toContain(t("runtimeUnavailable"));
     expect(textOf(tree)).toContain("dsh-scrapling setup --feature <pack> --apply");
   });
@@ -703,6 +746,7 @@ describe("scrapling 设置卡：渲染结构", () => {
     const card = mountCard({ ...PAGE, t, form, runtime: reader });
     await flush();
     const text = textOf(card.tree());
+
     expect(text).toContain(t("runtime.via.managed-venv"));
     expect(text).not.toContain(MANAGED_VIA);
     expect(text).not.toContain("runtime.via.");
@@ -734,6 +778,7 @@ describe("scrapling 设置卡：渲染结构", () => {
     const card = mountCard({ ...PAGE, t, form, runtime: reader });
     await flush();
     const progress = hostNodes(card.tree()).find((node) => node.type === "progress");
+
     expect(progress?.props.role).toBe("progressbar");
     expect(progress?.props.value).toBeUndefined();
 
@@ -742,6 +787,7 @@ describe("scrapling 设置卡：渲染结构", () => {
     current = { ...status, job: { ...job, status: "completed" } };
     const completedCard = mountCard({ ...PAGE, t, form, runtime: reader });
     await flush();
+
     expect(hostNodes(completedCard.tree()).some((node) => node.type === "progress")).toBe(false);
   });
 
@@ -772,6 +818,7 @@ describe("scrapling 设置卡：渲染结构", () => {
       const dot = hostNodes(line).find((node) => classNameOf(node).startsWith("dsu-dot"));
       return dot === undefined ? "" : classNameOf(dot);
     };
+
     expect(dotOf("runtime-python")).toContain("dsu-dotOk");
     expect(dotOf("runtime-pack-core")).toContain("dsu-dotOk");
     expect(dotOf("runtime-pack-browser")).toContain("dsu-dotMute");
@@ -794,9 +841,12 @@ describe("scrapling 设置卡：保存回路", () => {
     const fixture = formOf({ pythonBin: "", crawlMaxItems: 1000 });
     const card = mountCard({ ...PAGE, t, form: fixture.form });
     change(card.tree(), "crawlMaxItems", "250");
+
     expect(statusText(card.tree())).toContain(t("statusChanged", { count: 1 }));
+
     click(saveButton(card.tree()));
     await flush();
+
     expect(fixture.calls).toStrictEqual([
       { ops: [{ op: "set", path: ["crawlMaxItems"], value: 250 }], revision: 7 },
     ]);
@@ -807,13 +857,16 @@ describe("scrapling 设置卡：保存回路", () => {
     const fixture = formOf({ crawlMaxItems: 1000 });
     const card = mountCard({ ...PAGE, t, form: fixture.form });
     change(card.tree(), "crawlMaxItems", "1.");
+
     expect(saveButton(card.tree()).props.disabled).toBe(true);
     expect(byField(card.tree(), "discard")[0]?.props.disabled).toBe(false);
     expect(statusText(card.tree())).toContain(t("statusInvalid", { count: 1 }));
+
     click(saveButton(card.tree()));
     // 与其余用例同一形状：等一拍再断言「没发出写入」。这里原先不加等待就能过，
     // 靠的是实现在第一个 await 之前就按非法项提前返回 —— 那是时序细节，不是判据。
     await flush();
+
     expect(fixture.calls).toStrictEqual([]);
     expect(controlOf(card.tree(), "crawlMaxItems").props.value).toBe("1.");
   });
@@ -824,20 +877,24 @@ describe("scrapling 设置卡：保存回路", () => {
     change(card.tree(), "crawlMaxItems", "");
     click(saveButton(card.tree()));
     await flush();
+
     expect(fixture.calls[0]?.ops).toStrictEqual([{ op: "unset", path: ["crawlMaxItems"] }]);
   });
 
   it("改出去再改回宿主原值即回到干净态，卡顶不再重复状态行", () => {
     const fixture = formOf({ crawlMaxItems: 1000 });
     const card = mountCard({ ...PAGE, t, form: fixture.form });
+
     expect(hostNodes(card.tree()).some((node) => classNameOf(node) === "dsu-statusbar")).toBe(
       false,
     );
 
     change(card.tree(), "crawlMaxItems", "250");
+
     expect(statusText(card.tree())).toContain(t("statusChanged", { count: 1 }));
 
     change(card.tree(), "crawlMaxItems", "1000");
+
     expect(statusText(card.tree())).toBe(t("statusClean"));
     expect(saveButton(card.tree()).props.disabled).toBe(true);
   });
@@ -848,6 +905,7 @@ describe("scrapling 设置卡：保存回路", () => {
     change(card.tree(), "crawlMaxItems", "250");
     click(saveButton(card.tree()));
     await flush();
+
     expect(textOf(card.tree())).toContain(t("rejected"));
     expect(saveButton(card.tree()).props.disabled).toBe(false);
     expect(controlOf(card.tree(), "crawlMaxItems").props.value).toBe("250");
@@ -858,6 +916,7 @@ describe("scrapling 设置卡：保存回路", () => {
     const card = mountCard({ ...PAGE, t, form: fixture.form });
     change(card.tree(), "crawlMaxItems", "250");
     click(controlOf(card.tree(), "discard"));
+
     expect(controlOf(card.tree(), "crawlMaxItems").props.value).toBe("1000");
     expect(saveButton(card.tree()).props.disabled).toBe(true);
   });
@@ -901,9 +960,12 @@ describe("scrapling 设置卡：运行时轮询计时器的回收", () => {
     mountCard({ ...PAGE, t, form: formOf({}).form, runtime: reader });
     // 首次装载 effect 的应答落在微任务里：跑完它 running 才为真，计时器才开。
     await vi.advanceTimersByTimeAsync(0);
+
     expect(vi.getTimerCount()).toBe(1);
+
     const beforePoll = reads;
     await vi.advanceTimersByTimeAsync(4000);
+
     // 判据要先证明自己量得到东西：计时器活着时回读次数必须往上涨。
     expect(reads).toBeGreaterThan(beforePoll);
   });

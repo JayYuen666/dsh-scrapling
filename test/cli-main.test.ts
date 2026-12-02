@@ -68,6 +68,7 @@ describe("cli-main 入口", () => {
 
   it("认不出的命令打用法并退 2，退出码真落在进程上", async () => {
     const result = await runEntry([]);
+
     expect(result.status).toBe(2);
     expect(result.stdout).toContain("用法：dsh-scrapling setup");
     // 用法行走 stdout：解析失败不是「异常」，不该被塞进 stderr。
@@ -77,8 +78,11 @@ describe("cli-main 入口", () => {
   it("状态查询成功时退出码是 0，且 stdout 是一份可解析的 JSON", async () => {
     const absent = path.join(tempDir(), "absent");
     const result = await runEntry(["setup", "--status", "--profile", absent]);
+
     expect(result.status).toBe(0);
+
     const parsed: unknown = JSON.parse(result.stdout);
+
     expect(parsed).toBeTypeOf("object");
   });
 
@@ -90,8 +94,11 @@ describe("cli-main 入口", () => {
     const notADirectory = path.join(tempDir(), "profile");
     writeFileSync(notADirectory, "");
     const result = await runEntry(["setup", "--status", "--profile", notADirectory]);
+
     expect(result.status).toBe(1);
+
     const output = result.stdout + result.stderr;
+
     expect(output).toContain("command failed: ");
     expect(output).toContain("command failed: Error:");
     // 一段未捕获异常会带 `at ` 的栈帧与 `Node.js v` 尾巴；catch 接住之后只剩那一行。
@@ -120,8 +127,11 @@ describe("cli-main 入口", () => {
       ["setup", "--status"],
       [`--import=${pathToFileURL(preload).href}`],
     );
+
     expect(result.status).toBe(1);
+
     const output = result.stdout + result.stderr;
+
     expect(output).toContain("command failed: Error: homedir unavailable (preload)");
     expect(output).not.toContain("Node.js v");
     expect(output.trimEnd().split("\n")).toHaveLength(1);

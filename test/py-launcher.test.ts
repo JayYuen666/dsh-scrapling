@@ -84,20 +84,25 @@ describe("py-launcher", () => {
   it("仓内 venv 存在时 --path 给绝对路径", async () => {
     const root = venvRoot();
     const result = await run(["--path", `--root=${root}`]);
+
     expect(result.stdout.trim()).toBe(path.join(root, "_env", ".venv", VENV_DIR, VENV_EXE));
   });
 
   it("没有 venv 时 --path 回落到 PATH 上的名字", async () => {
     const result = await run(["--path", `--root=${tempDir()}`]);
+
     expect(result.stdout.trim()).toBe(PATH_PYTHON);
   });
 
   it("--bin 只在 venv 可用时给目录", async () => {
     const root = venvRoot();
     const withVenv = await run(["--bin", `--root=${root}`]);
+
     expect(withVenv.stdout.trim()).toBe(path.join(root, "_env", ".venv", VENV_DIR));
+
     // 没有 venv 时不能给个空行：调用方会把它拼进 PATH 的空段（等于把当前目录塞进 PATH）。
     const withoutVenv = await run(["--bin", `--root=${tempDir()}`]);
+
     expect(withoutVenv.stdout).toBe("");
     expect(withoutVenv.status).not.toBe(0);
     expect(withoutVenv.stderr).toContain("--bin");
@@ -110,12 +115,15 @@ describe("py-launcher", () => {
       run(["--which", `--root=${root}`]),
       run(["--path", `--root=${root}`]),
     ]);
+
     // 整行精确比对：`toContain` 下「同一行里既打出 venv 路径又打出 PATH 回落名」这种自相矛盾
     // 的回答也判绿，而那正是这条用例要排除的形状。
     expect(withVenv.stdout).toBe(`${WHICH_PREFIX}${venvPath}\n`);
     // 标题说的那件事：--which 报的那一支与 --path 交出去的那一支是同一个字符串。
     expect(withVenv.stdout.trim().slice(WHICH_PREFIX.length)).toBe(asPath.stdout.trim());
+
     const withoutVenv = await run(["--which", `--root=${tempDir()}`]);
+
     // 文案是「没有**可用的**」而不是「没有」：`usable` 把同名目录与无可执行位的文件也判成
     // 不可用，只说「没有」会让「venv 坏了」被读成「venv 不存在」。
     expect(withoutVenv.stdout).toBe(
@@ -131,8 +139,11 @@ describe("py-launcher", () => {
       "-c",
       "import os,sys;sys.exit(0 if os.environ.get('PY_LAUNCHER_PROBE')=='1' else 3)",
     ]);
+
     expect(probe.status).toBe(0);
+
     const failing = await run([`--root=${root}`, "-c", "raise SystemExit(7)"]);
+
     expect(failing.status).toBe(7);
   });
 
@@ -143,7 +154,9 @@ describe("py-launcher", () => {
     // 这一档成立的前提是 `_env/.venv` 已建好且可执行，由 `test/global-setup.ts` 保证：解释器
     // 不在位时整次运行点名拒掉，而不是让这条断言在干净检出上红成一句看不出成因的失败。
     expect(resolvePythonBin("", REPO)).toStrictEqual({ path: LOCAL_PYTHON, via: "_env/.venv" });
+
     const resolved = await run(["--path"]);
+
     expect(resolved.stdout.trim()).toBe(LOCAL_PYTHON);
   });
 
@@ -151,25 +164,34 @@ describe("py-launcher", () => {
     const root = tempDir();
     mkdirSync(path.join(root, "_env", ".venv", VENV_DIR, VENV_EXE), { recursive: true });
     const result = await run(["--path", `--root=${root}`]);
+
     expect(result.stdout.trim()).toBe(PATH_PYTHON);
   });
 
   it("--root 的空格形式与等号形式等价", async () => {
     const root = venvRoot();
     const result = await run(["--path", "--root", root]);
+
     expect(result.stdout.trim()).toBe(path.join(root, "_env", ".venv", VENV_DIR, VENV_EXE));
   });
 
   it("参数写错时退 2，而不是当成跑模式", async () => {
     const duplicate = await run(["--which", "--path"]);
+
     expect(duplicate.status).toBe(2);
     expect(duplicate.stderr).toContain("只接受一个模式");
+
     const emptyRoot = await run(["--which", "--root="]);
+
     expect(emptyRoot.status).toBe(2);
     expect(emptyRoot.stderr).toContain("--root=");
+
     const missingRoot = await run(["--which", "--root"]);
+
     expect(missingRoot.status).toBe(2);
+
     const reportWithArgs = await run(["--which", "extra"]);
+
     expect(reportWithArgs.status).toBe(2);
     expect(reportWithArgs.stderr).toContain("报告模式");
   });
@@ -180,6 +202,7 @@ describe("py-launcher", () => {
       "-c",
       "import os,signal;os.kill(os.getpid(),signal.SIGTERM)",
     ]);
+
     expect(result.status).toBe(143);
   });
 
@@ -189,6 +212,7 @@ describe("py-launcher", () => {
     mkdirSync(bin, { recursive: true });
     writeFileSync(path.join(bin, VENV_EXE), "");
     const result = await run(["--path", `--root=${root}`]);
+
     expect(result.stdout.trim()).toBe(PATH_PYTHON);
   });
 
@@ -196,6 +220,7 @@ describe("py-launcher", () => {
     // 文件头第 10 行承诺 `[-- python 参数...]`。实现若把 `--` 一起透传，python 会把
     // 它当成脚本路径并报 `can't open file '.../--'`；这里要的是 stdout 里那句 ok。
     const result = await run([`--root=${tempDir()}`, "--", "-c", "print('ok')"]);
+
     expect(result.status).toBe(0);
     expect(result.stdout.trim()).toBe("ok");
   });
@@ -204,6 +229,7 @@ describe("py-launcher", () => {
     // `--env --root=/tmp` 会被 splitEnv 读成「键 --root、值 /tmp」，于是本该是启动器旗标的
     // 那个 --root 被静默吞掉、当成环境变量送进子进程 —— 命令照样退 0，只是解析根没生效。
     const result = await run(["--env", "--root=/tmp", "-c", "print('swallowed')"]);
+
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("不能以 - 开头");
     expect(result.stdout).toBe("");
@@ -213,6 +239,7 @@ describe("py-launcher", () => {
     // 两层各写一次 stderr 时同一处错会打两行（「要写成 KEY=VALUE」+「取值不合法」），
     // 而第二行给不出任何新信息。形状错与旗标误吞的出路不同，文案也不该混。
     const shape = await run(["--env=BOGUS"]);
+
     expect(shape.status).toBe(2);
     expect(shape.stderr.trimEnd().split("\n")).toStrictEqual([
       "--env 要写成 KEY=VALUE；现在给的是 BOGUS",
@@ -231,6 +258,7 @@ describe("py-launcher", () => {
     await delay(500);
     child.kill("SIGTERM");
     const [code, signal] = (await once(child, "close")) as [number | null, NodeJS.Signals | null];
+
     expect(signal).toBeNull();
     expect(code).toBe(143);
   });

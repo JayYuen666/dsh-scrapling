@@ -218,6 +218,7 @@ describe("search provider 可用性", () => {
     const calls: SidecarCall[] = [];
     const readySidecar = makeSidecar({ calls });
     const ready = createWebSearchProvider(deps({ sidecar: readySidecar }));
+
     expect(ready.available()).toBe(true);
     expect(calls).toStrictEqual([]);
 
@@ -225,16 +226,19 @@ describe("search provider 可用性", () => {
     // 在账本上才判得出来。内联假件里那个永远 resolve、又不记录的 call 判不了这件事。
     const deadCalls: SidecarCall[] = [];
     const dead = Object.assign(makeSidecar({ calls: deadCalls }), { alive: false });
+
     expect(createWebSearchProvider(deps({ sidecar: dead })).available()).toBe(false);
     expect(deadCalls).toStrictEqual([]);
 
     const noCapsCalls: SidecarCall[] = [];
     const noCaps = Object.assign(makeSidecar({ calls: noCapsCalls }), { capabilities: undefined });
+
     expect(createWebSearchProvider(deps({ sidecar: noCaps })).available()).toBe(false);
     expect(noCapsCalls).toStrictEqual([]);
 
     const browserOnlyCalls: SidecarCall[] = [];
     const browserOnly = makeSidecar({ capabilities: { browser: true }, calls: browserOnlyCalls });
+
     expect(createWebSearchProvider(deps({ sidecar: browserOnly })).available()).toBe(false);
     expect(browserOnlyCalls).toStrictEqual([]);
   });
@@ -294,9 +298,12 @@ describe("search provider 的 ready()：内置 web_search 要不要露面", () =
   it("sidecar 没握手时 ready 为 false —— 与 available 同一道前提", async () => {
     const dead = Object.assign(makeSidecar(), { alive: false });
     const deadProvider = createWebSearchProvider(deps({ sidecar: dead }));
+
     await expect(readyOf(deadProvider)).resolves.toBe(false);
+
     const noCaps = Object.assign(makeSidecar(), { capabilities: undefined });
     const noCapsProvider = createWebSearchProvider(deps({ sidecar: noCaps }));
+
     await expect(readyOf(noCapsProvider)).resolves.toBe(false);
   });
 
@@ -304,20 +311,26 @@ describe("search provider 的 ready()：内置 web_search 要不要露面", () =
     // 这正是「装好了插件、什么都没配」的默认态：web_search 不该出现在模型面前，否则模型
     // 每调一次都吃 SEARCH_AUTH 或 SEARCH_BACKEND_MISSING，而它没有任何办法自救。
     const provider = createWebSearchProvider(deps({ backend: "auto" }));
+
     await expect(readyOf(provider, undefined)).resolves.toBe(false);
     await expect(readyOf(provider, "deepseek")).resolves.toBe(false);
   });
 
   it("auto 下三种发现路径各自把 ready 打开", async () => {
     const byTavily = createWebSearchProvider(deps({ backend: "auto", apiKey: TAVILY_KEY }));
+
     await expect(readyOf(byTavily, undefined)).resolves.toBe(true);
+
     const bySearxng = createWebSearchProvider(
       deps({ backend: "auto", searxngEndpoint: SEARX_ENDPOINT }),
     );
+
     await expect(readyOf(bySearxng, undefined)).resolves.toBe(true);
+
     const byPublicFallback = createWebSearchProvider(
       deps({ backend: "auto", publicFallback: true }),
     );
+
     await expect(readyOf(byPublicFallback, undefined)).resolves.toBe(true);
   });
 
@@ -325,8 +338,11 @@ describe("search provider 的 ready()：内置 web_search 要不要露面", () =
     // 与 selectKey 同一条规则的两面：这里不判的话，选 tavily 却只有 brave key 的部署会
     // 一直露着 web_search，每次调用都 401。
     const wrongKey = createWebSearchProvider(deps({ backend: "tavily", braveApiKey: BRAVE_KEY }));
+
     await expect(readyOf(wrongKey, undefined)).resolves.toBe(false);
+
     const rightKey = createWebSearchProvider(deps({ backend: "tavily", apiKey: TAVILY_KEY }));
+
     await expect(readyOf(rightKey, undefined)).resolves.toBe(true);
   });
 
@@ -339,6 +355,7 @@ describe("search provider 的 ready()：内置 web_search 要不要露面", () =
       createWebSearchProvider(deps({ backend: "searxng", searxngEndpoint: SEARX_ENDPOINT })),
     ];
     const verdicts = await Promise.all(providers.map((provider) => readyOf(provider)));
+
     expect(verdicts).toStrictEqual([true, true, true, true, true]);
   });
 
@@ -349,6 +366,7 @@ describe("search provider 的 ready()：内置 web_search 要不要露面", () =
     const unknownBackend = createWebSearchProvider(
       deps({ backend: "nope" as unknown as SearchBackend, apiKey: TAVILY_KEY }),
     );
+
     await expect(readyOf(unknownBackend)).resolves.toBe(false);
   });
 
@@ -358,6 +376,7 @@ describe("search provider 的 ready()：内置 web_search 要不要露面", () =
     const provider = createWebSearchProvider(
       deps({ sidecar, backend: "tavily", apiKey: TAVILY_KEY }),
     );
+
     await expect(readyOf(provider, undefined)).resolves.toBe(true);
     await expect(readyOf(provider, "deepseek")).resolves.toBe(true);
     expect(calls).toStrictEqual([]);
@@ -391,7 +410,9 @@ describe("search provider 的 ready()：内置 web_search 要不要露面", () =
 
   it("deepseek 没有 auth 服务或没有已配置凭据时 ready 为 false", async () => {
     const withoutAuth = createWebSearchProvider(deps({ backend: "deepseek" }));
+
     await expect(readyOf(withoutAuth)).resolves.toBe(false);
+
     const auth: DeepSeekAuthLike = {
       candidates: () => [],
       authorize: () => Promise.resolve(undefined),
@@ -400,6 +421,7 @@ describe("search provider 的 ready()：内置 web_search 要不要露面", () =
       ...deps({ backend: "deepseek" }),
       deepseekAuth: auth,
     });
+
     await expect(readyOf(withoutCredential)).resolves.toBe(false);
   });
 });
@@ -435,6 +457,7 @@ describe("reading 热改配置", () => {
     await provider.search({ query: "second" });
 
     const discover = calls.filter((call) => call.method === DISCOVER);
+
     expect(discover).toHaveLength(2);
     expect(discover[0]?.params["timeoutSeconds"]).toBe(30);
     expect(discover[1]?.params["timeoutSeconds"]).toBe(45);
@@ -452,8 +475,11 @@ describe("reading 热改配置", () => {
       ...deps({ backend: "auto" }),
       apiKey: () => holder.apiKey,
     });
+
     await expect(readyOf(provider, undefined)).resolves.toBe(false);
+
     holder.apiKey = TAVILY_KEY;
+
     await expect(readyOf(provider, undefined)).resolves.toBe(true);
     expect(provider.available()).toBe(true);
   });
@@ -463,6 +489,7 @@ describe("search provider 检索与按策略读取", () => {
   it("省略 maxResults 时按宿主默认请求 10 条", async () => {
     const calls: SidecarCall[] = [];
     await createWebSearchProvider(deps({ sidecar: makeSidecar({ calls }) })).search({ query: "q" });
+
     expect(calls[0]?.params["maxResults"]).toBe(10);
   });
 
@@ -494,6 +521,7 @@ describe("search provider 检索与按策略读取", () => {
         renderTopN: 0,
       }),
     ).search({ query: "hello" });
+
     expect(fallbackCalls[0]?.params).toMatchObject({ backend: "auto", publicFallback: true });
     expect(result.sources.map((source) => source.url)).toStrictEqual([PAGE_A, PAGE_B, PAGE_C]);
     expect(calls.slice(1).map((call) => call.url)).toStrictEqual([PAGE_A, PAGE_B, PAGE_A, PAGE_B]);
@@ -547,6 +575,7 @@ describe("search provider 检索与按策略读取", () => {
       onFetch: () => ({ content: "x".repeat(chars), truncated: false }),
     });
     await createWebSearchProvider(deps({ sidecar, renderTopN: 1 })).search({ query: "q" });
+
     expect(calls.slice(1).map((call) => call.method)).toStrictEqual(methods);
   });
 
@@ -639,6 +668,7 @@ describe("search provider 检索与按策略读取", () => {
     const result = await createWebSearchProvider(deps({ sidecar, renderTopN: 0 })).search({
       query: "q",
     });
+
     expect(result.sources).toStrictEqual([
       { url: "https://a.test/path?b=2", title: "first" },
       { url: PAGE_B, title: "second" },
@@ -660,6 +690,7 @@ describe("search provider 检索与按策略读取", () => {
     const result = await createWebSearchProvider(deps({ sidecar, renderTopN: 0 })).search({
       query: "q",
     });
+
     expect(result.sources[0]).toStrictEqual({
       url: PAGE_A,
       title: "A",
@@ -679,9 +710,12 @@ describe("search provider 检索与按策略读取", () => {
       );
       await provider.search({ query: "cached" });
       await provider.search({ query: "cached" });
+
       expect(calls.filter((call) => call.method === DISCOVER)).toHaveLength(1);
+
       vi.advanceTimersByTime(SEARCH_CACHE_TTL_MS + 1);
       await provider.search({ query: "cached" });
+
       expect(calls.filter((call) => call.method === DISCOVER)).toHaveLength(2);
     } finally {
       vi.useRealTimers();
@@ -690,6 +724,7 @@ describe("search provider 检索与按策略读取", () => {
 
   it("发现缓存最多 128 项，超出后淘汰最旧项", async () => {
     expect(SEARCH_CACHE_MAX_ENTRIES).toBe(128);
+
     const calls: SidecarCall[] = [];
     const provider = createWebSearchProvider(
       deps({ sidecar: makeSidecar({ hits: [], calls }), renderTopN: 0 }),
@@ -704,6 +739,7 @@ describe("search provider 检索与按策略读取", () => {
     await fillCache(0);
     await provider.search({ query: `q-${String(SEARCH_CACHE_MAX_ENTRIES)}` });
     await provider.search({ query: "q-0" });
+
     expect(calls.filter((call) => call.method === DISCOVER)).toHaveLength(
       SEARCH_CACHE_MAX_ENTRIES + 2,
     );
@@ -725,9 +761,12 @@ describe("search provider 检索与按策略读取", () => {
     await provider.search({ query: "same" });
     apiKey = "secret-two";
     await provider.search({ query: "same" });
+
     expect(calls.filter((call) => call.method === DISCOVER)).toHaveLength(1);
+
     endpoint = "https://search-two.test";
     await provider.search({ query: "same" });
+
     expect(calls.filter((call) => call.method === DISCOVER)).toHaveLength(2);
   });
 
@@ -744,6 +783,7 @@ describe("search provider 检索与按策略读取", () => {
       },
     });
     const provider = createWebSearchProvider(deps({ sidecar, renderTopN: 0 }));
+
     await expect(provider.search({ query: "retry" })).rejects.toMatchObject({
       code: "SEARCH_TIMEOUT",
     });
@@ -765,9 +805,11 @@ describe("search provider 检索与按策略读取", () => {
     });
     const provider = createWebSearchProvider(deps({ sidecar, renderTopN: 0 }));
     const result = await provider.search({ query: "q", maxResults: 1, offset: 1 });
+
     expect(result.sources).toStrictEqual([{ url: PAGE_B }]);
     expect(calls[0]?.params["maxResults"]).toBe(1);
     expect(calls[0]?.params["offset"]).toBe(1);
+
     const errors = await Promise.all(
       [-1, 1.5].map((offset) => failureOf(() => provider.search({ query: "q", offset }))),
     );
@@ -811,11 +853,13 @@ describe("search provider 检索与按策略读取", () => {
       searchMaxOutputBytes: () => budget,
     });
     const first = await provider.search({ query: "first" });
+
     expect(Buffer.byteLength(first.content ?? "", "utf8")).toBeLessThanOrEqual(24_000);
     expect(first.truncated).toBe(false);
 
     budget = 20;
     const second = await provider.search({ query: "second" });
+
     expect(Buffer.byteLength(second.content ?? "", "utf8")).toBeLessThanOrEqual(20);
     expect(second.truncated).toBe(true);
   });
@@ -835,6 +879,7 @@ describe("search provider 检索与按策略读取", () => {
     });
 
     const content = result.content ?? "";
+
     expect(Buffer.byteLength(content, "utf8")).toBeLessThanOrEqual(24_000);
     expect(result.truncated).toBe(true);
     expect(content).toContain("## A");
@@ -928,6 +973,7 @@ describe("search provider 检索与按策略读取", () => {
     const result = await createWebSearchProvider(
       deps({ sidecar, backend: "tavily", apiKey: key, renderTopN: 0 }),
     ).search({ query: "q" });
+
     expect(calls[0]?.params["apiKey"]).toBe(key);
     expect(JSON.stringify(result)).not.toContain(key);
   });
@@ -959,6 +1005,7 @@ describe("search provider 检索与按策略读取", () => {
         };
       }),
     );
+
     expect(outcomes).toStrictEqual([
       { backend: "brave", apiKey: BRAVE_KEY, leaked: [] },
       { backend: "serper", apiKey: SERPER_KEY, leaked: [] },
@@ -972,6 +1019,7 @@ describe("search provider 检索与按策略读取", () => {
     const result = await createWebSearchProvider(deps({ sidecar, renderTopN: 0 })).search({
       query: "q",
     });
+
     expect(calls.map((call) => call.method)).toStrictEqual([DISCOVER]);
     expect(result.content).toBeUndefined();
     expect(result.sources).toHaveLength(1);
@@ -988,6 +1036,7 @@ describe("search provider 检索与按策略读取", () => {
     const result = await createWebSearchProvider(deps({ sidecar, renderTopN: 2 })).search({
       query: "q",
     });
+
     expect(result.sources).toHaveLength(2);
     expect(result.content).toContain("ok");
   });
@@ -1000,6 +1049,7 @@ describe("search provider 检索与按策略读取", () => {
       query: "q",
       maxResults: 2,
     });
+
     expect(result.sources).toHaveLength(2);
     expect(result.truncated).toBe(true);
   });
@@ -1071,10 +1121,12 @@ describe("search provider 检索与按策略读取", () => {
     expect(new Headers(fetchCalls[0]?.init.headers).get("authorization")).toBe(
       "Bearer deepseek-secret",
     );
+
     const body = fetchCalls[0]?.init.body;
     if (typeof body !== "string") {
       throw new TypeError("expected JSON request body");
     }
+
     expect(JSON.parse(body)).toStrictEqual({
       query: "dsh scrapling",
       count: 2,
@@ -1113,6 +1165,7 @@ describe("search provider 检索与按策略读取", () => {
     });
 
     const error = await failureOf(() => provider.search({ query: "q" }));
+
     expect(error.code).toBe("SEARCH_AUTH");
     expect(fetched).toBe(false);
   });
@@ -1139,6 +1192,7 @@ describe("search provider 检索与按策略读取", () => {
     });
 
     const error = await failureOf(() => provider.search({ query: "q" }));
+
     expect(error.code).toBe("SEARCH_AUTH");
     expect(rejected).toBe(true);
   });
@@ -1155,6 +1209,7 @@ describe("search provider 检索与按策略读取", () => {
       fetchImpl: () => Promise.resolve(new Response("limited", { status: 429 })),
     });
     const limitedError = await failureOf(() => limited.search({ query: "q" }));
+
     expect(limitedError.code).toBe("SEARCH_RATE_LIMIT");
 
     const malformed = createWebSearchProvider({
@@ -1168,6 +1223,7 @@ describe("search provider 检索与按策略读取", () => {
       fetchImpl: () => Promise.resolve(Response.json({ results: "nope" })),
     });
     const malformedError = await failureOf(() => malformed.search({ query: "q" }));
+
     expect(malformedError.code).toBe("SCRAPLING_SEARCH_FAILED");
   });
 
@@ -1207,6 +1263,7 @@ describe("search provider 检索与按策略读取", () => {
     const result = await createWebSearchProvider(
       deps({ sidecar, renderTopN: 0, urlGate: blockList([PAGE_B]) }),
     ).search({ query: "q" });
+
     expect(result.sources.map((source) => source.url)).toStrictEqual([PAGE_A, PAGE_C]);
   });
 
@@ -1217,6 +1274,7 @@ describe("search provider 检索与按策略读取", () => {
         deps({ sidecar, renderTopN: 0, urlGate: blockList([PAGE_A, PAGE_B]) }),
       ).search({ query: "q" }),
     );
+
     expect(error.code).toBe(SEARCH_FAILED);
     expect(error.message).toContain("URL gate");
   });
@@ -1231,6 +1289,7 @@ describe("search provider 检索与按策略读取", () => {
         deps({ sidecar, renderTopN: 0, urlGate: blockList([PAGE_A]) }),
       ).search({ query: "q" }),
     );
+
     expect(error.message).toContain("1 rejected by the URL gate");
     expect(error.message).toContain("1 were not usable URLs");
   });
@@ -1242,6 +1301,7 @@ describe("search provider 检索与按策略读取", () => {
     const result = await createWebSearchProvider(
       deps({ sidecar, renderTopN: 0, searxngEndpoint: "https://search.test" }),
     ).search({ query: "q" });
+
     expect(result.sources[0]?.url).toBe("https://search.test/results/1");
   });
 
@@ -1261,6 +1321,7 @@ describe("search provider 检索与按策略读取", () => {
         return result.sources[0]?.url;
       }),
     );
+
     expect(results).toStrictEqual([
       "https://brave.test/r/1",
       "https://serper.test/r/1",
@@ -1275,6 +1336,7 @@ describe("search provider 检索与按策略读取", () => {
     const result = await createWebSearchProvider(deps({ sidecar, renderTopN: 0 })).search({
       query: "q",
     });
+
     expect(result.sources.map((source) => source.url)).toStrictEqual([PAGE_A]);
   });
 
@@ -1289,6 +1351,7 @@ describe("search provider 检索与按策略读取", () => {
         urlGate: async (): Promise<string | undefined> => normalized,
       }),
     ).search({ query: "q" });
+
     expect(result.sources[0]?.url).toBe(normalized);
     expect(calls[1]?.url).toBe(normalized);
   });
@@ -1299,6 +1362,7 @@ describe("search provider 检索与按策略读取", () => {
     const result = await createWebSearchProvider(
       deps({ sidecar, renderTopN: 1, urlGate: passGate(seen) }),
     ).search({ query: "q" });
+
     expect(result.sources).toStrictEqual([]);
     expect(seen).toStrictEqual([]);
     expect(result.content).toBeUndefined();
@@ -1315,6 +1379,7 @@ describe("search provider 检索与按策略读取", () => {
     const error = await failureOf(() =>
       createWebSearchProvider(deps({ sidecar, renderTopN: 1 })).search({ query: "q" }),
     );
+
     // 抓 HTML 的后端（Bing / DuckDuckGo）空表多是版式变了或弹了验证码，那一句是
     // 唯一能说清成因的东西；不带原因的空表才是真空搜索（上一条用例钉着）。
     expect(error.code).toBe(SEARCH_FAILED);
@@ -1331,10 +1396,13 @@ describe("search provider 检索与按策略读取", () => {
             maxResults,
           }),
         );
+
         expect(error.message).toContain("maxResults");
+
         return error.code;
       }),
     );
+
     expect(codes).toStrictEqual([SEARCH_FAILED, SEARCH_FAILED, SEARCH_FAILED]);
   });
 
@@ -1347,6 +1415,7 @@ describe("search provider 检索与按策略读取", () => {
     await createWebSearchProvider(deps({ sidecar, renderTopN: 0, urlGate: passGate(seen) })).search(
       { query: "q", maxResults: 3 },
     );
+
     expect(seen).toHaveLength(100);
   });
 
@@ -1356,6 +1425,7 @@ describe("search provider 检索与按策略读取", () => {
     const error = await failureOf(() =>
       createWebSearchProvider(deps({ sidecar })).search({ query: "   " }),
     );
+
     expect(error.code).toBe(SEARCH_FAILED);
     expect(calls).toStrictEqual([]);
   });
@@ -1374,6 +1444,7 @@ describe("search provider 错误与取消", () => {
         deps({ sidecar, backend: "tavily", apiKey: key, renderTopN: 0 }),
       ).search({ query: "q" }),
     );
+
     // 先证明这枚 key 真进了链路：不传 apiKey 时「不回显 key」是一句永远成立的空断言。
     expect(calls[0]?.params["apiKey"]).toBe(key);
     expect(error.code).toBe("SEARCH_AUTH");
@@ -1385,6 +1456,7 @@ describe("search provider 错误与取消", () => {
     const error = await failureOf(() =>
       createWebSearchProvider(deps({ sidecar, renderTopN: 0 })).search({ query: "q" }),
     );
+
     expect(error.code).toBe(SEARCH_FAILED);
     expect(error.message).toContain("hits");
   });
@@ -1396,6 +1468,7 @@ describe("search provider 错误与取消", () => {
     const error = await failureOf(() =>
       createWebSearchProvider(deps({ sidecar, renderTopN: 0 })).search({ query: "q" }),
     );
+
     expect(error.code).toBe(SEARCH_FAILED);
     expect(error.message).toContain("object");
   });
@@ -1407,6 +1480,7 @@ describe("search provider 错误与取消", () => {
     const error = await failureOf(() =>
       createWebSearchProvider(deps({ sidecar, renderTopN: 0 })).search({ query: "q" }),
     );
+
     expect(error.code).toBe(SEARCH_FAILED);
   });
 
@@ -1415,6 +1489,7 @@ describe("search provider 错误与取消", () => {
     const result = await createWebSearchProvider(deps({ sidecar, renderTopN: 0 })).search({
       query: "q",
     });
+
     expect(result.sources.map((source) => source.url)).toStrictEqual([PAGE_A]);
   });
 
@@ -1423,6 +1498,7 @@ describe("search provider 错误与取消", () => {
     const result = await createWebSearchProvider(deps({ sidecar, renderTopN: 0 })).search({
       query: "q",
     });
+
     expect(result.sources.map((source) => source.url)).toStrictEqual([PAGE_A]);
   });
 
@@ -1432,6 +1508,7 @@ describe("search provider 错误与取消", () => {
     await createWebSearchProvider(deps({ sidecar, backend: "bing", renderTopN: 1 })).search({
       query: "q",
     });
+
     expect(calls[1]?.url).toBe(new URL("/relative", BING_ENDPOINT).toString());
   });
 
@@ -1440,6 +1517,7 @@ describe("search provider 错误与取消", () => {
     const result = await createWebSearchProvider(deps({ sidecar, renderTopN: 0 })).search({
       query: "q",
     });
+
     expect(result.sources[0]).toStrictEqual({ url: PAGE_A });
   });
 
@@ -1466,6 +1544,7 @@ describe("search provider 错误与取消", () => {
         };
       }),
     );
+
     // 逐档比一张表：红话会指出是哪一档的成因或错误码不对，而不是三条里任一条含糊失败。
     expect(outcomes).toStrictEqual(
       cases.map((item) => ({ code: SEARCH_FAILED, cause: item.cause })),
@@ -1482,6 +1561,7 @@ describe("search provider 错误与取消", () => {
     const error = await failureOf(() =>
       createWebSearchProvider(deps({ sidecar, renderTopN: 1 })).search({ query: "q" }),
     );
+
     expect(calls.slice(1).map((call) => call.method)).toStrictEqual(["fetch"]);
     expect(error.code).toBe(SEARCH_FAILED);
     expect(error.message).toContain("URL_BLOCKED");
@@ -1504,6 +1584,7 @@ describe("search provider 错误与取消", () => {
         controller.signal,
       ),
     );
+
     expect(error).toBe(failure);
     expect(error.code).toBeUndefined();
   });
@@ -1524,6 +1605,7 @@ describe("search provider 错误与取消", () => {
         controller.signal,
       ),
     );
+
     // 同一枚对象：包一层就变成另一个 Error，code 也会带上通用失败码。
     expect(error).toBe(failure);
     expect(error.code).toBeUndefined();
@@ -1537,6 +1619,7 @@ describe("search provider 错误与取消", () => {
       { query: "q" },
       controller.signal,
     );
+
     expect(calls[0]?.signal).toBe(controller.signal);
     expect(calls[1]?.signal).toBe(controller.signal);
   });
@@ -1550,6 +1633,7 @@ describe("search provider 错误与取消", () => {
     await createWebSearchProvider(deps({ sidecar, backend: "auto", renderTopN: 1 })).search({
       query: "q",
     });
+
     expect(calls[1]?.url).toBe(new URL("/relative", API_ENDPOINT).toString());
   });
 });

@@ -59,6 +59,7 @@ describe("客户端钉版", () => {
 
   it("白名单之外的钉版在运行期也拒绝（JS 调用者没有联合类型保护）", () => {
     expect(MCP_CLIENT_PINS).toStrictEqual([...RELEASED_LINES, "next"]);
+
     for (const bad of ["latest", "0.2.2-alpha.2", "0.2.2-alpha.3", "0.2.1-rc.5", `^${DEV_LINE}`]) {
       expect(() => clientInstallCommand(bad as never)).toThrow(/unsupported MCP client pin/u);
     }

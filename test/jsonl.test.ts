@@ -90,6 +90,7 @@ describe("encodeFrame", () => {
   it("序列化失败时立刻抛 FrameError，而不是拖到写管道时才炸", () => {
     const cyclic: Record<string, unknown> = {};
     cyclic["self"] = cyclic;
+
     expect(kindOf(() => encodeFrame(cyclic))).toBe(FRAME_ERROR_KINDS.unparsableJson);
   });
 
@@ -106,7 +107,9 @@ describe("帧错误分类表（FRAME_ERROR_KINDS）", () => {
     // `as const` 只给编译期只读；`jsonl.ts` 把它原样 re-export，任何导入方都能改属性，
     // 改了之后 FrameErrorKind 仍允许旧值 —— 症状是「类型允许、运行时对不上」。
     expect(Object.isFrozen(FRAME_ERROR_KINDS)).toBe(true);
+
     const mutable = FRAME_ERROR_KINDS as { unparsableJson: string };
+
     expect(() => {
       mutable.unparsableJson = "mutated";
     }).toThrow(TypeError);
@@ -131,6 +134,7 @@ describe("decodeFrame", () => {
     } catch (error) {
       message = String(error);
     }
+
     expect(message).toContain("length=");
     expect(message).not.toContain(secret);
   });
@@ -149,6 +153,7 @@ describe("frame splitter", () => {
 
   it("跨切片拼接：残片留在缓冲里等下一段", () => {
     const splitter = new FrameSplitter();
+
     expect(splitter.push('{"a":')).toStrictEqual([]);
     expect(splitter.push("1}\n")).toStrictEqual([FRAME_A]);
   });
@@ -159,6 +164,7 @@ describe("frame splitter", () => {
 
   it("flush 吐出没有尾随换行的最后一帧", () => {
     const splitter = new FrameSplitter();
+
     expect(splitter.push(`${FRAME_A}\n${FRAME_B}`)).toStrictEqual([FRAME_A]);
     expect(splitter.flush()).toStrictEqual([FRAME_B]);
     expect(splitter.flush()).toStrictEqual([]);
@@ -184,6 +190,7 @@ describe("pumpFrames", () => {
       seen.push(line);
       stop();
     });
+
     expect(seen).toStrictEqual([]);
   });
 
@@ -192,6 +199,7 @@ describe("pumpFrames", () => {
     // 解码器要把半个字符留到下一段。走 `Readable.from(string[])` 一辈子碰不到这条路径。
     const bytes = Buffer.from(`${FRAME_A}\n{"note":"中"}\n`, "utf8");
     const cut = bytes.indexOf(Buffer.from("中", "utf8")) + 1;
+
     await expect(collect([bytes.subarray(0, cut), bytes.subarray(cut)])).resolves.toStrictEqual([
       FRAME_A,
       '{"note":"中"}',
@@ -206,7 +214,9 @@ describe("pumpFrames", () => {
     });
     stream.emit("data", `{"tail":1}`);
     stream.emit("close");
+
     expect(seen).toStrictEqual(['{"tail":1}']);
+
     stop();
   });
 
@@ -223,6 +233,7 @@ describe("pumpFrames", () => {
       stop();
     });
     await finished(stream);
+
     expect(seen).toStrictEqual([FRAME_A]);
   });
 
@@ -234,6 +245,7 @@ describe("pumpFrames", () => {
       stop();
     });
     await finished(stream);
+
     expect(seen).toStrictEqual([FRAME_A]);
   });
 
@@ -253,13 +265,16 @@ describe("pumpFrames", () => {
     // 否则 EventEmitter 会把它抛成未捕获异常。
     stream.emit("data", `${FRAME_A}\n`);
     stream.emit("end");
+
     expect(() => stream.emit("error", new Error("late pipe broke"))).not.toThrow();
+
     // 「没收到回调」是断言缺失，等一 tick 并不能证明什么；能证明的是 stop() 把三个监听器
     // 都摘了（这是它承诺的机制），然后再读两位收集器。
     await vi.waitFor(() => {
       expect(stream.listenerCount("data")).toBe(0);
       expect(stream.listenerCount("end")).toBe(0);
     });
+
     expect(frames).toStrictEqual([]);
     expect(errors).toStrictEqual([]);
   });
@@ -302,6 +317,7 @@ describe("pumpFrames", () => {
     await vi.waitFor(() => {
       expect(errors).toHaveLength(1);
     });
+
     expect(delivered).toStrictEqual([FRAME_A, FRAME_B]);
     expect(String(errors[0])).toContain("first frame blew up");
   });
@@ -323,6 +339,7 @@ describe("pumpFrames", () => {
     await vi.waitFor(() => {
       expect(errors).toHaveLength(1);
     });
+
     expect(frames).toStrictEqual([]);
     expect(errors).toHaveLength(1);
     expect(errors[0]).toBeInstanceOf(FrameError);
@@ -340,11 +357,13 @@ describe("frame splitter 上限", () => {
     const kind = kindOf(() => {
       splitter.push("x".repeat(MAX_FRAME_CHARS + 1));
     });
+
     expect(kind).toBe(FRAME_ERROR_KINDS.frameTooLarge);
   });
 
   it("超长帧与换行落在同一个 chunk 里同样判超限（只看残片会漏掉）", () => {
     const splitter = new FrameSplitter();
+
     expect(kindOf(() => splitter.push(`${"x".repeat(MAX_FRAME_CHARS + 1)}\n`))).toBe(
       FRAME_ERROR_KINDS.frameTooLarge,
     );
@@ -354,6 +373,7 @@ describe("frame splitter 上限", () => {
 
   it("超限后缓冲被丢弃，下一帧正常，不会永远卡在坏状态里", () => {
     const splitter = new FrameSplitter();
+
     expect(kindOf(() => splitter.push("x".repeat(MAX_FRAME_CHARS + 1)))).toBe(
       FRAME_ERROR_KINDS.frameTooLarge,
     );
@@ -370,6 +390,7 @@ describe("frame splitter 交给上报口时不丢邻居帧", () => {
       seen.push(error);
     });
     const frames = splitter.push(`${FRAME_A}\n${"x".repeat(MAX_FRAME_CHARS + 1)}\n${FRAME_B}\n`);
+
     expect(frames).toStrictEqual([FRAME_A, FRAME_B]);
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ kind: FRAME_ERROR_KINDS.frameTooLarge });
@@ -380,6 +401,7 @@ describe("frame splitter 交给上报口时不丢邻居帧", () => {
     const splitter = new FrameSplitter((error) => {
       seen.push(error);
     });
+
     expect(splitter.push("x".repeat(MAX_FRAME_CHARS + 1))).toStrictEqual([]);
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ kind: FRAME_ERROR_KINDS.frameTooLarge });
@@ -388,6 +410,7 @@ describe("frame splitter 交给上报口时不丢邻居帧", () => {
   it("只有空白的残片不算一帧", () => {
     // push 与 flush 两处的「空行过滤」是同一件事，写在两个地方就会改一处漏一处。
     const splitter = new FrameSplitter();
+
     expect(splitter.push("  \t ")).toStrictEqual([]);
     expect(splitter.flush()).toStrictEqual([]);
   });
@@ -402,6 +425,7 @@ describe("pumpFrames 的错误通道", () => {
     await vi.waitFor(() => {
       expect(seen).toHaveLength(1);
     });
+
     expect(String(seen[0])).toContain("pipe broke");
   });
 
@@ -419,6 +443,7 @@ describe("pumpFrames 的错误通道", () => {
     await vi.waitFor(() => {
       expect(seen).toHaveLength(1);
     });
+
     expect(String(seen[0])).toContain("consumer blew up");
   });
 
@@ -438,6 +463,7 @@ describe("pumpFrames 的错误通道", () => {
     await vi.waitFor(() => {
       expect(seen).toHaveLength(1);
     });
+
     expect(String(seen[0])).toContain("flush consumer blew up");
   });
 
@@ -452,16 +478,20 @@ describe("pumpFrames 的错误通道", () => {
       // 先记录再抛：这条判的是「转交发生了、接收方又炸了也没冒出去」。
       recordThenThrow(forwarded),
     );
+
     await expect(finished(stream)).resolves.toBeUndefined();
+
     await vi.waitFor(() => {
       expect(forwarded).toHaveLength(1);
     });
+
     expect(String(forwarded[0])).toContain("first");
   });
 
   it("不给 onError 时错误被安静丢弃，默认参数让旧调用点继续成立", async () => {
     const stream = new Readable({ read: noop });
     pumpFrames(stream, noop);
+
     expect(() => stream.emit("error", new Error("x"))).not.toThrow();
   });
 });

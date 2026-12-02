@@ -499,10 +499,13 @@ describe("config schema", () => {
 
   it("webFetchStrategy 默认 auto，且只接受 static / auto / browser", () => {
     expect(volatileRef("webFetchStrategy").get()).toBe("auto");
+
     for (const strategy of ["static", "auto", "browser"] as const) {
       const ref = asRecord(configSchema({ webFetchStrategy: strategy }))["webFetchStrategy"];
+
       expect(volatileValueOf(ref)).toBe(strategy);
     }
+
     expect(() => configSchema({ webFetchStrategy: "render" as never })).toThrow(
       /webFetchStrategy/u,
     );
@@ -510,15 +513,19 @@ describe("config schema", () => {
 
   it("搜索聚合预算默认 24,000 字节，可热改且不低于 1", () => {
     expect(volatileRef("searchMaxOutputBytes").get()).toBe(24_000);
+
     for (const value of [1, 64_000, 128_000]) {
       const ref = asRecord(configSchema({ searchMaxOutputBytes: value }))["searchMaxOutputBytes"];
+
       expect(volatileValueOf(ref)).toBe(value);
     }
+
     expect(() => configSchema({ searchMaxOutputBytes: 0 })).toThrow(/searchMaxOutputBytes/u);
   });
 
   it("deepseek 搜索端点默认官方地址，且属于部署配置", () => {
     const config = asRecord(configSchema({}));
+
     expect(config["deepseekSearchEndpoint"]).toBe("https://api.deepseek.com/v1/tools/search");
     expect(config["deepseekSearchEndpoint"]).not.toBeTypeOf("object");
     expect(
@@ -530,21 +537,27 @@ describe("config schema", () => {
 
   it("mcpToolLoading 默认 eager，只接受 eager / on-demand，且属于部署配置", () => {
     const config = asRecord(configSchema({}));
+
     expect(config["mcpToolLoading"]).toBe("eager");
     expect(config["mcpToolLoading"]).not.toBeTypeOf("object");
+
     for (const toolLoading of ["eager", "on-demand"] as const) {
       expect(asRecord(configSchema({ mcpToolLoading: toolLoading }))["mcpToolLoading"]).toBe(
         toolLoading,
       );
     }
+
     expect(() => configSchema({ mcpToolLoading: "lazy" as never })).toThrow(/mcpToolLoading/u);
   });
 
   it("browserCdpUrl 默认留空且属于部署配置", () => {
     const config = asRecord(configSchema({}));
+
     expect(config["browserCdpUrl"]).toBe("");
     expect(config["browserCdpUrl"]).not.toBeTypeOf("object");
+
     const endpoint = "http://127.0.0.1:9222";
+
     expect(asRecord(configSchema({ browserCdpUrl: endpoint }))["browserCdpUrl"]).toBe(endpoint);
   });
 
@@ -557,7 +570,9 @@ describe("config schema", () => {
 
   it("pdf 默认上限与开关符合任务契约", () => {
     expect(volatileRef("documentsEnabled").get()).toBe(true);
+
     const config = asRecord(configSchema({}));
+
     expect(config["documentMaxBytes"]).toBe(20 * 1024 * 1024);
     expect(config["documentMaxPages"]).toBe(200);
     expect(volatileRef("documentMaxOutputChars").get()).toBe(200_000);
@@ -575,6 +590,7 @@ describe("config schema", () => {
 
   it("部署级字段不带 volatile，读出来就是真值（只能走 cordis.patch.yml）", () => {
     const config = asRecord(configSchema({}));
+
     expect(config["maxUrlLength"]).toBe(2048);
     expect(config["requestTimeoutSeconds"]).toBe(120);
     // 写方法默认关，而且是**裸值**：包成引用的话 `config.allowWriteMethods ? "1" : "0"`
@@ -586,6 +602,7 @@ describe("config schema", () => {
 describe("volatile 快照", () => {
   it("volatile 字段是引用对象，必须经 .get() 取真值", () => {
     const config = makeConfig();
+
     // 直接读拿到的是引用本身而不是 boolean —— 这正是要防的写法
     expect(config.fetchEnabled).toBeTypeOf("object");
     expect(snapshotFlags(config).fetch).toBe(true);
@@ -595,8 +612,11 @@ describe("volatile 快照", () => {
     let value = true;
     const config = makeConfig();
     Object.defineProperty(config, "crawlEnabled", { get: () => mkRef(value) });
+
     expect(snapshotFlags(config).crawl).toBe(true);
+
     value = false;
+
     expect(snapshotFlags(config).crawl).toBe(false);
   });
 });
@@ -604,11 +624,13 @@ describe("volatile 快照", () => {
 describe("sidecar 环境变量", () => {
   it("未配置浏览器路径时不写 SCRAPLING_EXECUTABLE_PATH（不覆盖宿主已有值）", () => {
     const env = sidecarEnvOf(makeConfig({ browserExecutablePath: "" }));
+
     expect(env).not.toHaveProperty("SCRAPLING_EXECUTABLE_PATH");
   });
 
   it("配置后按宿主 cwd 归一成绝对路径", () => {
     const env = sidecarEnvOf(makeConfig({ browserExecutablePath: RELATIVE_CHROMIUM }));
+
     expect(env["SCRAPLING_EXECUTABLE_PATH"]).toBe(path.resolve(RELATIVE_CHROMIUM));
   });
 });
@@ -616,6 +638,7 @@ describe("sidecar 环境变量", () => {
 describe("工具注册计划", () => {
   it("全开且环境齐备（含 sessionStateDir）时二十个工具全注册", () => {
     const { ready, skipped } = planTools(ALL_ON, FULL_CAPS, true, true, true);
+
     expect(ready).toHaveLength(20);
     expect(ready).toStrictEqual(TOOL_SPECS.map((spec) => spec.name));
     expect(skipped).toStrictEqual([]);
@@ -625,6 +648,7 @@ describe("工具注册计划", () => {
     // sessionStateDir 留空是出厂状态：sidecar 对这两只一律回 SESSION_STATE_DISABLED，
     // 注册出去就是两只注定失败的工具，所以计划里直接不出现。
     const plan = planTools(ALL_ON, FULL_CAPS, true);
+
     expect(plan.ready).toHaveLength(18);
     expect(plan.ready).not.toContain("scrapling_session_state_save");
     expect(plan.ready).not.toContain("scrapling_session_state_load");
@@ -636,6 +660,7 @@ describe("工具注册计划", () => {
 
   it("用户关掉的工具不注册，原因记为 disabled", () => {
     const plan = planTools({ ...ALL_ON, crawl: false, answer: false }, FULL_CAPS, true, true, true);
+
     expect(plan.ready).toHaveLength(18);
     expect(plan.skipped).toStrictEqual([
       { name: "scrapling_crawl", reason: "disabled" },
@@ -648,6 +673,7 @@ describe("工具注册计划", () => {
     // 下载只依赖 scrapling，所以浏览器缺失时照常注册。
     const caps: SidecarCapabilities = { ...FULL_CAPS, browser: false };
     const plan = planTools(ALL_ON, caps, true, true, true);
+
     expect(plan.ready).toStrictEqual([
       "scrapling_fetch",
       "scrapling_extract",
@@ -677,6 +703,7 @@ describe("工具注册计划", () => {
   it("只有 remote 能力时也注册会话读取、动作与截图", () => {
     const caps: SidecarCapabilities = { ...FULL_CAPS, browser: false, remote: true };
     const plan = planTools(ALL_ON, caps, true, true, true);
+
     expect(plan.ready).toContain("scrapling_session_read");
     expect(plan.ready).toContain("scrapling_session_act");
     expect(plan.ready).toContain("scrapling_screenshot");
@@ -686,6 +713,7 @@ describe("工具注册计划", () => {
 
   it("没有 attachment 服务时截图不注册，其余照常", () => {
     const plan = planTools(ALL_ON, FULL_CAPS, true, false);
+
     expect(plan.ready).not.toContain("scrapling_screenshot");
     expect(plan.skipped).toContainEqual({
       name: "scrapling_screenshot",
@@ -696,9 +724,12 @@ describe("工具注册计划", () => {
   it("部署门禁压过卡片开关：动作与下载在门禁关时不注册", () => {
     const config = makeConfig({ allowBrowserActions: false, allowFileDownloads: false });
     const flags = snapshotFlags(config);
+
     expect(flags.sessionActions).toBe(false);
     expect(flags.download).toBe(false);
+
     const open = snapshotFlags(makeConfig({ allowBrowserActions: true, allowFileDownloads: true }));
+
     expect(open.sessionActions).toBe(true);
     expect(open.download).toBe(true);
   });
@@ -706,6 +737,7 @@ describe("工具注册计划", () => {
   it("scrapling 缺失时只保留独立的 PDF 阅读能力", () => {
     const caps: SidecarCapabilities = { ...FULL_CAPS, scrapling: false };
     const plan = planTools(ALL_ON, caps, true);
+
     expect(plan.ready).toStrictEqual(["scrapling_read_document"]);
     expect(plan.skipped).toHaveLength(TOOL_SPECS.length - 1);
   });
@@ -713,6 +745,7 @@ describe("工具注册计划", () => {
   it("缺 pypdf 时 PDF 工具不注册，其余工具照常", () => {
     const caps: SidecarCapabilities = { ...FULL_CAPS, documents: false };
     const plan = planTools(ALL_ON, caps, true, true, true);
+
     expect(plan.ready).not.toContain("scrapling_read_document");
     expect(plan.skipped).toContainEqual({
       name: "scrapling_read_document",
@@ -722,6 +755,7 @@ describe("工具注册计划", () => {
 
   it("尚未握手成功时所有工具都不可注册，并按依赖点名原因", () => {
     const plan = planTools(ALL_ON, undefined, true);
+
     expect(plan.ready).toStrictEqual([]);
     expect(
       plan.skipped.every((item) =>
@@ -735,6 +769,7 @@ describe("工具注册计划", () => {
   it("全关时 ready 为空、skipped 记满 disabled", () => {
     // 环境全部齐备（含 sessionStateDir），这样每条 skipped 的原因都只剩开关这一维。
     const plan = planTools(ALL_OFF, FULL_CAPS, true, true, true);
+
     expect(plan.ready).toStrictEqual([]);
     expect(plan.skipped).toHaveLength(TOOL_SPECS.length);
     expect(plan.skipped.every((item) => item.reason === "disabled")).toBe(true);
@@ -760,6 +795,7 @@ describe("resolveDataDir", () => {
     // 用 path.resolve 现造一条本平台上的绝对路径：写死 `/tmp/...` 在 Windows 上会被
     // 解析成 `<当前盘符>:\\tmp\\...`，测的就不是「绝对路径原样返回」了。
     const absolute = path.resolve("scrapling-data");
+
     expect(resolveDataDir(absolute)).toBe(absolute);
     expect(path.isAbsolute(resolveDataDir("relative-dir"))).toBe(true);
   });
@@ -778,6 +814,7 @@ describe("每个工具的输出预算各走各的旋钮", () => {
       xhrMaxOutputChars: 444,
       documentMaxOutputChars: 555,
     });
+
     expect(outputBudgetOf(config, "scrapling_fetch")).toBe(111);
     expect(outputBudgetOf(config, "scrapling_extract")).toBe(222);
     expect(outputBudgetOf(config, "scrapling_session_read")).toBe(222);
@@ -802,7 +839,9 @@ describe("system prompt 指引段", () => {
     expect(guidanceFor(ALL_ON, EVERYWHERE, MESSAGES.zh).split("\n")).toHaveLength(
       Object.keys(ALL_ON).length,
     );
+
     const onlyFetch = guidanceFor({ ...ALL_OFF, fetch: true }, EVERYWHERE, MESSAGES.zh);
+
     expect(onlyFetch.split("\n")).toHaveLength(1);
     expect(onlyFetch).toContain("scrapling_fetch");
   });
@@ -817,10 +856,12 @@ describe("system prompt 指引段", () => {
     // 一串点了就报 UNKNOWN_TOOL 的建议 —— 与「少一段指引」是同一种故障的两个方向。
     for (const spec of TOOL_SPECS) {
       const text = guidanceFor(ALL_ON, exceptTool(spec.name), MESSAGES.zh);
+
       expect(text, `${spec.name} 没注册时不该被点名（这是那条降级路径的真实后果）`).not.toContain(
         spec.name,
       );
     }
+
     // 反向保底：全注册时每一句都在 —— 少了这条，「恒为空串」的实现也能骗过上面那一组断言。
     expect(guidanceFor(ALL_ON, EVERYWHERE, MESSAGES.zh).split("\n")).toHaveLength(
       Object.keys(ALL_ON).length,
@@ -836,6 +877,7 @@ describe("system prompt 指引段", () => {
     // 这里用一个收窄把它读成字符串，顺带钉住「确实是常量」。
     const guidance = usageGuidanceOf(MESSAGES.zh, false);
     const withSkill = usageGuidanceOf(MESSAGES.zh, true);
+
     expect(guidance.section).toBe(USAGE_SECTION);
     // 位置交给宿主解析：`order` 是宿主段落表里的名字，不是我们写死的数字。
     expect(guidance.order).toBe("TOOL_WEB_FETCH");
@@ -917,6 +959,7 @@ async function guidanceUnder(
 describe("host 侧文案跟随官方 locale 偏好", () => {
   it("locale 命名空间没注册时按中文默认（改造前的行为不变）", async () => {
     const { text } = await guidanceUnder(settingsStub());
+
     expect(text.length, "指引段整段为空，这条判据会空转").toBeGreaterThan(0);
     expect(text).toMatch(HAN_RESIDUE);
   });
@@ -929,6 +972,7 @@ describe("host 侧文案跟随官方 locale 偏好", () => {
         allowFileDownloads: true,
       },
     );
+
     // 反向钉子：换成英文之后中文不能再出现，否则「只翻了一部分」也会绿。
     expect(text).not.toMatch(HAN_RESIDUE);
     // 摘要刻意不点名工具：它按「有没有任何一段可说」一刀切，而各工具能不能注册取决于
@@ -941,6 +985,7 @@ describe("host 侧文案跟随官方 locale 偏好", () => {
     // `plan.ready` 现算、随语言表切换。这里直接打那一层：把 20 个工具都拉起来要真 sidecar，
     // 而这条验的是**文案**，与注册环境无关。
     const en = guidanceFor(ALL_ON, EVERYWHERE, MESSAGES.en);
+
     expect(en.split("\n"), "全开时该有十六条指引").toHaveLength(Object.keys(ALL_ON).length);
     expect(en).not.toMatch(HAN_RESIDUE);
     expect(en).toContain("scrapling_fetch");
@@ -950,9 +995,12 @@ describe("host 侧文案跟随官方 locale 偏好", () => {
 
   it("指路句只在 skill 真注册上时才追加（否则指向一个不存在的 skill）", () => {
     const withSkill = usageSummaryOf(MESSAGES.en, true);
+
     expect(withSkill).toContain(SKILL_POINTER);
     expect(withSkill.split("\n")).toHaveLength(5);
+
     const without = usageSummaryOf(MESSAGES.en, false);
+
     expect(without).not.toContain(SKILL_POINTER);
     expect(without).toBe(MESSAGES.en.usageSummary);
     expect(without.split("\n")).toHaveLength(4);
@@ -960,6 +1008,7 @@ describe("host 侧文案跟随官方 locale 偏好", () => {
 
   it("降级装配（一个工具都没注册）时不注册空 skill，常驻段也不带指路句", async () => {
     const { text, skills } = await guidanceUnder(settingsStub());
+
     // 摘要仍要说（它讲的是跨工具的选型规则，与这个机器上装没装浏览器无关）。
     expect(text.length).toBeGreaterThan(0);
     expect(skills, "正文为空时注册一枚点开什么都没有的 skill 只会污染模型目录").toStrictEqual([]);
@@ -971,6 +1020,7 @@ describe("host 侧文案跟随官方 locale 偏好", () => {
     const { text } = await guidanceUnder(
       settingsStub([], [{ ns: "locale", value: { preference: "en-US" } }]),
     );
+
     expect(text).not.toMatch(HAN_RESIDUE);
   });
 
@@ -982,6 +1032,7 @@ describe("host 侧文案跟随官方 locale 偏好", () => {
         throw new Error("settings service is not ready");
       },
     });
+
     expect(text).toMatch(HAN_RESIDUE);
   });
 
@@ -989,6 +1040,7 @@ describe("host 侧文案跟随官方 locale 偏好", () => {
     const { text } = await guidanceUnder(
       settingsStub([], [{ ns: "locale", value: { preference: 42 } }]),
     );
+
     expect(text).toMatch(HAN_RESIDUE);
   });
 });
@@ -1043,9 +1095,11 @@ describe("apply", () => {
     try {
       const config = makeConfig({ dataDir, failFastOnMissingPython: false });
       await apply(ctx, config);
+
       expect(warnings.some((line) => line.includes("dataDir"))).toBe(true);
 
       warnings.length = 0;
+
       await expect(apply(ctx, config)).resolves.toBeUndefined();
       expect(warnings.some((line) => line.includes("本次装配让路"))).toBe(true);
       expect(warnings.some((line) => line.includes("dataDir"))).toBe(false);
@@ -1122,6 +1176,7 @@ describe("apply", () => {
     const dataDir = path.join(blocker, "impossible");
     try {
       await apply(ctx, makeConfig({ dataDir, failFastOnMissingPython: false }));
+
       expect(spawned).toBe(0);
       // 死因是目录，不是 sidecar：文案必须点名 dataDir 与具体路径，把排查引向正确的设置项。
       expect(warnings.some((line) => line.includes("dataDir") && line.includes(dataDir))).toBe(
@@ -1229,11 +1284,14 @@ describe("apply", () => {
     // 可执行位是判据本身：文件在但跑不起来属于坏掉的机器本地态，跟着它走会把整轮测量带崩。
     // `writeFileSync` 写到磁盘是 0644，所以先显式立起可执行位，这一档才是在判「文件在且能跑」。
     chmodSync(path.join(venvBin, "python"), 0o755);
+
     expect(resolvePythonBin("", root)).toStrictEqual({
       path: path.join(venvBin, "python"),
       via: "_env/.venv",
     });
+
     chmodSync(path.join(venvBin, "python"), 0o644);
+
     expect(resolvePythonBin("", root)).toStrictEqual({ path: "python3", via: "PATH" });
     expect(resolvePythonBin("", path.join(root, "absent"))).toStrictEqual({
       path: "python3",
@@ -1262,7 +1320,9 @@ describe("apply", () => {
       path: "python",
       via: "PATH",
     });
+
     const configured = String.raw`C:\py\python.exe`;
+
     expect(resolvePythonBin(`  ${configured}  `, root)).toStrictEqual({
       path: configured,
       via: "configured",
@@ -1440,8 +1500,10 @@ describe("apply", () => {
         ctx,
         makeConfig({ pythonBin: python, provideWebFetch: false, provideWebSearch: false }),
       );
+
       // 握手成功后必然打出注册计划这一行。
       expect(infos.some((line) => line.includes("注册"))).toBe(true);
+
       // 真正注册上去的 =「静态四条」+「会话五条」+「爬虫一条」+「问答一条」+（浏览器可用时的两条）。
       // 这里 makeConfig 没配 sessionStateDir，登录态存取两只按设计不注册。
       const sessionTools = [
@@ -1475,7 +1537,9 @@ describe("apply", () => {
             "scrapling_answer",
             ...(caps.documents ? ["scrapling_read_document"] : []),
           ];
+
       expect(registered).toStrictEqual(expected);
+
       // 常驻指引必须挂在**每一条**定义上：宿主拿定义上的这一段去注册 system prompt，
       // 同一段名由它按「装配作用域能看见哪些」合并渲染。少了任何一条，那一条在 PTC 档
       // （`get()` 只认 `run_code`）里就不参与「可见」的判定。
@@ -1515,6 +1579,7 @@ describe("apply", () => {
           screenshotEnabled: false,
         }),
       );
+
       expect(infos.some((line) => line.includes("(none)"))).toBe(true);
       expect(registered).toStrictEqual([]);
       // 两次 apply，每次登记两个 disposer：「这一页由自带卡片编辑」的页面策略、sidecar 回收。
@@ -1522,6 +1587,7 @@ describe("apply", () => {
       // 由宿主在同一个 effect 里登记与回收，所以这里也不该再数到它。
       expect(disposers).toHaveLength(4);
       expect(settingsRegistrations).toStrictEqual(["false", "false"]);
+
       // 卸载插件要能回收进程 —— disposer 把 promise 交回来，宿主会 await 它。
       await Promise.all(disposers.map((disposer) => disposer()));
       // 单条超时高于这一格内部的握手 + 请求预算（各 30s）：先到期的必须是那两句点名的报错，
@@ -1564,6 +1630,7 @@ describe("爬虫事件路由", () => {
     router.forget(sinkA);
     router.route("c1", "after-forget");
     router.route("c2", "b-2");
+
     expect(outA).toStrictEqual(["a-1\n"]);
     expect(outB).toStrictEqual(["b-1\n", "b-2\n"]);
   });
@@ -1719,6 +1786,7 @@ describe("apply 的爬虫作业接线", () => {
       ctx,
       makeConfig({ pythonBin: python, crawlEnabled: true, failFastOnMissingPython: false }),
     );
+
     // failFastOnMissingPython=false：spawn 被拒 → 没有可用 sidecar → 作业一个都不该开。
     // 「sidecar 真起来时 apply 会注册 crawl 工具并起作业」那半由下面 makeJobHarness 那组用例驱动
     // （真站点 + 真解释器），本用例只钉 spawn 被拒这一路的统一处理。
@@ -1746,6 +1814,7 @@ describe("apply 的爬虫作业接线", () => {
     const result = (await tool.execute({ url: UNREACHABLE, maxPages: 2 }, {
       signal: new AbortController().signal,
     } as never)) as { jobId: string };
+
     expect(result.jobId).toBe(CRAWL_JOB_ID);
     expect(appended.length).toBeGreaterThan(0);
     expect(progressed.length).toBeGreaterThan(0);
@@ -1910,6 +1979,7 @@ describe("apply 到爬虫作业的完整链路", () => {
 
       // 作业是异步跑的，给它一点时间把页面写进输出环形缓冲。
       await waitForOutput(output, "Leaf Page");
+
       expect(output.some((text) => text.includes(ROOT_MARK))).toBe(true);
       expect(output.some((text) => text.includes(LEAF_MARK))).toBe(true);
       expect(progress.length).toBeGreaterThan(0);
@@ -2147,6 +2217,7 @@ describe("爬虫作业的取消与失败", () => {
             failFastOnMissingPython: false,
           }),
         );
+
         expect(
           harness.tools.get("scrapling_crawl"),
           "没有作业后端时不该注册 scrapling_crawl",
@@ -2183,13 +2254,18 @@ describe("爬虫作业的取消与失败", () => {
         { signal: new AbortController().signal },
       );
       await waitFor(() => harness.hooks !== undefined);
+
       expect(harness.hooks).toBeDefined();
+
       // 等到请求真的落到那台站点上再取消：原先这里是 sleep(500)，拿墙钟猜「爬虫跑起来了」，
       // 慢机或高负载上取消可能打在 sidecar 调用发出之前。
       await waitFor(() => stalling.requests() > 0, 30_000);
+
       expect(stalling.requests()).toBeGreaterThan(0);
+
       harness.hooks?.cancel();
       const outcome = (await harness.hooks?.done) as { status: string };
+
       // 信号传对了的话，取消会让 sidecar 调用中止、作业主体抛错，最终落成 killed。
       expect(outcome.status).toBe("killed");
       // 取消只 abort 请求，并不拆常驻 sidecar；原等待在等一个恒为 0 的计数，
@@ -2221,6 +2297,7 @@ describe("爬虫作业的取消与失败", () => {
     await tool.execute({ url: UNREACHABLE, maxPages: 0 }, { signal: new AbortController().signal });
     await waitFor(() => harness.hooks !== undefined);
     const outcome = (await harness.hooks?.done) as { status: string; detail: string };
+
     // 「它自己断了」不是取消：状态必须是 failed，且 detail 带 sidecar 的错误码。
     expect(outcome.status).toBe("failed");
     expect(outcome.detail).toContain("BAD_ARGS");
@@ -2238,11 +2315,14 @@ describe("爬虫作业的取消与失败", () => {
         makeConfig({ pythonBin: LOCAL_PYTHON, crawlEnabled: true, failFastOnMissingPython: false }),
       );
       const crawl = harness.tools.get("scrapling_crawl");
+
       expect(crawl?.execute, "后端可用时应注册 crawl").toBeDefined();
+
       // 把 jobs 服务摘掉，模拟"注册后卸载"。夹具的 ctx 是 `never`（与真实 ctx 同形的匿名
       // 对象），这里按"有一个可替换的 get"收窄后再改。
       const mutable = harness.ctx as unknown as { get: (name: string) => unknown };
       mutable.get = (): undefined => undefined;
+
       await expect(
         crawl?.execute?.({ url: "http://127.0.0.1:1/" }, { signal: new AbortController().signal }),
       ).rejects.toMatchObject({ code: "JOBS_UNAVAILABLE" });
@@ -2268,7 +2348,9 @@ describe("爬虫作业的取消与失败", () => {
           }),
         );
         const crawl = harness.tools.get("scrapling_crawl");
+
         expect(crawl?.execute, "后端可用时应注册 crawl").toBeDefined();
+
         const mutable = harness.ctx as unknown as { get: (name: string) => unknown };
         mutable.get = (service: string) =>
           service === "jobs"
@@ -2279,6 +2361,7 @@ describe("爬虫作业的取消与失败", () => {
                 start: (): string => CRAWL_JOB_ID,
               }
             : undefined;
+
         await expect(
           crawl?.execute?.({ url: UNREACHABLE }, { signal: new AbortController().signal }),
         ).rejects.toMatchObject({ code: "JOBS_UNAVAILABLE" });
@@ -2319,6 +2402,7 @@ describe("两个 web provider 的热改项读取器", () => {
       webFetchStrategy: { get: () => holder.fetchStrategy },
     });
     const readers = providerReadersOf(config);
+
     expect([
       readers.backend(),
       readers.apiKey(),
@@ -2344,6 +2428,7 @@ describe("两个 web provider 的热改项读取器", () => {
       timeoutMs: 30_000,
       fetchStrategy: "browser",
     });
+
     expect([
       readers.backend(),
       readers.apiKey(),
@@ -2383,38 +2468,46 @@ describe("出站 URL 闸门（Host 侧 SSRF 防线）", () => {
 
   it("私网回环目标判否", async () => {
     const gate = createUrlGate(makeConfig({}));
+
     await expect(gate(LOOPBACK_URL)).rejects.toMatchObject(blocked);
   });
 
   it("rfc1918 私网目标判否", async () => {
     const gate = createUrlGate(makeConfig({}));
+
     await expect(gate(PRIVATE_URL)).rejects.toMatchObject(blocked);
   });
 
   it("非 http/https 协议判否（scheme 白名单）", async () => {
     const gate = createUrlGate(makeConfig({}));
+
     await expect(gate("file:///etc/passwd")).rejects.toMatchObject(blocked);
   });
 
   it("URL 内嵌凭据判否", async () => {
     const gate = createUrlGate(makeConfig({}));
+
     await expect(gate("http://user:pw@93.184.216.34/")).rejects.toMatchObject(blocked);
   });
 
   it("判否文案里的 userinfo 脱敏：口令不进日志与模型上下文", async () => {
     const gate = createUrlGate(makeConfig({}));
+    // 第一臂故意 throw，让「本该判否却放行」当场判红；`.catch` 会把这处判红吞成通过。
+    // oxlint-disable-next-line promise/prefer-catch -- 保留断言失败的可观测性
     const reason = await gate("http://user:sekret-pw@93.184.216.34/").then(
       () => {
         throw new Error("应当判否");
       },
       (error: unknown) => (error as Error).message,
     );
+
     expect(reason).toContain("***@93.184.216.34");
     expect(reason).not.toContain("sekret-pw");
   });
 
   it("超过 maxUrlLength 判否", async () => {
     const gate = createUrlGate(makeConfig({ maxUrlLength: 32 }));
+
     await expect(gate(`http://93.184.216.34/${"a".repeat(64)}`)).rejects.toMatchObject(blocked);
   });
 
@@ -2442,16 +2535,19 @@ describe("出站 URL 闸门（Host 侧 SSRF 防线）", () => {
 
   it("判否时 message 带人话原因（模型要能据此改写目标）", async () => {
     const gate = createUrlGate(makeConfig({}));
+
     await expect(gate(LOOPBACK_URL)).rejects.toThrow(/non-public address/u);
   });
 
   it("公网地址字面量放行，交回归一后的 URL", async () => {
     const gate = createUrlGate(makeConfig({}));
+
     await expect(gate(PUBLIC)).resolves.toBe(PUBLIC);
   });
 
   it("放行名单里的回环目标放行（与 Python 侧 ALLOWED_HOSTS 同一份设置）", async () => {
     const gate = createUrlGate(makeConfig({ allowedHosts: "127.0.0.1,localhost" }));
+
     await expect(gate(LOOPBACK_URL)).resolves.toBe(LOOPBACK_URL);
   });
 
@@ -2466,6 +2562,8 @@ describe("出站 URL 闸门（Host 侧 SSRF 防线）", () => {
         String.raw`http://a.example\\@169.254.169.254/latest/meta-data/`,
         String.raw`HTTP://a.example\@127.0.0.1:8080/admin`,
       ].map((sneaky) =>
+        // 第一臂故意 throw，让「本该拦下却放行」当场判红；`.catch` 会把这处判红吞成通过。
+        // oxlint-disable-next-line promise/prefer-catch -- 保留断言失败的可观测性
         gate(sneaky).then(
           () => {
             throw new Error(`未被拦下: ${sneaky}`);
@@ -2481,11 +2579,13 @@ describe("出站 URL 闸门（Host 侧 SSRF 防线）", () => {
   it("声明自建 NAT64 前缀时被接进策略：藏在内嵌私网里的地址判否", async () => {
     // 2a00:1450::/96 看起来是公网段，但它把 10.0.0.1 藏在最后 32 位。
     const gate = createUrlGate(makeConfig({ nat64Prefixes: "2a00:1450::/96" }));
+
     await expect(gate("http://[2a00:1450::a00:1]/")).rejects.toMatchObject(blocked);
   });
 
   it("nat64Prefixes 与 allowedHosts 同时为空时策略照样建得起来", async () => {
     const gate = createUrlGate(makeConfig({ nat64Prefixes: "", allowedHosts: "" }));
+
     await expect(gate(PUBLIC)).resolves.toBe(PUBLIC);
   });
 
@@ -2496,6 +2596,7 @@ describe("出站 URL 闸门（Host 侧 SSRF 防线）", () => {
         /nat64Prefixes 配置非法/u,
       );
     }
+
     // 文案得指出该改哪个设置项、长什么样，否则部署方只能去翻源码。
     expect(() => createUrlGate(makeConfig({ nat64Prefixes: "1.1.1.1/32" }))).toThrow(
       /<IPv6 前缀>\/<32\|40\|48\|56\|64\|96>/u,
@@ -2504,6 +2605,7 @@ describe("出站 URL 闸门（Host 侧 SSRF 防线）", () => {
 
   it("归一后的 URL 与入参不同时以归一串为准（判的和连的必须是同一个地址）", async () => {
     const gate = createUrlGate(makeConfig({}));
+
     // 缺省端口与补全的路径都会被 WHATWG 归一；sidecar 拿到的必须就是这个归一串。
     await expect(gate("http://93.184.216.34:80")).resolves.toBe("http://93.184.216.34/");
   });
@@ -2522,6 +2624,7 @@ describe("接管 ctx.web 的两个接缝", () => {
           allowedHosts: LOOPBACK_ALLOWLIST,
         }),
       );
+
       expect(harness.webProviders.fetch).toStrictEqual(["scrapling"]);
       expect(harness.webProviders.search).toStrictEqual([]);
     } finally {
@@ -2540,6 +2643,7 @@ describe("接管 ctx.web 的两个接缝", () => {
           allowedHosts: LOOPBACK_ALLOWLIST,
         }),
       );
+
       expect(harness.webProviders.fetch).toStrictEqual([]);
     } finally {
       harness.dispose();
@@ -2559,6 +2663,7 @@ describe("接管 ctx.web 的两个接缝", () => {
           allowedHosts: LOOPBACK_ALLOWLIST,
         }),
       );
+
       expect(harness.webProviders.search).toStrictEqual(["scrapling"]);
       expect(harness.webProviders.fetch).toStrictEqual([]);
     } finally {
@@ -2597,11 +2702,14 @@ describe("接管 ctx.web 的两个接缝", () => {
             allowedHosts: LOOPBACK_ALLOWLIST,
           }),
         );
+
         expect(harness.webProviders.search).toStrictEqual(["scrapling"]);
+
         const provider = harness.searchProvider;
         if (provider?.ready === undefined) {
           throw new Error("search provider must implement ready()");
         }
+
         await expect(provider.ready("deepseek-official")).resolves.toBe(true);
         expect(requests[0]?.destination.url).toBe(DEEPSEEK_TEST_ENDPOINT);
       } finally {
@@ -2661,13 +2769,16 @@ describe("接管 ctx.web 的两个接缝", () => {
         failFastOnMissingPython: false,
       }),
     );
+
     expect(registered).toHaveLength(1);
     expect(registered[0]?.id).toBe("scrapling");
     expect(infos.some((line) => line.includes("provider 列表可见但暂不可用"))).toBe(true);
+
     // ready 与 available 同解：sidecar 不可用 ⇒ 内置 web_fetch 的可见门（fetchReady）关上。
     if (registered[0]?.ready === undefined) {
       throw new Error("fetch provider must implement ready()");
     }
+
     await expect(registered[0].ready(undefined)).resolves.toBe(false);
   });
 
@@ -2685,6 +2796,7 @@ describe("接管 ctx.web 的两个接缝", () => {
           allowedHosts: LOOPBACK_ALLOWLIST,
         }),
       );
+
       expect(harness.tools.has("scrapling_session_act")).toBe(true);
       expect(harness.tools.has("scrapling_download")).toBe(true);
     } finally {
@@ -2707,6 +2819,7 @@ describe("接管 ctx.web 的两个接缝", () => {
             allowedHosts: LOOPBACK_ALLOWLIST,
           }),
         );
+
         expect(harness.webProviders.search).toStrictEqual(["scrapling"]);
       } finally {
         harness.dispose();
@@ -2768,6 +2881,7 @@ describe("作业闸门：夹具与真实现同解", () => {
   it("不带凭据的 start 被拒，attach 后成功，detach 后回到被拒", () => {
     const registry = makeRealRegistry();
     const bare = outcomeOf(() => registry.start(realRegistrySpec()));
+
     expect(bare.id, "没有 controller 附着时真注册表必须拒绝").toBeUndefined();
     expect(bare.error).toContain("no job controller serves this agent");
 
@@ -2778,6 +2892,7 @@ describe("作业闸门：夹具与真实现同解", () => {
     } finally {
       detach();
     }
+
     expect(
       attached.error,
       `attach 之后应当起得来，实测：${String(attached.error)}`,
@@ -2785,6 +2900,7 @@ describe("作业闸门：夹具与真实现同解", () => {
     expect(attached.id).toMatch(/^scrapling-[0-9a-f]{16}$/u);
 
     const afterDetach = outcomeOf(() => registry.start(realRegistrySpec()));
+
     expect(afterDetach.id, "detach 之后必须回到被拒：证明作用域是临时的").toBeUndefined();
     expect(afterDetach.error).toContain("no job controller serves this agent");
   });
@@ -2801,6 +2917,7 @@ describe("作业闸门：夹具与真实现同解", () => {
     // 夹具里写死的那句：两边对不上就说明自己抄件已经腐烂，改夹具而不是放宽这里。
     const stubbed =
       "background jobs unavailable: no job controller serves this agent (load @deepseek-ai/dsh-tool-jobs in its composition)";
+
     expect(message).toBe(stubbed);
   });
 });
@@ -2890,7 +3007,9 @@ async function startSurface(
     env,
   });
   const { port } = harness;
+
   expect(handle.url).toContain(String(port()));
+
   return harness;
 }
 
@@ -2966,13 +3085,17 @@ describe("mcp 模式的装配", () => {
         search: LIVE_SEARCH as never,
         env: {},
       });
+
       expect(calls).toHaveLength(1);
+
       const [call] = calls;
+
       expect(call?.name).toBe("scrapling");
       expect(call?.entry["transport"]).toBe("streamable-http");
       expect(call?.entry["toolLoading"]).toBe(toolLoading);
       expect(String(call?.entry["url"])).toContain("127.0.0.1");
       expect(harness.logs.join("\n")).toContain("已动态注册到宿主 mcpManager");
+
       await tearDown(harness);
     },
   );
@@ -2996,8 +3119,10 @@ describe("mcp 模式的装配", () => {
       env: {},
     });
     const log = harness.logs.join("\n");
+
     expect(log).toContain("MCP 动态注册失败，回退既有接入");
     expect(log).toContain("需手配 dsh-mcp-client 接入");
+
     await tearDown(harness);
   });
 
@@ -3012,8 +3137,10 @@ describe("mcp 模式的装配", () => {
         mcpPort: 0,
       }),
     );
+
     expect(harness.names).toStrictEqual([]);
     expect(harness.infos.join("\n")).toContain("MCP server：http://127.0.0.1:");
+
     await Promise.all(harness.disposers.map((dispose) => dispose()));
   });
 
@@ -3037,12 +3164,16 @@ describe("mcp 模式的装配", () => {
           mcpPort: 0,
         }),
       );
+
       expect(harness.names, "这两档都不注册原生工具").toStrictEqual([]);
+
       const section = sections.find((item) => item.name === USAGE_SECTION);
+
       expect(section, "远端档缺常驻段：模型看不到任何选型规则").toBeDefined();
       expect(section?.order).toBe(officialPrompt.getSectionOrder("TOOL_WEB_FETCH"));
       // 降级装配里 skill 没注册上，指路句不该出现。
       expect(section?.text).toBe(MESSAGES.zh.usageSummary);
+
       await Promise.all(harness.disposers.map((dispose) => dispose()));
     },
   );
@@ -3057,12 +3188,16 @@ describe("mcp 模式的装配", () => {
         integrationMode: OFFICIAL_MCP,
       }),
     );
+
     expect(harness.names).toStrictEqual([]);
+
     const joined = harness.infos.join("\n");
+
     expect(joined).toContain("integrationMode=official-mcp");
     // 指路要指到能动手的那一句：没开开关时要点名 officialMcpEnabled 与 --accept-risk。
     expect(joined).toContain("officialMcpEnabled");
     expect(joined).toContain("--accept-risk");
+
     await Promise.all(harness.disposers.map((dispose) => dispose()));
   });
 
@@ -3099,7 +3234,9 @@ describe("mcp 模式的装配", () => {
         integrationMode: OFFICIAL_MCP,
       }),
     );
+
     expect(registered).toStrictEqual([]);
+
     await Promise.all(harness.disposers.map((dispose) => dispose()));
   });
 
@@ -3127,12 +3264,14 @@ describe("mcp 模式的装配", () => {
           officialMcpEnabled: true,
         }),
       );
+
       expect(harness.names).toStrictEqual([]);
       expect(calls).toHaveLength(1);
       expect(calls[0]?.entry["transport"]).toBe("stdio");
       expect(calls[0]?.entry["toolLoading"]).toBe(toolLoading);
       expect(calls[0]?.entry).not.toHaveProperty("env");
       expect(harness.infos.join("\n")).toContain("官方 scrapling-mcp 已动态注册");
+
       await Promise.all(harness.disposers.map((dispose) => dispose()));
     },
   );
@@ -3159,10 +3298,12 @@ describe("mcp 模式的装配", () => {
         browserExecutablePath: RELATIVE_CHROMIUM,
       }),
     );
+
     expect(calls).toHaveLength(1);
     expect(calls[0]?.entry["env"]).toStrictEqual({
       SCRAPLING_EXECUTABLE_PATH: path.resolve(RELATIVE_CHROMIUM),
     });
+
     await Promise.all(harness.disposers.map((dispose) => dispose()));
   });
 
@@ -3240,22 +3381,29 @@ describe("mcp 模式的装配", () => {
       try {
         // 模式互斥的第一条判据：mcp 模式下一个原生工具都不注册。
         expect(registered).toStrictEqual([]);
+
         const port = Number(
           /127\.0\.0\.1:(?<port>\d+)/u.exec(infos.join("\n"))?.groups?.["port"] ?? 0,
         );
+
         expect(port).toBeGreaterThan(0);
+
         const client = await connectProbe(port);
         const listed = await client.listTools();
         const names = listed.tools.map((tool) => tool.name);
+
         expect(names).toContain("fetch");
         expect(names).toContain("search");
         expect(names).not.toContain("answer");
+
         const fetched = await client.callTool({
           name: "fetch",
           arguments: { url: `${site.base}b.html` },
         });
+
         expect(fetched.isError).not.toBe(true);
         expect(JSON.stringify(fetched.content)).toContain("Leaf Page");
+
         await client.close();
       } finally {
         await Promise.all(disposers.map((dispose) => dispose()));
@@ -3268,7 +3416,9 @@ describe("mcp 模式的装配", () => {
     const harness = await startSurface({}, LIVE_SEARCH);
     const client = await connectProbe(harness.port());
     const listed = await client.listTools();
+
     expect(listed.tools.map((tool) => tool.name)).toStrictEqual(["fetch", "screenshot", "search"]);
+
     await client.close();
     await tearDown(harness);
   });
@@ -3277,8 +3427,10 @@ describe("mcp 模式的装配", () => {
     const harness = await startSurface({}, LIVE_SEARCH);
     const client = await connectProbe(harness.port());
     const result = await client.callTool({ name: "search", arguments: { query: "dsh" } });
+
     expect(result.isError).not.toBe(true);
     expect(JSON.stringify(result.content)).toContain("A 页");
+
     await client.close();
     await tearDown(harness);
   });
@@ -3292,6 +3444,7 @@ describe("mcp 模式的装配", () => {
     const refused = await fetch(`http://127.0.0.1:${String(port)}/mcp`).catch(
       (error_: unknown) => error_,
     );
+
     expect(refused).toBeInstanceOf(TypeError);
   });
 
@@ -3302,12 +3455,18 @@ describe("mcp 模式的装配", () => {
       method: "POST",
       headers: { accept: "application/json, text/event-stream" },
     });
+
     expect(anonymous.status).toBe(401);
+
     void anonymous.body?.cancel();
+
     expect(harness.logs.join("\n")).toContain("需要 bearer token");
+
     const client = await connectProbe(port, "issued-token");
     const listed = await client.listTools();
+
     expect(listed.tools).toHaveLength(3);
+
     await client.close();
     await tearDown(harness);
   });
@@ -3316,7 +3475,9 @@ describe("mcp 模式的装配", () => {
     const harness = await startSurface({}, { available: () => false, search: async () => ({}) });
     const client = await connectProbe(harness.port());
     const listed = await client.listTools();
+
     expect(listed.tools.map((tool) => tool.name)).toStrictEqual(["fetch", "screenshot"]);
+
     await client.close();
     await tearDown(harness);
   });

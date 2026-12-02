@@ -14,9 +14,12 @@ const FOREIGN_GETTER = (): string => "aix";
 describe("mockPlatform", () => {
   it("装上之后两个属性都读伪装值，恢复之后回到真实值", () => {
     const restore = mockPlatform("linux", "x64");
+
     expect(process.platform).toBe("linux");
     expect(process.arch).toBe("x64");
+
     restore();
+
     expect(process.platform).toBe(REAL_PLATFORM);
     expect(process.arch).toBe(REAL_ARCH);
   });
@@ -26,6 +29,7 @@ describe("mockPlatform", () => {
     restore();
     restore();
     restore();
+
     expect(process.platform).toBe(REAL_PLATFORM);
     expect(process.arch).toBe(REAL_ARCH);
   });
@@ -36,14 +40,17 @@ describe("mockPlatform", () => {
     // 仍在生效的内层伪装上，随后内层恢复再写回外层那个假 getter —— 整轮进程停在 darwin。
     const outer = mockPlatform("darwin", "arm64");
     const inner = mockPlatform("linux", "x64");
+
     expect(process.platform).toBe("linux");
 
     outer();
+
     // 外层先撤：内层还在，平台上仍是 linux（而不是被写回真实值、也不是被写回外层假值）。
     expect(process.platform).toBe("linux");
     expect(process.arch).toBe("x64");
 
     inner();
+
     expect(process.platform).toBe(REAL_PLATFORM);
     expect(process.arch).toBe(REAL_ARCH);
   });
@@ -52,9 +59,12 @@ describe("mockPlatform", () => {
     const outer = mockPlatform("darwin", "arm64");
     const inner = mockPlatform("linux", "x64");
     inner();
+
     expect(process.platform).toBe("darwin");
     expect(process.arch).toBe("arm64");
+
     outer();
+
     expect(process.platform).toBe(REAL_PLATFORM);
     expect(process.arch).toBe(REAL_ARCH);
   });
@@ -63,8 +73,10 @@ describe("mockPlatform", () => {
     const restore = mockPlatform("linux", "x64");
     Object.defineProperty(process, "platform", { configurable: true, get: FOREIGN_GETTER });
     restore();
+
     // 别人的财产不动：这一步若把自己捕获的真实描述符写回去，就等于替别人决定了属性归属。
     expect(process.platform).toBe("aix");
+
     // 收尾：把真实值放回去，免得把 aix 泄漏给同进程里的后续用例。
     Object.defineProperty(process, "platform", {
       configurable: true,
@@ -72,6 +84,7 @@ describe("mockPlatform", () => {
       value: REAL_PLATFORM,
       writable: false,
     });
+
     expect(process.platform).toBe(REAL_PLATFORM);
   });
 });

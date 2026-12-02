@@ -109,6 +109,7 @@ function defaultPolicy(): UrlPolicy {
 describe("无需 DNS 的检查", () => {
   it("放行正常 http/https", () => {
     const policy = defaultPolicy();
+
     expect(allowedUrl(policy.screen("http://example.com/a")).pathname).toBe("/a");
     expect(policy.screen("https://example.com/a?b=1").ok).toBe(true);
   });
@@ -132,6 +133,7 @@ describe("无需 DNS 的检查", () => {
 
   it("拒绝超长 URL", () => {
     const long = `http://example.com/${"a".repeat(2048)}`;
+
     expect(reasonOf(defaultPolicy().screen(long))).toBe("too-long");
   });
 
@@ -146,6 +148,7 @@ describe("无需 DNS 的检查", () => {
         ["DEL", "http://a.example\u007F@127.0.0.1/x"],
       ] as const
     ).map(([label, sneaky]) => [label, reasonOf(defaultPolicy().screen(sneaky))]);
+
     expect(observed).toStrictEqual([
       ["反斜杠", AMBIGUOUS_AUTHORITY],
       ["C0 控制字符", AMBIGUOUS_AUTHORITY],
@@ -155,6 +158,7 @@ describe("无需 DNS 的检查", () => {
 
   it("任何端口都放行（与 dsh 内置同取舍，本插件不提供端口白名单）", () => {
     const policy = defaultPolicy();
+
     expect(policy.screen("https://example.com:443/x").ok).toBe(true);
     expect(policy.screen("http://example.com:8080/x").ok).toBe(true);
     expect(policy.screen("http://example.com:6379/x").ok).toBe(true);
@@ -200,12 +204,14 @@ describe("地址判定", () => {
 
   it("ipv4-mapped ipv6 按内嵌 ipv4 重判（::ffff:127.0.0.1 必须拒）", () => {
     const policy = defaultPolicy();
+
     expect(policy.isPublicAddress("::ffff:127.0.0.1")).toBe(false);
     expect(policy.isPublicAddress(`::ffff:${PUBLIC_V4}`)).toBe(true);
   });
 
   it("nat64 里藏的非公网地址必须拒（::ffff 之外的绕过手法）", () => {
     const policy = defaultPolicy();
+
     // /96：内嵌 IPv4 就是最后四个字节，这里是 127.0.0.1。
     expect(policy.isPublicAddress("64:ff9b::7f00:1")).toBe(false);
     // /48（RFC 8215 本地段）按 RFC 6052 §2.2 取字节 6、7、9、10 —— 下标 8 的 u 字节恒为 0，
@@ -228,6 +234,7 @@ describe("地址判定", () => {
 
     // /48：64:ff9b:1::/48 是 RFC 8215 的本地段，落在默认前缀表里，不必声明。
     const defaults = defaultPolicy();
+
     expect(defaults.isPublicAddress("64:ff9b:1:c0a8:1:100::")).toBe(false);
     expect(defaults.isPublicAddress("64:ff9b:1:7f00:0:100::")).toBe(false);
 
@@ -243,6 +250,7 @@ describe("地址判定", () => {
 
   it("ipv4-compatible（::/96）按内嵌 ipv4 重判，ipaddr 对这一段报的是 unicast", () => {
     const policy = defaultPolicy();
+
     // ::7f00:1 就是 ::127.0.0.1。不换算的话 ipaddr.js 把它当普通公网 IPv6，SSRF 直接绕过。
     expect(policy.isPublicAddress("::7f00:1")).toBe(false);
     expect(policy.isPublicAddress("::a00:1")).toBe(false);
@@ -253,6 +261,7 @@ describe("地址判定", () => {
 
   it(":: 与 ::1 仍按它们自己的 range 拒掉，换算不该误伤", () => {
     const policy = defaultPolicy();
+
     expect(policy.isPublicAddress("::")).toBe(false);
     expect(policy.isPublicAddress("::1")).toBe(false);
   });
@@ -265,23 +274,27 @@ describe("地址判定", () => {
 describe("带 DNS 的整体判定", () => {
   it("公网主机放行", async () => {
     const verdict = await defaultPolicy().verify("https://example.com/page");
+
     expect(allowedUrl(verdict).hostname).toBe(HOST);
   });
 
   it("整张答案表都在公网时放行", async () => {
     const policy = policyWith({ [HOST]: [PUBLIC_V4, "2606:2800:220:1::1"] });
     const verdict = await policy.verify(HOME_URL);
+
     expect(verdict.ok).toBe(true);
   });
 
   it("答案表里混入一条私网就整体拒绝（防 DNS 轮询绕过）", async () => {
     const policy = policyWith({ [HOST]: [PUBLIC_V4, "127.0.0.1"] });
     const verdict = await policy.verify(HOME_URL);
+
     expect(reasonOf(verdict)).toBe(PRIVATE);
   });
 
   it("解析失败按拒绝处理", async () => {
     const verdict = await policyWith({}).verify("https://nope.invalid/");
+
     expect(reasonOf(verdict)).toBe("resolve-failed");
   });
 
@@ -295,8 +308,11 @@ describe("带 DNS 的整体判定", () => {
       resolveTimeoutMs: 20,
     });
     const verdict = await policy.verify(HOME_URL);
+
     expect(reasonOf(verdict)).toBe("resolve-failed");
+
     const detail = verdict.ok ? "(allowed)" : verdict.message;
+
     expect(detail).toContain("timed out after 20ms");
   });
 
@@ -308,30 +324,37 @@ describe("带 DNS 的整体判定", () => {
       resolveTimeoutMs: 2000,
     });
     const verdict = await policy.verify(HOME_URL);
+
     expect(verdict.ok).toBe(true);
   });
 
   it("解析出空表按拒绝处理", async () => {
     const verdict = await policyWith({ "empty.test": [] }).verify("https://empty.test/");
+
     expect(reasonOf(verdict)).toBe("no-address");
   });
 
   it("ip 字面量不查 dns 直接判（127.0.0.1 与 ::1 都要拒）", async () => {
     const policy = policyWith({});
+
     expect(reasonOf(await policy.verify("http://127.0.0.1:8080/admin"))).toBe(PRIVATE);
     expect(reasonOf(await policy.verify("http://[::1]:8080/admin"))).toBe(PRIVATE);
+
     const meta = await policy.verify("http://169.254.169.254/latest/meta-data/");
+
     expect(reasonOf(meta)).toBe(PRIVATE);
   });
 
   it("公网 ip 字面量直接放行", async () => {
     const policy = policyWith({});
     const verdict = await policy.verify(`http://${PUBLIC_V4}/x`);
+
     expect(verdict.ok).toBe(true);
   });
 
   it("先跑 screen 的检查，不再往下走 dns", async () => {
     const verdict = await policyWith({}).verify("file:///etc/passwd");
+
     expect(reasonOf(verdict)).toBe(SCHEME);
   });
 });
@@ -342,6 +365,7 @@ describe("默认 dns 解析器", () => {
     // localhost 在任何机器上都解析得到回环地址，因此这条用例不依赖外网：
     // 它验证的是「默认解析器确实被调用且结果被接住」，而不是解析结果是否公网。
     const verdict = await policy.verify("http://localhost:8080/");
+
     expect(reasonOf(verdict)).toBe(PRIVATE);
   });
 
@@ -357,6 +381,7 @@ describe("默认 dns 解析器", () => {
     const hostWhenAllowed = verdict.ok
       ? allowedUrl(verdict).hostname
       : "this-host-does-not-exist.invalid";
+
     expect(hostWhenAllowed).toBe("this-host-does-not-exist.invalid");
   });
 });
@@ -370,6 +395,7 @@ describe("自定义 nat64 前缀", () => {
     });
     // 2001:4860:4860::/96 + 127.0.0.1 —— 哨兵段 + 回环地址
     const crafted = "2001:4860:4860::7f00:1";
+
     // 默认表里没有这条前缀，ipaddr 把它当普通 IPv6 unicast，于是放行 ——
     // 这正是我们要求部署显式声明自定义前缀的原因。
     expect(noCustom.isPublicAddress(crafted)).toBe(true);
@@ -381,6 +407,7 @@ describe("自定义 nat64 前缀", () => {
       maxUrlLength: 2048,
       nat64Prefixes: ["2001:4860:4860::/96"],
     });
+
     // + 93.184.216.34
     expect(policy.isPublicAddress("2001:4860:4860::5db8:d818")).toBe(true);
   });
@@ -407,17 +434,20 @@ describe("显式放行的主机名", () => {
   it("命中 allowHosts 时私网地址放行（与 Python 侧 ALLOWED_HOSTS 同解）", async () => {
     const policy = createUrlPolicy({ maxUrlLength: 2048, resolve, allowHosts: ["Intranet.Local"] });
     const verdict = await policy.verify("http://intranet.local/page");
+
     expect(verdict.ok).toBe(true);
   });
 
   it("主机名匹配忽略大小写", async () => {
     const policy = createUrlPolicy({ maxUrlLength: 2048, resolve, allowHosts: ["intranet.local"] });
     const verdict = await policy.verify("http://INTRANET.LOCAL/page");
+
     expect(verdict.ok).toBe(true);
   });
 
   it("名单外的私网目标照旧被拒", async () => {
     const policy = createUrlPolicy({ maxUrlLength: 2048, resolve, allowHosts: ["other.test"] });
+
     expect(reasonOf(await policy.verify("http://intranet.local/page"))).toBe(PRIVATE);
   });
 
@@ -427,11 +457,14 @@ describe("显式放行的主机名", () => {
       resolve,
       allowHosts: ["intranet.local"],
     });
+
     expect(reasonOf(await policy.verify("ftp://intranet.local/x"))).toBe(SCHEME);
     expect(reasonOf(await policy.verify("http://u:p@intranet.local/x"))).toBe(
       "credentials-not-allowed",
     );
+
     const withPort = await policy.verify("http://intranet.local:8080/x");
+
     expect(withPort.ok).toBe(true);
   });
 });
@@ -459,34 +492,47 @@ function proxyPolicy(answers: Record<string, readonly string[]>): UrlPolicy {
 describe("代理合成的 DNS 答案", () => {
   it("默认关闭：合成段照旧判私网", async () => {
     const fake = await policyWith({ [HOST]: [FAKE_IP] }).verify(HOME_URL);
+
     expect(reasonOf(fake)).toBe(PRIVATE);
+
     const cgnat = await policyWith({ [HOST]: [CGNAT] }).verify(HOME_URL);
+
     expect(reasonOf(cgnat)).toBe(PRIVATE);
   });
 
   it("打开后 fake-IP 与 CGNAT 都放行", async () => {
     const fake = await proxyPolicy({ [HOST]: [FAKE_IP] }).verify(HOME_URL);
+
     expect(allowedUrl(fake).hostname).toBe(HOST);
+
     const cgnat = await proxyPolicy({ [HOST]: [CGNAT] }).verify(HOME_URL);
+
     expect(allowedUrl(cgnat).hostname).toBe(HOST);
   });
 
   it("打开后回环与私网仍然被拒——放宽只针对合成段", async () => {
     const loop = await proxyPolicy({ [HOST]: ["127.0.0.1"] }).verify(HOME_URL);
+
     expect(reasonOf(loop)).toBe(PRIVATE);
+
     const priv = await proxyPolicy({ [HOST]: ["192.168.1.1"] }).verify(HOME_URL);
+
     expect(reasonOf(priv)).toBe(PRIVATE);
+
     const meta = await proxyPolicy({ [HOST]: ["169.254.169.254"] }).verify(HOME_URL);
+
     expect(reasonOf(meta)).toBe(PRIVATE);
   });
 
   it("字面量拿不到这份放宽：URL 里写死合成段地址仍被拒", async () => {
     const verdict = await proxyPolicy({}).verify(`http://${FAKE_IP}/x`);
+
     expect(reasonOf(verdict)).toBe(PRIVATE);
   });
 
   it("合成段与公网混在一张答案表里整体放行", async () => {
     const verdict = await proxyPolicy({ [HOST]: [PUBLIC_V4, FAKE_IP] }).verify(HOME_URL);
+
     expect(allowedUrl(verdict).hostname).toBe(HOST);
   });
 });
@@ -514,6 +560,7 @@ describe("自动识别合成解析器", () => {
   it("从控制域名学出假地址池，池内的主机名放行", async () => {
     const policy = detectingPolicy({ ...POOL, [TARGET_HOST]: ["198.18.0.77"] });
     const verdict = await policy.verify("https://target.test/");
+
     expect(allowedUrl(verdict).hostname).toBe(TARGET_HOST);
   });
 
@@ -522,6 +569,7 @@ describe("自动识别合成解析器", () => {
     // 正确。若按「检测到就整段放行」实现，开了代理的机器上 http://localhost/ 会被一起放开。
     const policy = detectingPolicy({ ...POOL, [TARGET_HOST]: ["127.0.0.1"] });
     const verdict = await policy.verify(TARGET_URL);
+
     expect(reasonOf(verdict)).toBe(PRIVATE);
   });
 
@@ -533,6 +581,7 @@ describe("自动识别合成解析器", () => {
       [TARGET_HOST]: ["10.0.0.1"],
     });
     const verdict = await policy.verify(TARGET_URL);
+
     expect(reasonOf(verdict)).toBe(PRIVATE);
   });
 
@@ -544,6 +593,7 @@ describe("自动识别合成解析器", () => {
       "www.wikipedia.org": ["192.168.2.3"],
       [TARGET_HOST]: ["198.18.0.9"],
     });
+
     expect(reasonOf(await policy.verify(TARGET_URL))).toBe(PRIVATE);
   });
 
@@ -561,6 +611,7 @@ describe("自动识别合成解析器", () => {
         throw new Error(`ENOTFOUND ${hostname}`);
       },
     });
+
     expect(allowedUrl(await policy.verify(TARGET_URL)).hostname).toBe(TARGET_HOST);
     expect(called).toStrictEqual([TARGET_HOST]);
   });
@@ -578,6 +629,7 @@ describe("自动识别合成解析器", () => {
         throw new Error(`ENOTFOUND ${hostname}`);
       },
     });
+
     expect(allowedUrl(await policy.verify(TARGET_URL)).hostname).toBe(TARGET_HOST);
     expect(called).toStrictEqual([TARGET_HOST]);
   });
@@ -593,6 +645,7 @@ describe("自动识别合成解析器", () => {
       },
     });
     const verdict = await policy.verify(TARGET_URL);
+
     expect(reasonOf(verdict)).toBe(PRIVATE);
   });
 
@@ -611,6 +664,7 @@ describe("自动识别合成解析器", () => {
         return [];
       },
     });
+
     expect(reasonOf(await policy.verify(TARGET_URL))).toBe(PRIVATE);
   });
 
@@ -622,6 +676,7 @@ describe("自动识别合成解析器", () => {
       "www.wikipedia.org": ["100.90.3.3"],
       [TARGET_HOST]: ["100.127.255.254"],
     });
+
     expect(reasonOf(await policy.verify(TARGET_URL))).toBe(PRIVATE);
   });
 
@@ -637,6 +692,7 @@ describe("自动识别合成解析器", () => {
       "www.wikipedia.org": ["198.18.0.135"],
       [TARGET_HOST]: ["198.18.0.61"],
     });
+
     expect(allowedUrl(await policy.verify(TARGET_URL)).hostname).toBe(TARGET_HOST);
   });
 
@@ -645,6 +701,7 @@ describe("自动识别合成解析器", () => {
       ...POOL,
       [TARGET_HOST]: ["198.19.7.9"],
     });
+
     expect(allowedUrl(await policy.verify(TARGET_URL)).hostname).toBe(TARGET_HOST);
   });
 
@@ -661,6 +718,7 @@ describe("自动识别合成解析器", () => {
         ),
       ),
     );
+
     expect(reasons).toStrictEqual(NON_POOL_PRIVATE.map(() => PRIVATE));
   });
 });
@@ -687,6 +745,7 @@ describe("合成段白名单的解析容错", () => {
     // 目标落在**有效那一条**里面：坏项若让整张表失效（或直接抛），这句就会红。
     // 只对一条白名单之外的地址判拒，证的是「不崩溃」，不是「其余照常生效」。
     const policy = withRanges(["这不是一个 CIDR", "10.20.0.0/16"], "10.20.30.40");
+
     expect(allowedUrl(await policy.verify(TARGET_URL)).hostname).toBe(TARGET_HOST);
   });
 
@@ -694,14 +753,18 @@ describe("合成段白名单的解析容错", () => {
     // 两半各钉一条：IPv6 段本身不该把 IPv6 位置放宽（它不参与判定，位置仍是保留段→拒），
     // 也不该因为它前面的位置就把同表里的 IPv4 条目一起丢掉。
     const v6Only = withRanges([DOC_V6_CIDR], "2001:db8::5");
+
     expect(reasonOf(await v6Only.verify(TARGET_URL))).toBe(PRIVATE);
+
     const afterV6 = withRanges([DOC_V6_CIDR, "10.20.0.0/16"], "10.20.30.40");
+
     expect(allowedUrl(await afterV6.verify(TARGET_URL)).hostname).toBe(TARGET_HOST);
   });
 
   it("白名单全是无效项时退化成维持最严，而不是崩溃", async () => {
     const policy = withRanges(["10.0.0.0/8/8", "300.1.1.1/16"]);
     const verdict = await policy.verify(TARGET_URL);
+
     expect(reasonOf(verdict)).toBe(PRIVATE);
   });
 
@@ -711,15 +774,21 @@ describe("合成段白名单的解析容错", () => {
     // 越出整段。所以两侧各取一条**只有按网络地址算才判对**的边界地址，光比「写出来的那个
     // 地址」两种算法都放行，测不出这条判据。
     const networkStart = withRanges(["10.0.0.1/16"], "10.0.0.0");
+
     expect(allowedUrl(await networkStart.verify(TARGET_URL)).hostname).toBe(TARGET_HOST);
+
     const pastNetwork = withRanges(["10.0.0.1/16"], "10.1.0.0");
+
     expect(reasonOf(await pastNetwork.verify(TARGET_URL))).toBe(PRIVATE);
 
     // /24 那一档同理：`10.1.2.3/24` 的真实块是 10.1.2.0–10.1.2.255，不对齐是
     // 10.1.2.3–10.1.3.2。
     const blockStart = withRanges(["10.1.2.3/24"], "10.1.2.1");
+
     expect(allowedUrl(await blockStart.verify(TARGET_URL)).hostname).toBe(TARGET_HOST);
+
     const pastBlock = withRanges(["10.1.2.3/24"], "10.1.3.1");
+
     expect(reasonOf(await pastBlock.verify(TARGET_URL))).toBe(PRIVATE);
   });
 
@@ -733,6 +802,7 @@ describe("合成段白名单的解析容错", () => {
       }),
     });
     const verdict = await policy.verify(HOME_URL);
+
     expect(reasonOf(verdict)).toBe(PRIVATE);
   });
 });

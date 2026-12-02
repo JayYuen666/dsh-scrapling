@@ -61,10 +61,12 @@ describe("signatureOf 自身的命中判据", () => {
     expect(() => signatureOf("{status(a){}};{status(b,c){}}", "status")).toThrow(/实际 2 次/u);
   });
 });
+
 describe("build-host 产物与 Remote 描述符的参数名契约", () => {
   // 两条用例判的是同一份产物，构建只跑一次：跑两遍等于把整份打包重复一遍，而两次构建之间
   // 读到的「契约」属于两个产物，红话说不清是哪一次的运气。
   const built = { code: "" };
+
   beforeAll(async () => {
     built.code = await buildHost();
   });
@@ -76,6 +78,7 @@ describe("build-host 产物与 Remote 描述符的参数名契约", () => {
         throw new Error(`缺少 ${method} 的客户端描述符`);
       }
       const wires = descriptor.parameters.map((parameter) => parameter.wire);
+
       expect(
         signatureOf(built.code, method),
         `${method} 的产物参数名与描述符 wire 不一致`,

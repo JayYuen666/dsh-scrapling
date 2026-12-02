@@ -180,6 +180,7 @@ describe("判据本身：读 Config 排版与族写法", () => {
   it("readonly 与可选位同样算一个字段", () => {
     const source =
       "export interface Config {\n  readonly alpha?: Volatile<string>;\n  beta: number;\n}\n";
+
     expect(configKeys(source)).toStrictEqual({ all: ["alpha", "beta"], volatile: ["alpha"] });
   });
 
@@ -187,6 +188,7 @@ describe("判据本身：读 Config 排版与族写法", () => {
     // 主判据只认两格缩进；自检按任意缩进数一遍字段。两者对不上就是排版越过了这份解析的
     // 形状 —— 让它在装配期点名，而不是把 volatile 面少一个键这件事交给下游断言去误报。
     const source = "export interface Config {\n    alpha: Volatile<string>;\n}\n";
+
     expect(() => {
       configKeys(source);
     }).toThrow(/排版变了/u);
@@ -194,6 +196,7 @@ describe("判据本身：读 Config 排版与族写法", () => {
 
   it("族写法命中键时展开，没命中时原样留下", () => {
     const all = ["fetchMaxOutputChars", "searchMaxOutputChars"];
+
     expect(expandFamilies(["*MaxOutputChars"], all)).toStrictEqual(all);
     // 拼错的后缀展开成空表就会被吞掉，留下一句看不出真正的原因的「不一致」。
     expect(expandFamilies(["*MaxOutputChar"], all)).toStrictEqual(["*MaxOutputChar"]);
@@ -204,6 +207,7 @@ describe("判据本身：读 Config 排版与族写法", () => {
 describe("中英文文档对等", () => {
   it("两份 README 互相链接", async () => {
     const { en, zh } = await readPair();
+
     expect(en, `英文侧没有指向 ${ZH} 的入口`).toContain(ZH);
     expect(zh, `中文侧没有指向 ${EN} 的入口`).toContain(EN);
   });
@@ -211,7 +215,9 @@ describe("中英文文档对等", () => {
   it("每个工具名在两份里都出现", async () => {
     const { en, zh } = await readPair();
     const names = TOOL_SPECS.map((spec) => spec.name);
+
     expect(names.length, "工具登记表不该是空的").toBeGreaterThan(0);
+
     for (const name of names) {
       expect(en, `${EN} 没有提到工具 ${name}`).toContain(name);
       expect(zh, `${ZH} 没有提到工具 ${name}`).toContain(name);
@@ -223,6 +229,7 @@ describe("中英文文档对等", () => {
     const { all, volatile } = configKeys(await readFile(path.join(pkgDir, HOST), "utf8"));
     // 设置卡旋钮的说明归卡片 hint（下面那条判据），README 只对卡上没有的部署级键负责。
     const deployable = all.filter((key) => !volatile.includes(key));
+
     expect(deployable.length, "部署级键不该是空的").toBeGreaterThan(0);
     // 判据与族写法同一种做法：`*MaxOutputChars` 这类族写法算「找得到」。用裸 includes 时，
     // 一侧写族写法、另一侧逐字列名就会被判成落后，而落后的方向还是反的。
@@ -244,10 +251,14 @@ describe("中英文文档对等", () => {
     // 这里只补「每条 hint 都真的写了字」这一半。
     const source = readFileSync(path.join(pkgDir, HOST), "utf8");
     const { volatile } = configKeys(source);
+
     expect(volatile.length, "设置卡旋钮不该是空的").toBeGreaterThan(0);
+
     for (const key of volatile) {
       const field = SETTINGS_FIELDS.find((item) => item.key === key);
+
       expect(field, `${key} 不在设置卡字段表里；卡片是它说明的唯一落点`).toBeDefined();
+
       if (field === undefined) {
         throw new Error(`${key} 不在设置卡字段表里；卡片是它说明的唯一落点`);
       }
@@ -273,6 +284,7 @@ describe("中英文文档对等", () => {
       expect(text).toContain("`browser`");
       expect(text).toContain("200");
     }
+
     expect(en).toContain("under 200 characters");
     expect(zh).toContain("少于 200 字符");
     expect(detailEn).toContain("under 200 characters");
@@ -296,6 +308,7 @@ describe("中英文文档对等", () => {
       expect(text).toContain("`toolLoading`");
       expect(text).toContain("mcp__scrapling__load_tools");
     }
+
     expect(en).toContain("restart");
     expect(zh).toContain("重启");
     expect(detailEn).toContain("restart");
@@ -306,6 +319,7 @@ describe("中英文文档对等", () => {
 
   it("新工具的边界在两份里都写清楚", async () => {
     const { en, zh } = await readPair();
+
     // 判的是「那一层语义在不在」，不是标识符出现没出现：只 `toContain("baseUrl")` 时，
     // 参数表里随便提一句 `baseUrl` 就能过，而「为空时返回什么」这句解释丢了没人知道。
     expect(en, `${EN} 没写清 baseUrl 为空时的行为`).toContain(EMPTY_BASE_URL.en);
@@ -331,6 +345,7 @@ describe("中英文文档对等", () => {
 
   it("二级章节数一致", async () => {
     const { en, zh } = await readPair();
+
     expect(sectionCount(zh), `${ZH} 的章节数与 ${EN} 不一致`).toBe(sectionCount(en));
   });
 });
@@ -345,14 +360,18 @@ describe("部署表与 schema 的部署级面对齐", () => {
       [ZH, zh, DEPLOY_TABLE_START.zh],
     ] as const) {
       const rows = deployTableRows(text, deployStart);
+
       expect(rows.length, `${label} 里找不到部署表`).toBeGreaterThan(0);
+
       const deployKeys = [...new Set(expandFamilies(rowTokens(rows), all))].toSorted();
+
       // 部署表可以只写一部分（MCP 三枚键在 MCP 章节里讲），但混进设置卡字段就是放错表。
       expect(
         deployKeys.filter((key) => volatile.includes(key)),
         `${label} 的部署表里混进了设置卡字段`,
       ).toStrictEqual([]);
     }
+
     // 部署级键的完整性不在表上判而在正文上判：integrationMode / mcpPort /
     // officialMcpEnabled 三枚在 MCP 章节里单独文档化，逐表点名会把它们误判成缺。
     expect(
@@ -394,9 +413,12 @@ describe("文档里的工具计数跟着工具表走", () => {
   it("两份 README 与随包补丁注释都写当场实测", async () => {
     const { en, zh } = await readPair();
     const phrases = phrasesFor(TOOL_SPECS.length);
+
     expect(en, `${EN} 缺少 ${phrases.en}`).toContain(phrases.en);
     expect(zh, `${ZH} 缺少 ${phrases.zh}`).toContain(phrases.zh);
+
     const patch = await readFile(path.join(pkgDir, "cordis.patch.yml"), "utf8");
+
     expect(patch, "cordis.patch.yml 的工具计数没跟着登记表走").toContain(
       `# ${String(TOOL_SPECS.length)} 个工具`,
     );
@@ -409,6 +431,7 @@ describe("第三方声明随包发出", () => {
     const manifest = JSON.parse(await readFile(path.join(pkgDir, MANIFEST), "utf8")) as unknown as {
       files?: readonly string[];
     };
+
     // npm 只无条件附带 README* 与 LICENSE*，声明文件不在其列——不写进 files 就会在发布时
     // 悄悄消失，而门禁跑在没发布的仓库上，看不出任何异常。
     expect(en, `${EN} 没有引用 ${NOTICES}`).toContain(NOTICES);
@@ -430,6 +453,7 @@ describe("第三方声明随包发出", () => {
       ),
     );
     const declared = Object.keys(manifest.dependencies ?? {});
+
     expect(declared.length, "本包没有解析到任何运行期依赖，这条判据没跑到东西").toBeGreaterThan(0);
     expect(
       declared.filter((name) => !rows.has(name)),
@@ -470,10 +494,12 @@ describe("第三方声明随包发出", () => {
         (found) => [found.groups?.["name"] ?? "", found.groups?.["version"]?.trim() ?? ""] as const,
       ),
     );
+
     expect(
       [...rows.keys()].toSorted(),
       `${NOTICES} 的 peer 清单与 package.json 不一致`,
     ).toStrictEqual(Object.keys(manifest.peerDependencies ?? {}).toSorted());
+
     for (const [name, range] of Object.entries(manifest.peerDependencies ?? {})) {
       expect(rows.get(name), `${NOTICES} 里 ${name} 的范围应与 package.json 一致`).toBe(range);
     }
@@ -487,6 +513,7 @@ describe("第三方声明随包发出", () => {
       section.matchAll(/^\| `(?<name>[^`]+)` \|/gmu),
       (found) => found.groups?.["name"] ?? "",
     ).toSorted();
+
     expect(declared, `${NOTICES} 的 client externals 与构建清单不一致`).toStrictEqual(
       [...CLIENT_EXTERNALS].toSorted(),
     );
@@ -519,6 +546,7 @@ describe("隐私表逐条点名搜索后端", () => {
     // 直接读这份数组（`Schema.union(SEARCH_BACKENDS)`），所以「数组加了一项、忘改 schema」
     // 这条分叉在结构上已经不存在，判据也没必要再维护第二套解析。
     const backends = SEARCH_BACKENDS.filter((id) => id !== "auto");
+
     expect(backends.length, "searchBackend 的取值一条也没有，这条判据没跑到东西").toBeGreaterThan(
       0,
     );
@@ -526,6 +554,7 @@ describe("隐私表逐条点名搜索后端", () => {
       Object.keys(PRIVACY_NAMES).toSorted(),
       "隐私表登记的名字与 SEARCH_BACKENDS 不是同一组：新增后端要同时登记",
     ).toStrictEqual(backends.toSorted());
+
     const named = backends.map((id) => {
       const name = PRIVACY_NAMES[id];
       if (name === undefined) {
@@ -541,6 +570,7 @@ describe("隐私表逐条点名搜索后端", () => {
       if (row === undefined) {
         throw new Error(`${label} 里找不到隐私表的网络行（行首 ${marker}）`);
       }
+
       expect(
         named.filter(([, name]) => !row.includes(name)).map(([id]) => id),
         `${label} 的网络行没点名这些搜索后端`,
@@ -572,7 +602,9 @@ describe("详情文档引用的图片随包发布", () => {
       [DETAIL_EN, DETAIL_ZH].map(async (file) => {
         const text = await readFile(path.join(pkgDir, file), "utf8");
         const targets = imageTargets(text);
+
         expect(targets.length, `${file} 一张图都没引用，这条判据没跑到东西`).toBeGreaterThan(0);
+
         for (const target of targets) {
           expect(
             /^[/\\]|^[A-Za-z][A-Za-z\d+.-]*:/u.test(target),
@@ -582,7 +614,9 @@ describe("详情文档引用的图片随包发布", () => {
             /\.(?:png|jpe?g|gif|webp|avif|svg)$/u.test(target),
             `${file} 引用了宿主不支持的图片类型：${target}`,
           ).toBe(true);
+
           const resolved = path.join(docsDir, decodeURIComponent(target.split("?")[0] ?? target));
+
           expect(existsSync(resolved), `${file} 引用的图不存在：${target}`).toBe(true);
         }
       }),

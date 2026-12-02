@@ -132,12 +132,14 @@ describe("available", () => {
         throw new Error("available() 不该发请求");
       },
     });
+
     expect(createWebFetchProvider(makeDeps({ sidecar })).available()).toBe(false);
     expect(requested).toStrictEqual([]);
   });
 
   it("handshake 过且有 scrapling 才可用", () => {
     const sidecar = fakeSidecar({ alive: true, caps: capabilities(true, true) });
+
     expect(createWebFetchProvider(makeDeps({ sidecar })).available()).toBe(true);
   });
 
@@ -146,14 +148,18 @@ describe("available", () => {
     // 实现里那句 `capabilities?.scrapling === true` 一旦退化就会被这里抓到。
     const noScrapling = fakeSidecar({ alive: true, caps: capabilities(false) });
     const noCapabilities = fakeSidecar({ alive: true });
+
     expect(createWebFetchProvider(makeDeps({ sidecar: noScrapling })).available()).toBe(false);
     expect(createWebFetchProvider(makeDeps({ sidecar: noCapabilities })).available()).toBe(false);
   });
 
   it("有 scrapling 但 sidecar 已死时不可用", () => {
     const sidecar = fakeSidecar({ alive: true, caps: capabilities(true, true) });
+
     expect(createWebFetchProvider(makeDeps({ sidecar })).available()).toBe(true);
+
     Object.defineProperty(sidecar, "alive", { value: false, configurable: true });
+
     expect(createWebFetchProvider(makeDeps({ sidecar })).available()).toBe(false);
   });
 });
@@ -185,6 +191,7 @@ describe("ready", () => {
       },
     });
     const ready = requireReady(createWebFetchProvider(makeDeps({ sidecar })));
+
     await expect(ready(undefined)).resolves.toBe(false);
     expect(requested).toStrictEqual([]);
   });
@@ -192,10 +199,13 @@ describe("ready", () => {
   it("握手过且有 scrapling 才答 true；活着但没有 scrapling 时答 false，路线 id 不参与判定", async () => {
     const readySidecar = fakeSidecar({ alive: true, caps: capabilities(true, true) });
     const ready = requireReady(createWebFetchProvider(makeDeps({ sidecar: readySidecar })));
+
     await expect(ready(undefined)).resolves.toBe(true);
     await expect(ready("deepseek-official")).resolves.toBe(true);
+
     const bareSidecar = fakeSidecar({ alive: true, caps: capabilities(false) });
     const bare = requireReady(createWebFetchProvider(makeDeps({ sidecar: bareSidecar })));
+
     await expect(bare(undefined)).resolves.toBe(false);
     await expect(bare("deepseek-official")).resolves.toBe(false);
   });
@@ -256,6 +266,7 @@ describe("fetch", () => {
       },
     });
     await createWebFetchProvider(makeDeps({ sidecar, fetchStrategy: "auto" })).fetch({ url: "u" });
+
     expect(called).toStrictEqual(methods);
   });
 
@@ -323,6 +334,7 @@ describe("fetch", () => {
         return "not-an-object";
       },
     });
+
     await expect(
       createWebFetchProvider(makeDeps({ sidecar, fetchStrategy: "auto" })).fetch({ url: "u" }),
     ).rejects.toThrow(/malformed/u);
@@ -407,6 +419,7 @@ describe("fetch", () => {
     const result = await createWebFetchProvider(makeDeps({ sidecar: client })).fetch({
       url: START_URL,
     });
+
     expect(result.url).toBe(FINAL_URL);
     expect(result.statusCode).toBe(201);
     expect(result.body).toStrictEqual({ kind: "text", content: "# body" });
@@ -424,6 +437,7 @@ describe("fetch", () => {
       }),
     });
     const result = await createWebFetchProvider(makeDeps({ sidecar: client })).fetch({ url: "u" });
+
     expect(result.truncated).toBe(true);
   });
 
@@ -439,6 +453,7 @@ describe("fetch", () => {
       }),
     });
     const result = await createWebFetchProvider(makeDeps({ sidecar: client })).fetch({ url: "u" });
+
     expect(result.truncated).toBe(true);
     expect(result.body.content).toBe("短正文");
   });
@@ -456,6 +471,7 @@ describe("fetch", () => {
       }),
     });
     const result = await createWebFetchProvider(makeDeps({ sidecar: client })).fetch({ url: "u" });
+
     expect(Buffer.byteLength(result.body.content, "utf8")).toBeLessThanOrEqual(
       DEFAULT_MAX_OUTPUT_BYTES,
     );
@@ -475,6 +491,7 @@ describe("fetch", () => {
       }),
     });
     const result = await createWebFetchProvider(makeDeps({ sidecar: client })).fetch({ url: "u" });
+
     expect(result.truncated).toBe(true);
     expect(Buffer.byteLength(result.body.content, "utf8")).toBeLessThanOrEqual(
       DEFAULT_MAX_OUTPUT_BYTES,
@@ -492,6 +509,7 @@ describe("fetch", () => {
     } catch (error) {
       caught = error as Error & { code?: string };
     }
+
     expect(caught?.code).toBe("SCRAPLING_FETCH_FAILED");
     expect(caught?.message).toContain("malformed");
   });
@@ -507,6 +525,7 @@ describe("fetch", () => {
     } catch (error) {
       caught = error as Error & { code?: string };
     }
+
     expect(caught).toBeInstanceOf(Error);
     expect(caught?.constructor.name).toBe("WebError");
     expect(caught?.code).toBe("SCRAPLING_FETCH_FAILED");
@@ -526,6 +545,7 @@ describe("fetch", () => {
     } catch (error) {
       caught = error as Error & { code?: string };
     }
+
     expect(caught?.constructor.name).toBe("WebError");
     expect(caught?.code).toBe("SCRAPLING_FETCH_FAILED");
     expect(caught?.message).toContain("malformed");
@@ -536,6 +556,7 @@ describe("fetch", () => {
     Object.assign(client, {
       call: async (): Promise<unknown> => ({ url: "u" }),
     });
+
     await expect(
       createWebFetchProvider(makeDeps({ sidecar: client })).fetch({ url: "u" }),
     ).rejects.toThrow(/malformed/u);
@@ -559,6 +580,7 @@ describe("fetch", () => {
     } catch (error) {
       caught = error as Error & { code?: string };
     }
+
     expect(caught?.code).toBe("SCRAPLING_FETCH_FAILED");
     expect(caught?.message).toContain("malformed");
   });
@@ -568,6 +590,7 @@ describe("fetch", () => {
     Object.assign(client, {
       call: async (): Promise<unknown> => ({ url: "", status: 200, content: "body" }),
     });
+
     await expect(
       createWebFetchProvider(makeDeps({ sidecar: client })).fetch({ url: "u" }),
     ).rejects.toThrow(/malformed/u);
@@ -586,9 +609,12 @@ describe("fetch", () => {
     } catch (error) {
       caught = error as Error & { code?: string; cause?: unknown };
     }
+
     expect(caught?.code).toBe("SCRAPLING_FETCH_FAILED");
     expect(caught?.message).toContain("URL_BLOCKED");
+
     const cause = caught?.cause;
+
     expect(cause).toBeInstanceOf(SidecarError);
     expect((cause as SidecarError).code).toBe("URL_BLOCKED");
   });
@@ -605,6 +631,7 @@ describe("fetch", () => {
     const provider = createWebFetchProvider({ ...deps, sidecar: client });
     await provider.fetch({ url: "u" }, new AbortController().signal);
     await provider.fetch({ url: "u" });
+
     expect(seen).toStrictEqual([{ hasSignal: true }, { hasSignal: false }]);
   });
 
@@ -624,8 +651,11 @@ describe("fetch", () => {
       },
     });
     await createWebFetchProvider({ ...deps, sidecar: client }).fetch({ url: "https://a.test/" });
+
     expect(sent).toHaveLength(1);
+
     const record = sent[0] as { params: Record<string, unknown>; opts: Record<string, unknown> };
+
     expect(record.params["url"]).toBe("https://a.test/");
     expect(record.params["maxContentChars"]).toBe(DEFAULT_MAX_OUTPUT_BYTES);
     expect(record.opts["timeoutMs"]).toBe(30_000);
@@ -685,6 +715,7 @@ describe("fetch", () => {
     } catch (error) {
       caught = error as Error & { code?: string };
     }
+
     // ctx.web.fetch 对 provider 抛出的错是原样透传（宿主 web 侧不 catch、不按 instanceof
     // 分流），跨模块副本真正流动的只有 message 与 code；而 vitest 5 的模块图会把
     // @deepseek-ai/dsh-web 在测试侧与 lib 侧各装一份（纯 node 下同一个说明符解析为同一
@@ -715,6 +746,7 @@ describe("fetch", () => {
     } catch (error) {
       caught = error as Error & { code?: string };
     }
+
     expect(caught).toBeInstanceOf(Error);
     expect(caught?.constructor.name).toBe("WebError");
     // 判的是这条意图：没有码时不许拼出以「: 」起头的空前缀。整段比对 `String(error)`
@@ -740,6 +772,7 @@ describe("fetch", () => {
     } catch (error) {
       caught = error;
     }
+
     expect(caught).toBeInstanceOf(SidecarError);
     expect((caught as SidecarError).code).toBe("SIDECAR_ABORTED");
   });

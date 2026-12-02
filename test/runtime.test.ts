@@ -49,9 +49,11 @@ function manifestWith(patch: Record<string, unknown>): string {
 
 describe("resolveRuntime", () => {
   let restorePlatform: (() => void) | undefined;
+
   beforeAll(() => {
     restorePlatform = mockPlatform("darwin", "arm64");
   });
+
   afterEach(() => {
     for (const dir of created.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
@@ -68,6 +70,7 @@ describe("resolveRuntime", () => {
       dataDir: tempDir(),
       repoRoot: tempDir(),
     });
+
     expect(resolved).toMatchObject({ pythonPath: "/x/python3", via: "configured" });
   });
 
@@ -80,6 +83,7 @@ describe("resolveRuntime", () => {
     const repoRoot = tempDir();
     fakeExecutable(managedPythonPath(dataDir));
     fakeExecutable(managedVenvPythonPath(dataDir));
+
     // `via` 与裸托管解释器分开报：两支的差别就是「工具全在」与「工具一只都不在」，
     // 都报 managed 时日志与设置卡读不出选中的是哪一支。
     expect(resolveRuntime({ pythonBin: "", dataDir, repoRoot })).toStrictEqual({
@@ -92,6 +96,7 @@ describe("resolveRuntime", () => {
   it("托管 venv 不在时回落到裸托管解释器（装了一半的机器）", () => {
     const dataDir = tempDir();
     fakeExecutable(managedPythonPath(dataDir));
+
     expect(resolveRuntime({ pythonBin: "", dataDir, repoRoot: tempDir() })).toStrictEqual({
       pythonPath: managedPythonPath(dataDir),
       via: "managed",
@@ -127,6 +132,7 @@ describe("resolveRuntime", () => {
       path.join(dataDir, "runtime", "venv", "pyvenv.cfg"),
       "home = /opt/python/bin\nversion = 3.13.7\n",
     );
+
     expect(resolveRuntime({ pythonBin: "", dataDir, repoRoot })).toMatchObject({
       pythonPath: managedVenvPythonPath(dataDir),
       via: "managed-venv",
@@ -137,6 +143,7 @@ describe("resolveRuntime", () => {
   it("pyvenv.cfg 读不到时版本回落到清单值", () => {
     const dataDir = tempDir();
     fakeExecutable(managedVenvPythonPath(dataDir));
+
     expect(resolveRuntime({ pythonBin: "", dataDir, repoRoot: tempDir() }).version).toBe(
       runtimeManifest.darwinArm64.pythonVersion,
     );
@@ -146,6 +153,7 @@ describe("resolveRuntime", () => {
     // 与 managedPythonPath 那条同理由：期望值自己拼一遍，层级被改出另一个形状时本条要红。
     // 布局与 officialMcpBinary 同源，改一处就得两处一起改。
     const dataDir = tempDir();
+
     expect(managedVenvPythonPath(dataDir)).toBe(
       path.join(dataDir, "runtime", "venv", "bin", "python3"),
     );
@@ -156,6 +164,7 @@ describe("resolveRuntime", () => {
     const repoRoot = tempDir();
     fakeExecutable(managedPythonPath(dataDir));
     fakeExecutable(path.join(repoRoot, "_env", ".venv", "bin", "python"));
+
     expect(resolveRuntime({ pythonBin: "", dataDir, repoRoot })).toStrictEqual({
       pythonPath: managedPythonPath(dataDir),
       via: "managed",
@@ -168,6 +177,7 @@ describe("resolveRuntime", () => {
     // 个形状（少一层、结尾换成 python），本条要红。installer 与 resolveRuntime 共用
     // 这一个位置，拼错的后果是装好的资产永远探不到，而现场只会说「没找到解释器」。
     const dataDir = tempDir();
+
     expect(managedPythonPath(dataDir)).toBe(
       path.join(
         dataDir,
@@ -189,6 +199,7 @@ describe("resolveRuntime", () => {
     fakeNonExecutable(managedPythonPath(dataDir));
     const python = path.join(repoRoot, "_env", ".venv", "bin", "python");
     fakeExecutable(python);
+
     expect(resolveRuntime({ pythonBin: "", dataDir, repoRoot })).toStrictEqual({
       pythonPath: python,
       via: "repo",
@@ -200,6 +211,7 @@ describe("resolveRuntime", () => {
     const repoRoot = tempDir();
     const python = path.join(repoRoot, "_env", ".venv", "bin", "python");
     fakeExecutable(python);
+
     expect(resolveRuntime({ pythonBin: "", dataDir: tempDir(), repoRoot })).toMatchObject({
       pythonPath: python,
       via: "repo",
@@ -290,6 +302,7 @@ describe("resolveRuntime", () => {
       path.join(dataDir, "runtime", "venv", "pyvenv.cfg"),
       "home = /opt/homebrew/opt/python@3.13/bin\nversion = 3.13.7\n",
     );
+
     expect(venvVersionOf(dataDir)).toBe("3.13.7");
   });
 
@@ -303,6 +316,7 @@ describe("resolveRuntime", () => {
 
   it("清单读不到时，报错点明是哪份文件（不甩裸 ENOENT）", () => {
     const missing = path.join(tempDir(), "runtime-manifest.json");
+
     // 两条分开判：一句钉「点明是清单」，一条钉「带上完整路径」。
     // 拼正则会把路径当模式（反斜杠、括号都成了元字符），这里直接比字符串包含。
     expect(() => readManifestText(missing)).toThrow(/runtime-manifest\.json is unreadable/u);
@@ -313,6 +327,7 @@ describe("resolveRuntime", () => {
     // 这一条钉的是「模块顶层不同步读」这件事本身：runtimeManifest 是带 getter 的对象，
     // 上面所有用例都在导入之后才访问 darwinArm64，模块载入期就没抛过。
     const descriptor = Object.getOwnPropertyDescriptor(runtimeManifest, "darwinArm64");
+
     expect(Reflect.get(descriptor ?? {}, "get")).toBeTypeOf("function");
     expect(runtimeManifest.darwinArm64.pythonVersion).toMatch(/^\d+\.\d+\.\d+$/u);
     // 另一枚 getter 走同一条惰性路径：两枚都读一次，任何一枚被改成取值常量都会红。
@@ -376,6 +391,7 @@ describe("resolveRuntime", () => {
       documents: runtimeManifest.documents,
       unsupported: { "win32-x64": 2 },
     });
+
     expect(() => parseRuntimeManifest(text)).toThrow(/unsupported/u);
   });
 
@@ -387,6 +403,7 @@ describe("resolveRuntime", () => {
     chmodSync(fakeManaged, 0o755);
     const python = path.join(repoRoot, "_env", ".venv", "bin", "python");
     fakeExecutable(python);
+
     expect(resolveRuntime({ pythonBin: "", dataDir, repoRoot })).toMatchObject({
       pythonPath: python,
       via: "repo",
@@ -413,6 +430,7 @@ describe("resolveRuntime", () => {
         unsupported: runtimeManifest.unsupported,
         documents: { ...runtimeManifest.documents, ...patch },
       });
+
       expect(() => parseRuntimeManifest(text)).toThrow(/documents/u);
     }
   });
