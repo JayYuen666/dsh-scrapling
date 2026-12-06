@@ -424,7 +424,7 @@ function ScraplingPanelSection(props: {
           setSnapshot(next);
         }
       } catch {
-        // 侧栏小节允许静默缺席：读不到就不画。
+        // gates-allow: 侧栏小节允许静默缺席：读不到就不画。
       }
     };
     void load();

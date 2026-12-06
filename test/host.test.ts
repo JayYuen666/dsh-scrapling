@@ -9,7 +9,7 @@ import { createServer } from "node:http";
 import type { Socket } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -39,7 +39,6 @@ import {
   planTools,
   providerReadersOf,
   resolveDataDir,
-  resolvePythonBin,
   sidecarEnvOf,
   snapshotFlags,
   startMcpSurface,
@@ -165,6 +164,7 @@ function volatileRef(key: string): Volatile<unknown> {
   if (!isRecord(ref) || typeof ref["get"] !== "function") {
     throw new Error(`config field is not a volatile ref: ${key}`);
   }
+  // type-escape: schema 产物里的引用是内部形状（get 加 cosmokit 的 write symbol），官方 Volatile 类型没有构造入口
   return ref as unknown as Volatile<unknown>;
 }
 
@@ -345,6 +345,7 @@ function makeConfig(overrides: Record<string, unknown> = {}): ConfigType {
     allowBrowserActions: plainFlag("allowBrowserActions", false),
     allowFileDownloads: plainFlag("allowFileDownloads", false),
     downloadMaxBytes: plain("downloadMaxBytes", 10 * 1024 * 1024),
+    screenshotMaxBytes: plain("screenshotMaxBytes", 6 * 1024 * 1024),
     documentMaxBytes: plain("documentMaxBytes", 20 * 1024 * 1024),
     documentMaxPages: plain("documentMaxPages", 200),
     documentMaxOutputChars: pick("documentMaxOutputChars", 200_000),
@@ -419,8 +420,6 @@ function makeConfig(overrides: Record<string, unknown> = {}): ConfigType {
   };
 }
 
-/** 本仓探测脚本用的解释器是否就位。不就位时下面这些用例整条跳过，而不是跑起来却什么都不校验。 */
-const HAS_LOCAL_PYTHON = existsSync(LOCAL_PYTHON);
 const DEEPSEEK_TEST_ENDPOINT = "https://search.example.test/v1/tools/search";
 
 /** 工具没被注册时的报错文案。 */
@@ -915,6 +914,7 @@ async function guidanceUnder(
       return (): void => undefined;
     },
   };
+  // type-escape: 夹具只造 apply 取用的几面，缺席的 jobs/attachments/agentDefaultModel 正是本用例要的降级形态
   const ctx = {
     // 只有 skills 这一个服务在：其余（jobs / attachments / agentDefaultModel）缺席，
     // 与真实的降级装配同形。
@@ -1057,6 +1057,7 @@ describe("apply", () => {
     // 所以那条 warn 不该再出现，改为出现「本次装配让路」。
     const warnings: string[] = [];
     const services = new Map<string, unknown>();
+    // type-escape: 锁用例只需 get/reflect 两面，Context 其余成员由宿主提供
     const ctx = {
       // 锁经 reflect.provide 写进这张表，再由 get 读出来 —— 真 cordis 里两者是同一个 store。
       get: (service: string): unknown => services.get(service),
@@ -1110,6 +1111,7 @@ describe("apply", () => {
 
   it("数据目录建不出来时默认拒绝加载（failFast），不去 spawn", async () => {
     let spawned = 0;
+    // type-escape: 只造 subprocess 与 logger 的夹具，其余成员与「不 spawn」这条判据无关
     const ctx = {
       get: (): undefined => undefined,
       subprocess: {
@@ -1150,6 +1152,7 @@ describe("apply", () => {
   it("数据目录建不出来且 failFast 关着时，warn 里点名 dataDir 并提前返回", async () => {
     const warnings: string[] = [];
     let spawned = 0;
+    // type-escape: 同上只造 subprocess 与 logger，用来观察 warn 与提前返回
     const ctx = {
       get: (): undefined => undefined,
       subprocess: {
@@ -1194,6 +1197,7 @@ describe("apply", () => {
     // ~/.dsh-scrapling。装过能力包的机器上那里有托管 Python，解析会走 managed（解析优先级是
     // 显式 → 托管 → 仓内 → PATH），这条用例就随机器状态红绿。这里要验的是「没有托管时落仓内」。
     const dataDir = mkdtempSync(path.join(os.tmpdir(), "dsh-python-default-"));
+    // type-escape: 只造解释器解析用到的 subprocess 面，其余 Context 成员由宿主提供
     const ctx = {
       get: (): undefined => undefined,
       subprocess: {
@@ -1242,6 +1246,7 @@ describe("apply", () => {
       },
       debug: (): void => undefined,
     };
+    // type-escape: 只造 spawn 与 logger 两面用于记录环境变量，其余 Context 成员由宿主提供
     const ctx = {
       get: (): undefined => undefined,
       subprocess: {
@@ -1275,60 +1280,6 @@ describe("apply", () => {
     }
   });
 
-  it.runIf(process.platform !== "win32")("venv 存在但不可执行时落回 PATH；显式配置压过两者", () => {
-    const root = mkdtempSync(path.join(os.tmpdir(), "dsh-python-choice-"));
-    const venvBin = path.join(root, "_env", ".venv", "bin");
-    mkdirSync(venvBin, { recursive: true });
-    writeFileSync(path.join(venvBin, "python"), "#!/bin/sh\nexit 0\n");
-
-    // 可执行位是判据本身：文件在但跑不起来属于坏掉的机器本地态，跟着它走会把整轮测量带崩。
-    // `writeFileSync` 写到磁盘是 0644，所以先显式立起可执行位，这一档才是在判「文件在且能跑」。
-    chmodSync(path.join(venvBin, "python"), 0o755);
-
-    expect(resolvePythonBin("", root)).toStrictEqual({
-      path: path.join(venvBin, "python"),
-      via: "_env/.venv",
-    });
-
-    chmodSync(path.join(venvBin, "python"), 0o644);
-
-    expect(resolvePythonBin("", root)).toStrictEqual({ path: "python3", via: "PATH" });
-    expect(resolvePythonBin("", path.join(root, "absent"))).toStrictEqual({
-      path: "python3",
-      via: "PATH",
-    });
-    expect(resolvePythonBin("  /opt/py/bin/python3  ", root)).toStrictEqual({
-      path: "/opt/py/bin/python3",
-      via: "configured",
-    });
-  });
-
-  it.runIf(process.platform === "win32")("win32 没有可执行位，venv 文件在就被选中", () => {
-    const root = mkdtempSync(path.join(os.tmpdir(), "dsh-python-choice-"));
-    const venvBin = path.join(root, "_env", ".venv", "Scripts");
-    const exe = "python.exe";
-    mkdirSync(venvBin, { recursive: true });
-    writeFileSync(path.join(venvBin, exe), "");
-
-    expect(resolvePythonBin("", root)).toStrictEqual({
-      path: path.join(venvBin, exe),
-      via: "_env/.venv",
-    });
-    // PATH 档交回裸名字：与 py-launcher 的 PATH_PYTHON 同为 "python"，.exe 由宿主的
-    // PATHEXT 展开落定——两个入口答两个字符串，日志里解释器就对不上。
-    expect(resolvePythonBin("", path.join(root, "absent"))).toStrictEqual({
-      path: "python",
-      via: "PATH",
-    });
-
-    const configured = String.raw`C:\py\python.exe`;
-
-    expect(resolvePythonBin(`  ${configured}  `, root)).toStrictEqual({
-      path: configured,
-      via: "configured",
-    });
-  });
-
   it("写方法这一档作为明确表态送到 Python 侧（两侧各判一次的前提）", async () => {
     // 关着的时候 Host 不给参数表，Python 那边还得独立硬拒一次；这一条钉的是两侧读到
     // **同一份**表态。给 "0" 而不是留空：留空时「部署显式关」与「忘了配」在进程环境里
@@ -1341,6 +1292,7 @@ describe("apply", () => {
      * @returns 可直接交给 apply 的 ctx
      */
     function capturingCtx(): never {
+      // type-escape: 函数签名已声明 never，返回的对象只实现 spawn 需要的几面，完整上下文由宿主提供
       return {
         get: (): undefined => undefined,
         subprocess: {
@@ -1398,203 +1350,200 @@ describe("apply", () => {
     ).resolves.toBe("0");
   });
 
-  it.runIf(HAS_LOCAL_PYTHON)(
-    "真的拉起 sidecar 时能走通握手与注册计划",
-    async () => {
-      const python = LOCAL_PYTHON;
-      const warnings: string[] = [];
-      const infos: string[] = [];
-      const disposers: (() => unknown)[] = [];
-      const settingsRegistrations: string[] = [];
-      const registered: string[] = [];
-      // 每条注册交上去的完整定义：guidance 是否挂上只能从定义本体读（宿主读的也是它）。
-      const definitions: {
-        readonly name: string;
-        readonly guidance?: { readonly section?: string; readonly text?: unknown };
-      }[] = [];
-      const jobsStub = {
-        // 这条验的是「全能力时 20 个工具全注册」，所以作业后端要报可用；本用例不发起作业，
-        // 这一支只是把 id 回掉，不代表 apply 里存在什么探测作业。
-        start: (): string => CRAWL_JOB_ID,
-        // 本包起作业时自己挂 controller（见 startUnderCrawlController）。
-        attachController: (): (() => void) => (): void => undefined,
-      };
-      const ctx = {
-        get: (service: string): unknown => (service === "jobs" ? jobsStub : undefined),
-        subprocess: {
-          // 官方实现会校验可执行文件存在（SubprocessExecutableNotFoundError），这里照做：
-          // 否则会拿一个不存在的解释器去 spawn，而 ENOENT 是异步事件，try/catch 抓不到。
-          resolveExecutable: async (command: string): Promise<string> => {
-            if (!existsSync(command)) {
-              throw new Error(`executable not found: ${command}`);
-            }
-            return command;
-          },
-          spawn: (spec: { argv: string[]; cwd: string; env?: Record<string, string> }) => {
-            const child = spawn(spec.argv[0] ?? "", spec.argv.slice(1), {
-              cwd: spec.cwd,
-              env: { ...process.env, ...spec.env },
-              stdio: ["pipe", "pipe", "pipe"],
-            });
-            return {
-              stdin: child.stdin,
-              stdout: child.stdout,
-              stderr: child.stderr,
-              done: (async (): Promise<{ exitCode: number | null; signal: null }> => {
-                const args = await once(child, "close");
-                return { exitCode: args[0] as number | null, signal: null };
-              })(),
-              terminate: (): void => {
-                child.kill("SIGTERM");
-              },
-              waitForExit: async (): Promise<boolean> => true,
-            };
-          },
+  it("真的拉起 sidecar 时能走通握手与注册计划", async () => {
+    const python = LOCAL_PYTHON;
+    const warnings: string[] = [];
+    const infos: string[] = [];
+    const disposers: (() => unknown)[] = [];
+    const settingsRegistrations: string[] = [];
+    const registered: string[] = [];
+    // 每条注册交上去的完整定义：guidance 是否挂上只能从定义本体读（宿主读的也是它）。
+    const definitions: {
+      readonly name: string;
+      readonly guidance?: { readonly section?: string; readonly text?: unknown };
+    }[] = [];
+    const jobsStub = {
+      // 这条验的是「全能力时 20 个工具全注册」，所以作业后端要报可用；本用例不发起作业，
+      // 这一支只是把 id 回掉，不代表 apply 里存在什么探测作业。
+      start: (): string => CRAWL_JOB_ID,
+      // 本包起作业时自己挂 controller（见 startUnderCrawlController）。
+      attachController: (): (() => void) => (): void => undefined,
+    };
+    // type-escape: crawl 夹具只需 get/jobs 两面，作业后端的其余成员由真注册表提供
+    const ctx = {
+      get: (service: string): unknown => (service === "jobs" ? jobsStub : undefined),
+      subprocess: {
+        // 官方实现会校验可执行文件存在（SubprocessExecutableNotFoundError），这里照做：
+        // 否则会拿一个不存在的解释器去 spawn，而 ENOENT 是异步事件，try/catch 抓不到。
+        resolveExecutable: async (command: string): Promise<string> => {
+          if (!existsSync(command)) {
+            throw new Error(`executable not found: ${command}`);
+          }
+          return command;
         },
-        logger: {
-          info: (line: string): void => {
-            infos.push(line);
-          },
-          warn: (line: string): void => {
-            warnings.push(line);
-          },
-          debug: (): void => undefined,
+        spawn: (spec: { argv: string[]; cwd: string; env?: Record<string, string> }) => {
+          const child = spawn(spec.argv[0] ?? "", spec.argv.slice(1), {
+            cwd: spec.cwd,
+            env: { ...process.env, ...spec.env },
+            stdio: ["pipe", "pipe", "pipe"],
+          });
+          return {
+            stdin: child.stdin,
+            stdout: child.stdout,
+            stderr: child.stderr,
+            done: (async (): Promise<{ exitCode: number | null; signal: null }> => {
+              const args = await once(child, "close");
+              return { exitCode: args[0] as number | null, signal: null };
+            })(),
+            terminate: (): void => {
+              child.kill("SIGTERM");
+            },
+            waitForExit: async (): Promise<boolean> => true,
+          };
         },
-        // 只记名字，不真的进注册表 —— 这里验的是「apply 打算注册哪些」。
-        tools: {
-          register: (definition: {
-            name: string;
-            guidance?: { section?: string; text?: unknown };
-          }): (() => void) => {
-            registered.push(definition.name);
-            definitions.push(definition);
-            return (): void => undefined;
-          },
+      },
+      logger: {
+        info: (line: string): void => {
+          infos.push(line);
         },
-        // ctx.effect 收的是**工厂**：宿主会调用它拿到真正的 disposer 再登记。
-        // 早先这里把工厂直接当 disposer 存下，于是真正的清理函数一次都没跑过 ——
-        // 断言「disposers 有 2 条」照样通过，回收路径却完全没被验证。
-        settings: settingsStub(settingsRegistrations),
-        systemPrompt: promptStub(),
-        effect: (factory: () => () => unknown): void => {
-          disposers.push(factory());
+        warn: (line: string): void => {
+          warnings.push(line);
         },
-      } as unknown as never;
+        debug: (): void => undefined,
+      },
+      // 只记名字，不真的进注册表 —— 这里验的是「apply 打算注册哪些」。
+      tools: {
+        register: (definition: {
+          name: string;
+          guidance?: { section?: string; text?: unknown };
+        }): (() => void) => {
+          registered.push(definition.name);
+          definitions.push(definition);
+          return (): void => undefined;
+        },
+      },
+      // ctx.effect 收的是**工厂**：宿主会调用它拿到真正的 disposer 再登记。
+      // 早先这里把工厂直接当 disposer 存下，于是真正的清理函数一次都没跑过 ——
+      // 断言「disposers 有 2 条」照样通过，回收路径却完全没被验证。
+      settings: settingsStub(settingsRegistrations),
+      systemPrompt: promptStub(),
+      effect: (factory: () => () => unknown): void => {
+        disposers.push(factory());
+      },
+    } as unknown as never;
 
-      // 先探一次能力：注册结果依赖环境里到底有没有浏览器，断言要跟着环境走，
-      // 而不是把「这台机器装了什么」写死进期望值。
-      const probe = new SidecarClient(ctx, {
+    // 先探一次能力：注册结果依赖环境里到底有没有浏览器，断言要跟着环境走，
+    // 而不是把「这台机器装了什么」写死进期望值。
+    const probe = new SidecarClient(ctx, {
+      pythonBin: python,
+      bridgePath: path.resolve(import.meta.dirname, "../py/bridge.py"),
+      cwd: os.tmpdir(),
+      handshakeTimeoutMs: 30_000,
+      requestTimeoutMs: 30_000,
+      graceMs: 5000,
+    });
+    const caps = await probe.ensureStarted();
+    await probe.dispose();
+
+    // 这一格不验 provider 注册（那条由「接管 ctx.web 的两个接缝」那组负责），而夹具里
+    // 也没有 ctx.web 面，所以把默认开着的两个 provider 显式关掉，免得 apply 在半路抛。
+    await apply(
+      ctx,
+      makeConfig({ pythonBin: python, provideWebFetch: false, provideWebSearch: false }),
+    );
+
+    // 握手成功后必然打出注册计划这一行。
+    expect(infos.some((line) => line.includes("注册"))).toBe(true);
+
+    // 真正注册上去的 =「静态四条」+「会话五条」+「爬虫一条」+「问答一条」+（浏览器可用时的两条）。
+    // 这里 makeConfig 没配 sessionStateDir，登录态存取两只按设计不注册。
+    const sessionTools = [
+      "scrapling_session_open",
+      "scrapling_session_fetch",
+      "scrapling_session_network",
+      "scrapling_session_list",
+      "scrapling_session_close",
+    ];
+    const expected = caps.browser
+      ? [
+          "scrapling_fetch",
+          "scrapling_extract",
+          "scrapling_locate",
+          "scrapling_links",
+          "scrapling_render",
+          "scrapling_capture_xhr",
+          ...sessionTools,
+          "scrapling_crawl",
+          "scrapling_answer",
+          "scrapling_session_read",
+          ...(caps.documents ? ["scrapling_read_document"] : []),
+        ]
+      : [
+          "scrapling_fetch",
+          "scrapling_extract",
+          "scrapling_locate",
+          "scrapling_links",
+          ...sessionTools,
+          "scrapling_crawl",
+          "scrapling_answer",
+          ...(caps.documents ? ["scrapling_read_document"] : []),
+        ];
+
+    expect(registered).toStrictEqual(expected);
+
+    // 常驻指引必须挂在**每一条**定义上：宿主拿定义上的这一段去注册 system prompt，
+    // 同一段名由它按「装配作用域能看见哪些」合并渲染。少了任何一条，那一条在 PTC 档
+    // （`get()` 只认 `run_code`）里就不参与「可见」的判定。
+    for (const definition of definitions) {
+      expect(
+        definition.guidance?.section,
+        `${definition.name} 没有 guidance：那一条在 PTC 档里不会贡献常驻段`,
+      ).toBe(USAGE_SECTION);
+      expect(definition.guidance?.text).toBeTypeOf("string");
+    }
+
+    // 再跑一次「全部关掉」：ready 为空时日志要落到 (none) 分支。
+    infos.length = 0;
+    registered.length = 0;
+    definitions.length = 0;
+    await apply(
+      ctx,
+      makeConfig({
         pythonBin: python,
-        bridgePath: path.resolve(import.meta.dirname, "../py/bridge.py"),
-        cwd: os.tmpdir(),
-        handshakeTimeoutMs: 30_000,
-        requestTimeoutMs: 30_000,
-        graceMs: 5000,
-      });
-      const caps = await probe.ensureStarted();
-      await probe.dispose();
+        provideWebFetch: false,
+        provideWebSearch: false,
+        fetchEnabled: false,
+        extractEnabled: false,
+        locateEnabled: false,
+        linksEnabled: false,
+        renderEnabled: false,
+        captureXhrEnabled: false,
+        networkEnabled: false,
+        sessionEnabled: false,
+        sessionStateEnabled: false,
+        crawlEnabled: false,
+        answerEnabled: false,
+        sessionReadEnabled: false,
+        sessionActionsEnabled: false,
+        downloadEnabled: false,
+        documentsEnabled: false,
+        screenshotEnabled: false,
+      }),
+    );
 
-      // 这一格不验 provider 注册（那条由「接管 ctx.web 的两个接缝」那组负责），而夹具里
-      // 也没有 ctx.web 面，所以把默认开着的两个 provider 显式关掉，免得 apply 在半路抛。
-      await apply(
-        ctx,
-        makeConfig({ pythonBin: python, provideWebFetch: false, provideWebSearch: false }),
-      );
+    expect(infos.some((line) => line.includes("(none)"))).toBe(true);
+    expect(registered).toStrictEqual([]);
+    // 两次 apply，每次登记两个 disposer：「这一页由自带卡片编辑」的页面策略、sidecar 回收。
+    // system prompt 那一段不再是本插件注册的 —— 它随每条工具定义进 `ctx.tools.register()`，
+    // 由宿主在同一个 effect 里登记与回收，所以这里也不该再数到它。
+    expect(disposers).toHaveLength(4);
+    expect(settingsRegistrations).toStrictEqual(["false", "false"]);
 
-      // 握手成功后必然打出注册计划这一行。
-      expect(infos.some((line) => line.includes("注册"))).toBe(true);
-
-      // 真正注册上去的 =「静态四条」+「会话五条」+「爬虫一条」+「问答一条」+（浏览器可用时的两条）。
-      // 这里 makeConfig 没配 sessionStateDir，登录态存取两只按设计不注册。
-      const sessionTools = [
-        "scrapling_session_open",
-        "scrapling_session_fetch",
-        "scrapling_session_network",
-        "scrapling_session_list",
-        "scrapling_session_close",
-      ];
-      const expected = caps.browser
-        ? [
-            "scrapling_fetch",
-            "scrapling_extract",
-            "scrapling_locate",
-            "scrapling_links",
-            "scrapling_render",
-            "scrapling_capture_xhr",
-            ...sessionTools,
-            "scrapling_crawl",
-            "scrapling_answer",
-            "scrapling_session_read",
-            ...(caps.documents ? ["scrapling_read_document"] : []),
-          ]
-        : [
-            "scrapling_fetch",
-            "scrapling_extract",
-            "scrapling_locate",
-            "scrapling_links",
-            ...sessionTools,
-            "scrapling_crawl",
-            "scrapling_answer",
-            ...(caps.documents ? ["scrapling_read_document"] : []),
-          ];
-
-      expect(registered).toStrictEqual(expected);
-
-      // 常驻指引必须挂在**每一条**定义上：宿主拿定义上的这一段去注册 system prompt，
-      // 同一段名由它按「装配作用域能看见哪些」合并渲染。少了任何一条，那一条在 PTC 档
-      // （`get()` 只认 `run_code`）里就不参与「可见」的判定。
-      for (const definition of definitions) {
-        expect(
-          definition.guidance?.section,
-          `${definition.name} 没有 guidance：那一条在 PTC 档里不会贡献常驻段`,
-        ).toBe(USAGE_SECTION);
-        expect(definition.guidance?.text).toBeTypeOf("string");
-      }
-
-      // 再跑一次「全部关掉」：ready 为空时日志要落到 (none) 分支。
-      infos.length = 0;
-      registered.length = 0;
-      definitions.length = 0;
-      await apply(
-        ctx,
-        makeConfig({
-          pythonBin: python,
-          provideWebFetch: false,
-          provideWebSearch: false,
-          fetchEnabled: false,
-          extractEnabled: false,
-          locateEnabled: false,
-          linksEnabled: false,
-          renderEnabled: false,
-          captureXhrEnabled: false,
-          networkEnabled: false,
-          sessionEnabled: false,
-          sessionStateEnabled: false,
-          crawlEnabled: false,
-          answerEnabled: false,
-          sessionReadEnabled: false,
-          sessionActionsEnabled: false,
-          downloadEnabled: false,
-          documentsEnabled: false,
-          screenshotEnabled: false,
-        }),
-      );
-
-      expect(infos.some((line) => line.includes("(none)"))).toBe(true);
-      expect(registered).toStrictEqual([]);
-      // 两次 apply，每次登记两个 disposer：「这一页由自带卡片编辑」的页面策略、sidecar 回收。
-      // system prompt 那一段不再是本插件注册的 —— 它随每条工具定义进 `ctx.tools.register()`，
-      // 由宿主在同一个 effect 里登记与回收，所以这里也不该再数到它。
-      expect(disposers).toHaveLength(4);
-      expect(settingsRegistrations).toStrictEqual(["false", "false"]);
-
-      // 卸载插件要能回收进程 —— disposer 把 promise 交回来，宿主会 await 它。
-      await Promise.all(disposers.map((disposer) => disposer()));
-      // 单条超时高于这一格内部的握手 + 请求预算（各 30s）：先到期的必须是那两句点名的报错，
-      // 不是 vitest 一句不说所在的层的「test timed out」。
-    },
-    90_000,
-  );
+    // 卸载插件要能回收进程 —— disposer 把 promise 交回来，宿主会 await 它。
+    await Promise.all(disposers.map((disposer) => disposer()));
+    // 单条超时高于这一格内部的握手 + 请求预算（各 30s）：先到期的必须是那两句点名的报错，
+    // 不是 vitest 一句不说所在的层的「test timed out」。
+  }, 90_000);
 });
 
 /**
@@ -1631,8 +1580,33 @@ describe("爬虫事件路由", () => {
     router.route("c1", "after-forget");
     router.route("c2", "b-2");
 
-    expect(outA).toStrictEqual(["a-1\n"]);
+    // register 之前到达的帧必须补发：crawl.run 的响应回来之前，Python 已经可能发过
+    // crawlStarted/progress/crawlSkipped。旧实现直接丢，作业输出里只剩正文。
+    expect(outA).toStrictEqual(["before-register\n", "a-1\n"]);
     expect(outB).toStrictEqual(["b-1\n", "b-2\n"]);
+  });
+
+  it("未登记的早期帧有全局上限：超出时淘汰最旧 crawlId，单作业最多 64 帧", () => {
+    const router = createCrawlEventRouter();
+    for (let index = 0; index < 32; index += 1) {
+      router.route(`early-${index}`, `x-${index}`);
+    }
+    router.route("overflow", "first");
+    for (let index = 0; index < 70; index += 1) {
+      router.route("overflow", `line-${index}`);
+    }
+
+    const evicted: string[] = [];
+    router.register("early-0", recordingSink(evicted));
+
+    expect(evicted).toStrictEqual([]);
+
+    const kept: string[] = [];
+    router.register("overflow", recordingSink(kept));
+
+    expect(kept).toHaveLength(64);
+    expect(kept[0]).toBe("first\n");
+    expect(kept.at(-1)).toBe("line-62\n");
   });
 });
 
@@ -1678,6 +1652,7 @@ const CRAWL_SETTINGS = {
   stripInlineImages: true,
   downloadDir: path.join(os.tmpdir(), "scrapling-downloads"),
   downloadMaxBytes: 10_000_000,
+  screenshotMaxBytes: 6 * 1024 * 1024,
   documentMaxBytes: 20 * 1024 * 1024,
   documentMaxPages: 200,
 } satisfies ToolSettings;
@@ -1748,7 +1723,7 @@ function createCrawlToolDeps(sink: {
 }
 
 describe("apply 的爬虫作业接线", () => {
-  it.runIf(HAS_LOCAL_PYTHON)("sidecar 起不来时 apply 一个 ctx.jobs 作业都不开", async () => {
+  it("sidecar 起不来时 apply 一个 ctx.jobs 作业都不开", async () => {
     const python = LOCAL_PYTHON;
     const started: unknown[] = [];
     // apply 不起任何「能力探测作业」：`probeJobsReady` 只做两次 typeof 检查（host.ts），
@@ -1760,6 +1735,7 @@ describe("apply 的爬虫作业接线", () => {
         return CRAWL_JOB_ID;
       },
     };
+    // type-escape: 只造 apply 取用的 subprocess/logger/tools/settings/web 等服务面，其余成员由宿主提供
     const ctx = {
       subprocess: {
         resolveExecutable: async (command: string): Promise<string> => command,
@@ -1879,7 +1855,7 @@ async function startCrawlSite(): Promise<{ base: string; close: () => Promise<vo
 }
 
 describe("apply 到爬虫作业的完整链路", () => {
-  it.runIf(HAS_LOCAL_PYTHON)("注册的工具真能把爬虫挂到 ctx.jobs 上并产出页面", async () => {
+  it("注册的工具真能把爬虫挂到 ctx.jobs 上并产出页面", async () => {
     const python = LOCAL_PYTHON;
     const site = await startCrawlSite();
     const registered = new Map<string, { execute?: (args: unknown, run: unknown) => unknown }>();
@@ -1908,6 +1884,7 @@ describe("apply 到爬虫作业的完整链路", () => {
       },
     };
 
+    // type-escape: 真 spawn 用例只需 subprocess 与 logger 两面，其余 Context 成员由宿主提供
     const ctx = {
       subprocess: {
         resolveExecutable: async (command: string): Promise<string> => command,
@@ -2059,6 +2036,7 @@ function makeJobHarness({
       return CRAWL_JOB_ID;
     },
   };
+  // type-escape: 作业台架 ctx 只实现 get/jobs/web 等服务面，完整 Context 由宿主提供
   const ctx = {
     subprocess: {
       resolveExecutable: async (command: string): Promise<string> => command,
@@ -2201,36 +2179,33 @@ describe("crawlFailureDetail：作业结算行的错误文案", () => {
 });
 
 describe("爬虫作业的取消与失败", () => {
-  it.runIf(HAS_LOCAL_PYTHON)(
-    "profile 没有作业后端时报可读错，而不是走到一半抛未捕获异常",
-    async () => {
-      // 没有作业后端时**根本不注册** scrapling_crawl：注册一个必然失败的工具等于让模型
-      // 白烧一轮。这条替换掉旧断言「注册后调用报 JOBS_UNAVAILABLE」——那是在测一个
-      // 本该不存在的状态。
-      const harness = makeJobHarness({ withoutJobs: true });
-      try {
-        await apply(
-          harness.ctx,
-          makeConfig({
-            pythonBin: LOCAL_PYTHON,
-            crawlEnabled: true,
-            failFastOnMissingPython: false,
-          }),
-        );
+  it("profile 没有作业后端时报可读错，而不是走到一半抛未捕获异常", async () => {
+    // 没有作业后端时**根本不注册** scrapling_crawl：注册一个必然失败的工具等于让模型
+    // 白烧一轮。这条替换掉旧断言「注册后调用报 JOBS_UNAVAILABLE」——那是在测一个
+    // 本该不存在的状态。
+    const harness = makeJobHarness({ withoutJobs: true });
+    try {
+      await apply(
+        harness.ctx,
+        makeConfig({
+          pythonBin: LOCAL_PYTHON,
+          crawlEnabled: true,
+          failFastOnMissingPython: false,
+        }),
+      );
 
-        expect(
-          harness.tools.get("scrapling_crawl"),
-          "没有作业后端时不该注册 scrapling_crawl",
-        ).toBeUndefined();
-        // 其余十二个照常注册：缺的只是作业那一个。
-        expect(harness.tools.get("scrapling_fetch")).toBeDefined();
-      } finally {
-        harness.dispose();
-      }
-    },
-  );
+      expect(
+        harness.tools.get("scrapling_crawl"),
+        "没有作业后端时不该注册 scrapling_crawl",
+      ).toBeUndefined();
+      // 其余十二个照常注册：缺的只是作业那一个。
+      expect(harness.tools.get("scrapling_fetch")).toBeDefined();
+    } finally {
+      harness.dispose();
+    }
+  });
 
-  it.runIf(HAS_LOCAL_PYTHON)("取消会让爬虫真的停下来，作业落定为 killed", async () => {
+  it("取消会让爬虫真的停下来，作业落定为 killed", async () => {
     const harness = makeJobHarness();
     await apply(
       harness.ctx,
@@ -2276,7 +2251,7 @@ describe("爬虫作业的取消与失败", () => {
     }
   });
 
-  it.runIf(HAS_LOCAL_PYTHON)("爬虫报错时作业以 failed 结算，码与原因写进 detail", async () => {
+  it("爬虫报错时作业以 failed 结算，码与原因写进 detail", async () => {
     const harness = makeJobHarness();
     await apply(
       harness.ctx,
@@ -2320,6 +2295,7 @@ describe("爬虫作业的取消与失败", () => {
 
       // 把 jobs 服务摘掉，模拟"注册后卸载"。夹具的 ctx 是 `never`（与真实 ctx 同形的匿名
       // 对象），这里按"有一个可替换的 get"收窄后再改。
+      // type-escape: 夹具的 ctx 静态类型是 never，要替换其中的 get 必须先把这一面收窄出来
       const mutable = harness.ctx as unknown as { get: (name: string) => unknown };
       mutable.get = (): undefined => undefined;
 
@@ -2331,45 +2307,43 @@ describe("爬虫作业的取消与失败", () => {
     }
   });
 
-  it.runIf(HAS_LOCAL_PYTHON)(
-    "作业后端在起作业那一刻同步抛错：也按 JOBS_UNAVAILABLE 拒绝，不把宿主报错原样传出去",
-    async () => {
-      // startCrawlJob 声明的是 Promise<string>：attachController / start 的同步异常必须
-      // 翻成 rejection，且换成可执行的文案 —— 宿主原样的报错（「no job controller …」）
-      // 对模型少一句该改哪里的上下文。
-      const harness = makeJobHarness();
-      try {
-        await apply(
-          harness.ctx,
-          makeConfig({
-            pythonBin: LOCAL_PYTHON,
-            crawlEnabled: true,
-            failFastOnMissingPython: false,
-          }),
-        );
-        const crawl = harness.tools.get("scrapling_crawl");
+  it("作业后端在起作业那一刻同步抛错：也按 JOBS_UNAVAILABLE 拒绝，不把宿主报错原样传出去", async () => {
+    // startCrawlJob 声明的是 Promise<string>：attachController / start 的同步异常必须
+    // 翻成 rejection，且换成可执行的文案 —— 宿主原样的报错（「no job controller …」）
+    // 对模型少一句该改哪里的上下文。
+    const harness = makeJobHarness();
+    try {
+      await apply(
+        harness.ctx,
+        makeConfig({
+          pythonBin: LOCAL_PYTHON,
+          crawlEnabled: true,
+          failFastOnMissingPython: false,
+        }),
+      );
+      const crawl = harness.tools.get("scrapling_crawl");
 
-        expect(crawl?.execute, "后端可用时应注册 crawl").toBeDefined();
+      expect(crawl?.execute, "后端可用时应注册 crawl").toBeDefined();
 
-        const mutable = harness.ctx as unknown as { get: (name: string) => unknown };
-        mutable.get = (service: string) =>
-          service === "jobs"
-            ? {
-                attachController: (): never => {
-                  throw new Error("controller registry exploded");
-                },
-                start: (): string => CRAWL_JOB_ID,
-              }
-            : undefined;
+      // type-escape: 同上，只有收窄出 get 这一面才能换成按需返回的桩
+      const mutable = harness.ctx as unknown as { get: (name: string) => unknown };
+      mutable.get = (service: string) =>
+        service === "jobs"
+          ? {
+              attachController: (): never => {
+                throw new Error("controller registry exploded");
+              },
+              start: (): string => CRAWL_JOB_ID,
+            }
+          : undefined;
 
-        await expect(
-          crawl?.execute?.({ url: UNREACHABLE }, { signal: new AbortController().signal }),
-        ).rejects.toMatchObject({ code: "JOBS_UNAVAILABLE" });
-      } finally {
-        harness.dispose();
-      }
-    },
-  );
+      await expect(
+        crawl?.execute?.({ url: UNREACHABLE }, { signal: new AbortController().signal }),
+      ).rejects.toMatchObject({ code: "JOBS_UNAVAILABLE" });
+    } finally {
+      harness.dispose();
+    }
+  });
 });
 
 describe("两个 web provider 的热改项读取器", () => {
@@ -2612,7 +2586,7 @@ describe("出站 URL 闸门（Host 侧 SSRF 防线）", () => {
 });
 
 describe("接管 ctx.web 的两个接缝", () => {
-  it.runIf(HAS_LOCAL_PYTHON)("fetch 接缝：sidecar 可用时注册 provider", async () => {
+  it("fetch 接缝：sidecar 可用时注册 provider", async () => {
     const harness = makeJobHarness();
     try {
       await apply(
@@ -2632,7 +2606,7 @@ describe("接管 ctx.web 的两个接缝", () => {
     }
   });
 
-  it.runIf(HAS_LOCAL_PYTHON)("fetch 接缝：开关关着时不注册", async () => {
+  it("fetch 接缝：开关关着时不注册", async () => {
     const harness = makeJobHarness();
     try {
       await apply(
@@ -2650,7 +2624,7 @@ describe("接管 ctx.web 的两个接缝", () => {
     }
   });
 
-  it.runIf(HAS_LOCAL_PYTHON)("search 接缝：backend=bing 时注册 provider", async () => {
+  it("search 接缝：backend=bing 时注册 provider", async () => {
     const harness = makeJobHarness();
     try {
       await apply(
@@ -2671,52 +2645,49 @@ describe("接管 ctx.web 的两个接缝", () => {
     }
   });
 
-  it.runIf(HAS_LOCAL_PYTHON)(
-    "search 接缝：deepseek 从可选 auth 服务与部署端点执行 ready",
-    async () => {
-      const requests: { destination: { url: string } }[] = [];
-      const deepseekAuth = {
-        candidates: (request: { destination: { url: string } }) => {
-          requests.push(request);
-          return [
-            {
-              kind: "api-key",
-              endpoint: request.destination.url,
-              configured: () => Promise.resolve(true),
-              resolve: () => Promise.resolve(undefined),
-            },
-          ];
-        },
-        authorize: () => Promise.resolve(undefined),
-      };
-      const harness = makeJobHarness({ services: { deepseekAuth } });
-      try {
-        await apply(
-          harness.ctx,
-          makeConfig({
-            pythonBin: LOCAL_PYTHON,
-            provideWebFetch: false,
-            provideWebSearch: true,
-            searchBackend: "deepseek",
-            deepseekSearchEndpoint: DEEPSEEK_TEST_ENDPOINT,
-            allowedHosts: LOOPBACK_ALLOWLIST,
-          }),
-        );
+  it("search 接缝：deepseek 从可选 auth 服务与部署端点执行 ready", async () => {
+    const requests: { destination: { url: string } }[] = [];
+    const deepseekAuth = {
+      candidates: (request: { destination: { url: string } }) => {
+        requests.push(request);
+        return [
+          {
+            kind: "api-key",
+            endpoint: request.destination.url,
+            configured: () => Promise.resolve(true),
+            resolve: () => Promise.resolve(undefined),
+          },
+        ];
+      },
+      authorize: () => Promise.resolve(undefined),
+    };
+    const harness = makeJobHarness({ services: { deepseekAuth } });
+    try {
+      await apply(
+        harness.ctx,
+        makeConfig({
+          pythonBin: LOCAL_PYTHON,
+          provideWebFetch: false,
+          provideWebSearch: true,
+          searchBackend: "deepseek",
+          deepseekSearchEndpoint: DEEPSEEK_TEST_ENDPOINT,
+          allowedHosts: LOOPBACK_ALLOWLIST,
+        }),
+      );
 
-        expect(harness.webProviders.search).toStrictEqual(["scrapling"]);
+      expect(harness.webProviders.search).toStrictEqual(["scrapling"]);
 
-        const provider = harness.searchProvider;
-        if (provider?.ready === undefined) {
-          throw new Error("search provider must implement ready()");
-        }
-
-        await expect(provider.ready("deepseek-official")).resolves.toBe(true);
-        expect(requests[0]?.destination.url).toBe(DEEPSEEK_TEST_ENDPOINT);
-      } finally {
-        harness.dispose();
+      const provider = harness.searchProvider;
+      if (provider?.ready === undefined) {
+        throw new Error("search provider must implement ready()");
       }
-    },
-  );
+
+      await expect(provider.ready("deepseek-official")).resolves.toBe(true);
+      expect(requests[0]?.destination.url).toBe(DEEPSEEK_TEST_ENDPOINT);
+    } finally {
+      harness.dispose();
+    }
+  });
 
   it("fetch 接缝：sidecar 不可用时也注册 provider，并把不可用状态写进日志", async () => {
     // spawn 一律抛 = sidecar 起不来；provider 的 available() 契约要求只看本地状态，
@@ -2727,6 +2698,7 @@ describe("接管 ctx.web 的两个接缝", () => {
     const registered: { id: string; ready?: (route: string | undefined) => Promise<boolean> }[] =
       [];
     const tools = new Map<string, { name: string }>();
+    // type-escape: 本夹具只造 web 注册面与 logger，其余 Context 成员由宿主提供
     const ctx = {
       get: (): undefined => undefined,
       subprocess: {
@@ -2782,7 +2754,7 @@ describe("接管 ctx.web 的两个接缝", () => {
     await expect(registered[0].ready(undefined)).resolves.toBe(false);
   });
 
-  it.runIf(HAS_LOCAL_PYTHON)("动作与下载门禁打开时两个工具注册", async () => {
+  it("动作与下载门禁打开时两个工具注册", async () => {
     const harness = makeJobHarness();
     try {
       await apply(
@@ -2804,39 +2776,37 @@ describe("接管 ctx.web 的两个接缝", () => {
     }
   });
 
-  it.runIf(HAS_LOCAL_PYTHON)(
-    "search 接缝：Tavily 没配 key 仍然注册，错误留到 search 时报",
-    async () => {
-      const harness = makeJobHarness();
-      try {
-        await apply(
-          harness.ctx,
-          makeConfig({
-            pythonBin: LOCAL_PYTHON,
-            provideWebSearch: true,
-            searchBackend: "tavily",
-            tavilyApiKey: "",
-            allowedHosts: LOOPBACK_ALLOWLIST,
-          }),
-        );
+  it("search 接缝：Tavily 没配 key 仍然注册，错误留到 search 时报", async () => {
+    const harness = makeJobHarness();
+    try {
+      await apply(
+        harness.ctx,
+        makeConfig({
+          pythonBin: LOCAL_PYTHON,
+          provideWebSearch: true,
+          searchBackend: "tavily",
+          tavilyApiKey: "",
+          allowedHosts: LOOPBACK_ALLOWLIST,
+        }),
+      );
 
-        expect(harness.webProviders.search).toStrictEqual(["scrapling"]);
-      } finally {
-        harness.dispose();
-      }
-    },
-  );
+      expect(harness.webProviders.search).toStrictEqual(["scrapling"]);
+    } finally {
+      harness.dispose();
+    }
+  });
 });
 
 /** 起一枚真 `LocalJobRegistry`；配置走官方 schema 的默认值，不自己抄数字。 */
 function makeRealRegistry(): LocalJobRegistry {
-  const parsed = (
+  const runtimeSchema =
+    // type-escape: Config 的静态类型不含 ~standard 校验入口，要跑官方 schema 的默认值只能按运行期形状取
     LocalJobRegistry.Config as unknown as {
       "~standard": {
         validate: (value: unknown) => { issues?: unknown; value: unknown };
       };
-    }
-  )["~standard"].validate({ pumpPollMs: 25 });
+    };
+  const parsed = runtimeSchema["~standard"].validate({ pumpPollMs: 25 });
   if (parsed.issues !== undefined) {
     // 用 JSON.stringify 而不是 String：后者会把对象渲染成 "[object Object]"，读的人拿不到成因。
     throw new Error(`LocalJobRegistry.Config 默认值解析失败：${JSON.stringify(parsed.issues)}`);
@@ -2944,6 +2914,7 @@ const LIVE_SEARCH = {
   }),
 };
 
+// type-escape: ready/skipped 两枚就是本用例要钉的计划形状，ToolPlan 的其余成员与判据无关
 const MCP_PLAN = {
   ready: ["scrapling_fetch", "scrapling_answer", "scrapling_screenshot"],
   skipped: [],
@@ -3152,6 +3123,7 @@ describe("mcp 模式的装配", () => {
       // 来自宿主段落表（不是写死的数字）。
       const harness = degradedHarness();
       const sections: PromptRecord[] = [];
+      // type-escape: 台架的 ctx 静态类型是 never，要替换 get 必须先收窄出这一面
       (harness.ctx as unknown as { get: (service: string) => unknown }).get = (
         service: string,
       ): unknown => (service === "systemPrompt" ? promptStub(sections) : undefined);
@@ -3224,6 +3196,7 @@ describe("mcp 模式的装配", () => {
       prompt["getSectionOrder"] = (): undefined => undefined;
       prompt["section"] = section;
     }
+    // type-escape: 同上，换成按形状回 systemPrompt 的桩前必须收窄出 get
     (harness.ctx as unknown as { get: (name: string) => unknown }).get = (serviceName) =>
       serviceName === "systemPrompt" ? prompt : undefined;
     await apply(
@@ -3307,110 +3280,108 @@ describe("mcp 模式的装配", () => {
     await Promise.all(harness.disposers.map((dispose) => dispose()));
   });
 
-  it.runIf(HAS_LOCAL_PYTHON)(
-    "mcp 模式下真宿主、真 sidecar 与真 MCP 客户端能走通一次 fetch",
-    async () => {
-      const site = await startCrawlSite();
-      const infos: string[] = [];
-      const registered: string[] = [];
-      const disposers: Disposer[] = [];
-      const ctx = {
+  it("mcp 模式下真宿主、真 sidecar 与真 MCP 客户端能走通一次 fetch", async () => {
+    const site = await startCrawlSite();
+    const infos: string[] = [];
+    const registered: string[] = [];
+    const disposers: Disposer[] = [];
+    // type-escape: 真 sidecar 用例的 ctx 只实现 apply 取用的服务面，其余 Context 成员由宿主提供
+    const ctx = {
+      get: (): undefined => undefined,
+      subprocess: {
+        resolveExecutable: async (command: string): Promise<string> => {
+          if (!existsSync(command)) {
+            throw new Error(`executable not found: ${command}`);
+          }
+          return command;
+        },
+        spawn: (spec: { argv: string[]; cwd: string; env?: Record<string, string> }): never => {
+          const child = spawn(spec.argv[0] ?? "", spec.argv.slice(1), {
+            cwd: spec.cwd,
+            env: { ...process.env, ...spec.env },
+            stdio: ["pipe", "pipe", "pipe"],
+          });
+          return {
+            stdin: child.stdin,
+            stdout: child.stdout,
+            stderr: child.stderr,
+            done: (async (): Promise<{ exitCode: number | null; signal: null }> => {
+              const args = await once(child, "close");
+              return { exitCode: args[0] as number | null, signal: null };
+            })(),
+            terminate: (): void => {
+              child.kill("SIGTERM");
+            },
+            waitForExit: async (): Promise<boolean> => true,
+          } as never;
+        },
+      },
+      logger: {
+        info: (line: string): void => {
+          infos.push(line);
+        },
+        warn: (): void => undefined,
+        debug: (): void => undefined,
+      },
+      tools: {
+        register: (definition: { name: string }): (() => void) => {
+          registered.push(definition.name);
+          return (): void => undefined;
+        },
         get: (): undefined => undefined,
-        subprocess: {
-          resolveExecutable: async (command: string): Promise<string> => {
-            if (!existsSync(command)) {
-              throw new Error(`executable not found: ${command}`);
-            }
-            return command;
-          },
-          spawn: (spec: { argv: string[]; cwd: string; env?: Record<string, string> }): never => {
-            const child = spawn(spec.argv[0] ?? "", spec.argv.slice(1), {
-              cwd: spec.cwd,
-              env: { ...process.env, ...spec.env },
-              stdio: ["pipe", "pipe", "pipe"],
-            });
-            return {
-              stdin: child.stdin,
-              stdout: child.stdout,
-              stderr: child.stderr,
-              done: (async (): Promise<{ exitCode: number | null; signal: null }> => {
-                const args = await once(child, "close");
-                return { exitCode: args[0] as number | null, signal: null };
-              })(),
-              terminate: (): void => {
-                child.kill("SIGTERM");
-              },
-              waitForExit: async (): Promise<boolean> => true,
-            } as never;
-          },
-        },
-        logger: {
-          info: (line: string): void => {
-            infos.push(line);
-          },
-          warn: (): void => undefined,
-          debug: (): void => undefined,
-        },
-        tools: {
-          register: (definition: { name: string }): (() => void) => {
-            registered.push(definition.name);
-            return (): void => undefined;
-          },
-          get: (): undefined => undefined,
-        },
-        settings: settingsStub(),
-        systemPrompt: promptStub(),
-        effect: (factory: () => Disposer): void => {
-          disposers.push(factory());
-        },
-      } as unknown as never;
+      },
+      settings: settingsStub(),
+      systemPrompt: promptStub(),
+      effect: (factory: () => Disposer): void => {
+        disposers.push(factory());
+      },
+    } as unknown as never;
 
-      await apply(
-        ctx,
-        makeConfig({
-          pythonBin: LOCAL_PYTHON,
-          provideWebFetch: false,
-          provideWebSearch: false,
-          // D10：公共引擎不是默认发现路径，MCP 的 search 工具要显式打开回退才存在。
-          searchPublicFallback: true,
-          integrationMode: "mcp",
-          mcpPort: 0,
-          allowedHosts: LOOPBACK_ALLOWLIST,
-        }),
+    await apply(
+      ctx,
+      makeConfig({
+        pythonBin: LOCAL_PYTHON,
+        provideWebFetch: false,
+        provideWebSearch: false,
+        // D10：公共引擎不是默认发现路径，MCP 的 search 工具要显式打开回退才存在。
+        searchPublicFallback: true,
+        integrationMode: "mcp",
+        mcpPort: 0,
+        allowedHosts: LOOPBACK_ALLOWLIST,
+      }),
+    );
+    try {
+      // 模式互斥的第一条判据：mcp 模式下一个原生工具都不注册。
+      expect(registered).toStrictEqual([]);
+
+      const port = Number(
+        /127\.0\.0\.1:(?<port>\d+)/u.exec(infos.join("\n"))?.groups?.["port"] ?? 0,
       );
-      try {
-        // 模式互斥的第一条判据：mcp 模式下一个原生工具都不注册。
-        expect(registered).toStrictEqual([]);
 
-        const port = Number(
-          /127\.0\.0\.1:(?<port>\d+)/u.exec(infos.join("\n"))?.groups?.["port"] ?? 0,
-        );
+      expect(port).toBeGreaterThan(0);
 
-        expect(port).toBeGreaterThan(0);
+      const client = await connectProbe(port);
+      const listed = await client.listTools();
+      const names = listed.tools.map((tool) => tool.name);
 
-        const client = await connectProbe(port);
-        const listed = await client.listTools();
-        const names = listed.tools.map((tool) => tool.name);
+      expect(names).toContain("fetch");
+      expect(names).toContain("search");
+      expect(names).not.toContain("answer");
 
-        expect(names).toContain("fetch");
-        expect(names).toContain("search");
-        expect(names).not.toContain("answer");
+      const fetched = await client.callTool({
+        name: "fetch",
+        arguments: { url: `${site.base}b.html` },
+      });
 
-        const fetched = await client.callTool({
-          name: "fetch",
-          arguments: { url: `${site.base}b.html` },
-        });
+      expect(fetched.isError).not.toBe(true);
+      expect(JSON.stringify(fetched.content)).toContain("Leaf Page");
 
-        expect(fetched.isError).not.toBe(true);
-        expect(JSON.stringify(fetched.content)).toContain("Leaf Page");
-
-        await client.close();
-      } finally {
-        await Promise.all(disposers.map((dispose) => dispose()));
-        await site.close();
-      }
-    },
-  );
+      await client.close();
+    } finally {
+      await Promise.all(disposers.map((dispose) => dispose()));
+      await site.close();
+    }
+  });
 
   it("端出去的是同一份工具表，但不含 answer", async () => {
     const harness = await startSurface({}, LIVE_SEARCH);

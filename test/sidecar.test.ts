@@ -7,7 +7,6 @@
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -144,7 +143,7 @@ const fakeCtx = (behaviour: FakeBehaviour, spawned: SpawnedHandle): unknown => (
               });
             }
           } catch {
-            // 故意发坏帧的用例不处理。
+            // gates-allow: 故意发坏帧的用例不处理。
           }
         },
       });
@@ -1491,6 +1490,7 @@ describe("sidecar client 与假 runtime", () => {
     const client = makeClient(fakeCtx({}, spawned) as never, options());
     await client.ensureStarted();
     Object.assign(spawned.last!, {
+      // type-escape: 只把 stdin 换成会抛 EPIPE 的桩，Writable 其余成员与这条写入失败判据无关
       stdin: {
         write: (): never => {
           throw new Error("EPIPE");
@@ -1553,6 +1553,7 @@ describe("sidecar client 与假 runtime", () => {
     // 管道刚断的瞬间写帧会同步抛：dispose 必须吞掉它继续走等待/强杀，而不是把
     // 卸载流程本身炸掉。
     Object.assign(spawned.last!, {
+      // type-escape: 同上，卸载路径只关心 stdin 写入失败，其余成员不参与
       stdin: {
         write: (): void => {
           throw new Error("EPIPE");
@@ -1632,17 +1633,11 @@ const realCtx = {
 describe("sidecar client 与真实 python 进程", () => {
   afterEach(drainLive);
 
-  const available = existsSync(LOCAL_PYTHON) && existsSync(BRIDGE);
+  // 这一组是 TS 侧与 py/bridge.py 的帧格式唯一真对接的地方，所以它无条件跑：解释器与
+  // bridge 文件缺一不可的前提由 `test/global-setup.ts` 在收集之前 fail-closed 判掉（缺了
+  // 直接整套件红、零个用例），不在这里再判一遍——「一条都没跑」与「跑了并跳过」必须分得开。
 
-  // 这一组是 TS 侧与 py/bridge.py 的帧格式唯一真对接的地方。缺解释器或缺 bridge 文件时
-  // 上面那些 `runIf` 在报告里显式记成 skipped（不是假通过），但「八条 skipped」与「一条
-  // 都没跑」在一份绿报告里读起来一样 —— CI 上这组必须真跑到。CI 的 `gate` 作业把
-  // sidecar 解释器排在门禁之前备好，所以这条不会在没有解释器的作业里误红。
-  it.runIf(process.env["CI"] === "true")("在 CI 上这组真实进程用例不该被跳过", () => {
-    expect(available, `LOCAL_PYTHON=${LOCAL_PYTHON}；BRIDGE=${BRIDGE}`).toBe(true);
-  });
-
-  it.runIf(available)("握手拿到的能力里 scrapling 为真", async () => {
+  it("握手拿到的能力里 scrapling 为真", async () => {
     const client = makeClient(
       realCtx as never,
       options({ pythonBin: LOCAL_PYTHON, requestTimeoutMs: 30_000 }),
@@ -1654,7 +1649,7 @@ describe("sidecar client 与真实 python 进程", () => {
     await client.dispose();
   });
 
-  it.runIf(available)("握手如实上报 WebSocket 握手是否被守卫覆盖", async () => {
+  it("握手如实上报 WebSocket 握手是否被守卫覆盖", async () => {
     const client = makeClient(
       realCtx as never,
       options({ pythonBin: LOCAL_PYTHON, requestTimeoutMs: 30_000 }),
@@ -1672,7 +1667,7 @@ describe("sidecar client 与真实 python 进程", () => {
     await client.dispose();
   });
 
-  it.runIf(available)("ping 往返", async () => {
+  it("ping 往返", async () => {
     const client = makeClient(realCtx as never, options({ pythonBin: LOCAL_PYTHON }));
 
     await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
@@ -1680,7 +1675,7 @@ describe("sidecar client 与真实 python 进程", () => {
     await client.dispose();
   });
 
-  it.runIf(available)("离线正文方法已从协议面下线（清洗只剩 to_payload 那一条口）", async () => {
+  it("离线正文方法已从协议面下线（清洗只剩 to_payload 那一条口）", async () => {
     const client = makeClient(realCtx as never, options({ pythonBin: LOCAL_PYTHON }));
 
     await expect(client.call("extract", { html: "<body><h1>你好</h1></body>" })).rejects.toThrow(
@@ -1690,7 +1685,7 @@ describe("sidecar client 与真实 python 进程", () => {
     await client.dispose();
   });
 
-  it.runIf(available)("结构化选择往返", async () => {
+  it("结构化选择往返", async () => {
     const client = makeClient(realCtx as never, options({ pythonBin: LOCAL_PYTHON }));
     const result = (await client.call("select", {
       html: "<ul><li>A</li><li>B</li></ul>",
@@ -1703,7 +1698,7 @@ describe("sidecar client 与真实 python 进程", () => {
     await client.dispose();
   });
 
-  it.runIf(available)("未知方法回错而不是静默", async () => {
+  it("未知方法回错而不是静默", async () => {
     const client = makeClient(realCtx as never, options({ pythonBin: LOCAL_PYTHON }));
 
     await expect(client.call("nope")).rejects.toThrow(/unknown method/u);
@@ -1711,7 +1706,7 @@ describe("sidecar client 与真实 python 进程", () => {
     await client.dispose();
   });
 
-  it.runIf(available)("八个并发请求经真实 bridge 都各自兑现", async () => {
+  it("八个并发请求经真实 bridge 都各自兑现", async () => {
     const client = makeClient(realCtx as never, options({ pythonBin: LOCAL_PYTHON }));
     const answers = await Promise.all(
       Array.from({ length: 8 }, async (_unused, index) => client.call("ping", { index })),
@@ -1725,7 +1720,7 @@ describe("sidecar client 与真实 python 进程", () => {
     await client.dispose();
   });
 
-  it.runIf(available)("真实 bridge 取消慢请求后，ping 与另一请求继续成功", async () => {
+  it("真实 bridge 取消慢请求后，ping 与另一请求继续成功", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "dsh-scrapling-cancel-"));
     const bridgePath = path.join(directory, "cancel_bridge.py");
     const wrapper = [
@@ -1788,7 +1783,7 @@ describe("sidecar client 与真实 python 进程", () => {
     }
   });
 
-  it.runIf(available)("dispose 走优雅关闭：进程自己退干净而不是被杀", async () => {
+  it("dispose 走优雅关闭：进程自己退干净而不是被杀", async () => {
     // 优雅路径发 shutdown 帧，bridge 应答、清会话、自己退出 —— exit code 0；
     // 强杀路径死于信号，exit code 是 null。断言的是前者。
     const outcomes: Promise<{ exitCode: number | null; signal: null }>[] = [];
@@ -1811,5 +1806,28 @@ describe("sidecar client 与真实 python 进程", () => {
     const settled = await Promise.all(outcomes);
 
     expect(settled[0]?.exitCode).toBe(0);
+  });
+
+  it("dispose 的 shutdown 帧带上本端真正会等的 graceMs", async () => {
+    // bridge 按这个数分配 drain / 关爬虫 / 关会话的预算；不带的话对端只能按自己的
+    // 旧默认（10s）等，会比这里的 5s 更晚收完。假进程不真收尾，用 30ms 把等待压短。
+    const frames: { id: string; method: string; params?: Record<string, unknown> }[] = [];
+    const client = makeClient(
+      fakeCtx(
+        {
+          onFrame: (frame) => {
+            frames.push(frame);
+          },
+        },
+        { count: 0 },
+      ) as never,
+      options({ graceMs: 30 }),
+    );
+    await client.ensureStarted();
+    await client.dispose();
+
+    const shutdown = frames.find((frame) => frame.method === "shutdown");
+
+    expect(shutdown?.params).toStrictEqual({ graceMs: 30 });
   });
 });

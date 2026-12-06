@@ -9,14 +9,9 @@ import { callNumber } from "./tool-params.ts";
 import { messagesOf, toolTimeoutOf } from "./tools.ts";
 import type { ToolDeps } from "./tools.ts";
 
+export type { AttachmentSaver } from "./attachment-saver.ts";
+
 /** 宿主 attachment 服服务的最小类型；截图工具只调这一项。 */
-export interface AttachmentSaver {
-  saveImage: (input: {
-    data: Uint8Array;
-    mediaType: "image/png" | "image/jpeg";
-    name?: string;
-  }) => Promise<Record<string, unknown>>;
-}
 
 /**
  * 标准 base64 的形态：四位一组，尾部允许一枚或两枚 `=`。
@@ -246,6 +241,67 @@ export function createSessionActTool(deps: ToolDeps): ToolDefinition {
   });
 }
 
+/** 下载工具对外视图。 */
+interface DownloadView {
+  path: string;
+  bytes: number;
+  sha256: string;
+  contentType: string;
+  status: number;
+}
+
+/**
+ * 下载的两阶段提交。
+ *
+ * Python 先把文件写出来并给一个 token；这里所有字段都校验通过才发 commit，
+ * 任何一条校验失败、调用被取消或 commit 本身失败，都发 abort 把刚写出的文件删掉。
+ * 单独成函数是为了让 ``execute`` 的认知复杂度留在门禁线内，而不是把这段
+ * try/catch 塞回参数组装里。
+ *
+ * @param sidecar - sidecar 客户端
+ * @param settings - 部署设置（commit 的超时与 abort 的固定短超时）
+ * @param raw - Python 的原始回包
+ * @param signal - 调用方的取消信号
+ * @param view - 字段校验与视图组装；在 commit 之前执行
+ * @returns 通过校验的视图
+ */
+async function finishDownload(
+  sidecar: ToolDeps["sidecar"],
+  settings: ToolDeps["settings"],
+  raw: unknown,
+  signal: AbortSignal | undefined,
+  view: () => DownloadView,
+): Promise<DownloadView> {
+  const rawToken = isRecord(raw) && typeof raw["token"] === "string" ? raw["token"] : "";
+  try {
+    const value = view();
+    const token = textOf(raw, "token");
+    await callSidecar(
+      sidecar,
+      "download.commit",
+      { token },
+      signal === undefined
+        ? { timeoutMs: settings.timeoutMs }
+        : { signal, timeoutMs: settings.timeoutMs },
+    );
+    return value;
+  } catch (error) {
+    if (rawToken) {
+      try {
+        await callSidecar(sidecar, "download.abort", { token: rawToken }, { timeoutMs: 5000 });
+      } catch (abortError) {
+        // abort 失败不能替换原始错误：原始错误才是模型该看到的结论。把 abort 失败
+        // 作为 cause 挂到原错误上再重抛；文件可能留在下载目录，这是排查的唯一线索。
+        throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
+          abortError,
+          cause: abortError,
+        });
+      }
+    }
+    throw error;
+  }
+}
+
 /** 下载一个 URL 到 dataDir/downloads。 */
 export function createDownloadTool(deps: ToolDeps): ToolDefinition {
   const { sidecar, settings } = deps;
@@ -311,13 +367,13 @@ export function createDownloadTool(deps: ToolDeps): ToolDefinition {
         },
         { signal: exec.signal, timeoutMs: settings.timeoutMs },
       );
-      return {
+      return finishDownload(sidecar, settings, raw, exec.signal, () => ({
         path: textOf(raw, "path"),
         bytes: intOf(raw, "bytes"),
         sha256: textOf(raw, "sha256"),
         contentType: textOf(raw, "contentType"),
         status: intOf(raw, "status"),
-      };
+      }));
     },
     presentCall: (args) => ({ card: "generic", title: args["url"], kind: "fetch" }),
   });
@@ -386,6 +442,7 @@ export function createScreenshotTool(deps: ToolDeps): ToolDefinition {
           quality: args["quality"] ?? null,
           selector: args["selector"] ?? null,
           timeoutMs: actionTimeoutMs(args["timeoutMs"], settings.timeoutMs),
+          maxBytes: settings.screenshotMaxBytes,
         },
         { signal: exec.signal, timeoutMs: settings.timeoutMs },
       );

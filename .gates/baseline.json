@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "gates": {
+    "assembly-smoke": {
+      "count": 0,
+      "items": []
+    },
+    "coverage": {
+      "count": 0,
+      "items": []
+    },
+    "dep-cycles": {
+      "count": 0,
+      "reason": "初始基线（人工确认）",
+      "items": []
+    },
+    "format": {
+      "count": 0,
+      "reason": "初始基线（人工确认）",
+      "items": []
+    },
+    "io-catch": {
+      "count": 0,
+      "reason": "初始基线（人工确认）",
+      "items": []
+    },
+    "relative-escapes": {
+      "count": 0,
+      "reason": "初始基线（人工确认）",
+      "items": []
+    },
+    "runtime-ddl": {
+      "count": 0,
+      "reason": "初始基线（人工确认）",
+      "items": []
+    },
+    "secrets": {
+      "count": 0,
+      "reason": "初始基线（人工确认）",
+      "items": []
+    },
+    "silent-catch": {
+      "count": 0,
+      "reason": "初始基线（人工确认）",
+      "items": []
+    },
+    "silent-skip": {
+      "count": 0,
+      "items": [],
+      "counts": {}
+    },
+    "test-registration": {
+      "count": 0,
+      "reason": "初始基线（人工确认）",
+      "items": []
+    },
+    "type-escapes": {
+      "count": 0,
+      "reason": "初始基线（人工确认）",
+      "items": [],
+      "counts": {
+        "any": 0,
+        "as-unknown-as": 60,
+        "ts-ignore": 0,
+        "ts-expect-error": 0
+      }
+    },
+    "typecheck": {
+      "count": 0,
+      "reason": "初始基线（人工确认）",
+      "items": []
+    }
+  },
+  "unchecked": {
+    ".gitattributes": "ee31145057d41cf6",
+    ".gitignore": "6761da9b16049c4b",
+    ".npmrc": "1cdcae77a61c7476",
+    "LICENSE": "325dc4fef6878b8b",
+    "pnpm-lock.yaml": "dd7906504fe578d0",
+    "py/documents-requirements.txt": "de0b61a9023cb7ea",
+    "py/requirements-dev.in": "846ae15e3466fcb8",
+    "py/requirements-dev.txt": "ebd8459dd15ad5e9",
+    "py/runtime-requirements.in": "580f5bff05337bed",
+    "py/runtime-requirements.txt": "746ad7489113bed3"
+  }
+}

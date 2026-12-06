@@ -526,6 +526,7 @@ READ_PROBE_ARGS: dict[str, Any] = {
     "sessionType": "static",
     "recordNetwork": True,
     "crawlId": "c-reads",
+    "owner": "o-reads",
     "maxPages": 2,
     "maxDurationMs": 60_000,
     "includePatterns": [r"/a"],

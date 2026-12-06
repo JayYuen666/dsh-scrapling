@@ -428,6 +428,7 @@ describe("文档里的工具计数跟着工具表走", () => {
 describe("第三方声明随包发出", () => {
   it("声明文件被两份 README 引用，并进了 files", async () => {
     const { en, zh } = await readPair();
+    // type-escape: package.json 是外部 JSON，本用例只读 files 一项，形状就地声明
     const manifest = JSON.parse(await readFile(path.join(pkgDir, MANIFEST), "utf8")) as unknown as {
       files?: readonly string[];
     };
@@ -440,6 +441,7 @@ describe("第三方声明随包发出", () => {
   });
 
   it("package.json 的每一条运行期依赖都进声明表的表格行", async () => {
+    // type-escape: 同上，只读 dependencies 一项，JSON.parse 的返回值没有静态来源
     const manifest = JSON.parse(await readFile(path.join(pkgDir, MANIFEST), "utf8")) as unknown as {
       dependencies?: Record<string, string>;
     };
@@ -462,6 +464,7 @@ describe("第三方声明随包发出", () => {
   });
 
   it("精确钉版的运行期依赖与声明表版本逐字一致", async () => {
+    // type-escape: 同上，只读 dependencies 的版本串，外部 JSON 无静态来源
     const manifest = JSON.parse(await readFile(path.join(pkgDir, MANIFEST), "utf8")) as unknown as {
       dependencies?: Record<string, string>;
     };
@@ -482,6 +485,7 @@ describe("第三方声明随包发出", () => {
   });
 
   it("宿主 peer 清单与 package.json 的 peerDependencies 完全一致", async () => {
+    // type-escape: 同上，只读 peerDependencies 一项，外部 JSON 无静态来源
     const manifest = JSON.parse(await readFile(path.join(pkgDir, MANIFEST), "utf8")) as unknown as {
       peerDependencies?: Record<string, string>;
     };

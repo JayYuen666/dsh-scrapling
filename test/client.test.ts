@@ -667,6 +667,24 @@ describe("apply", () => {
     expect(dictionaries.en["navLabel"]?.length ?? 0).toBeGreaterThan(0);
   });
 
+  it("导航图标渲染两层遮罩，active 决定 data 属性", () => {
+    const { renderers } = applyWith();
+    const render = renderers.get(rendererKey(SECTION_ICON_SLOT, ""));
+    if (render === undefined) {
+      throw new Error("图标没有注册");
+    }
+    const active = render({ size: 16, active: true }) as {
+      props: Record<string, unknown>;
+    };
+
+    expect(active.props["data-scrapling-section-icon"]).toBe("active");
+    expect(active.props["style"]).toStrictEqual({ width: 16, height: 16 });
+
+    const idle = render({ size: 20, active: false }) as { props: Record<string, unknown> };
+
+    expect(idle.props["data-scrapling-section-icon"]).toBe("idle");
+  });
+
   it("分区里渲染的是完整的设置卡（view 显式给 page，否则卡片早退成空表单）", async () => {
     const { renderers } = applyWith();
     const render = renderers.get(rendererKey(SECTION_SLOT, ""));
@@ -721,6 +739,32 @@ describe("apply", () => {
     expect(element.props.form?.mutate).toBeTypeOf("function");
   });
 
+  it("bundle 卡片补出的 form 三个方法都转发到宿主那份 form", async () => {
+    const { renderers } = applyWith();
+    const render = renderers.get(rendererKey(BUNDLE_CONFIG_SLOT, BUNDLE_PACKAGE_NAME));
+    if (render === undefined) {
+      throw new Error("设置卡没有注册");
+    }
+    const element = render({ view: "page", t: (key: string): string => key }) as {
+      props: {
+        form?: {
+          subscribe: (listener: () => void) => () => void;
+          mutate: (ops: readonly never[], revision?: number) => Promise<boolean>;
+        };
+      };
+    };
+    const { form } = element.props;
+    if (form === undefined) {
+      throw new Error("卡片没有拿到 form");
+    }
+    const dispose = form.subscribe(() => {
+      // 测试不关心通知
+    });
+    dispose();
+
+    await expect(form.mutate([], 7)).resolves.toBe(true);
+  });
+
   it("值在注册时造一次：每帧换一个新对象等于每帧重建订阅，会漏掉宿主的变更通知", async () => {
     const { renderers } = applyWith();
     const render = renderers.get(rendererKey(BUNDLE_CONFIG_SLOT, BUNDLE_PACKAGE_NAME));
@@ -759,6 +803,44 @@ describe("apply", () => {
     expect(element.props.block).toBeDefined();
     expect(element.props.phase).toBe("result");
     expect(element.props.toolName).toBe("scrapling_fetch");
+  });
+
+  it("结果行组件本体真的执行：5xx/截断/未落定三条路径都画出对应节点", () => {
+    const { renderers } = applyWith();
+    const render = renderers.get(rendererKey(TOOLVIEW_SLOT, "scrapling_fetch"));
+    if (render === undefined) {
+      throw new Error("结果行没有注册");
+    }
+    const viewOf = (props: Record<string, unknown>): unknown => {
+      const element = render(props) as { type?: unknown; props: Record<string, unknown> };
+
+      expect(element.type).toBeTypeOf("function");
+
+      return (element.type as (input: Record<string, unknown>) => unknown)(element.props);
+    };
+
+    // 5xx + 截断：状态徽标走 err，body 字段走 warn；inspect 有值才画按钮。
+    const tree = viewOf({
+      toolName: "scrapling_fetch",
+      phase: "result",
+      block: {
+        args: { text: NO_VALUE, value: NO_VALUE },
+        meta: { statusCode: 503, truncated: true, url: SAMPLE },
+      },
+      inspect: () => {
+        // 不检查导出对象
+      },
+    }) as { props?: { foot?: { props?: { onClick?: () => void } } } };
+    tree.props?.foot?.props?.onClick?.();
+
+    // 未落定：没有 meta、没有 inspect，只剩标题与参数。
+    expect(
+      viewOf({
+        toolName: "scrapling_extract",
+        phase: "preparing",
+        block: { args: { text: NO_VALUE, value: NO_VALUE } },
+      }),
+    ).toBeDefined();
   });
 
   it("effect 交回的清理函数撤掉字典与结果行的登记（宿主卸载插件那一步）", () => {

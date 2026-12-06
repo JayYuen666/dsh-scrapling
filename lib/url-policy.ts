@@ -31,6 +31,11 @@ const AUTHORITY_END = /[/?#]/u;
  * 而那正是最需要遮住的一档。多遮一点点 `foo://bar@baz` 的代价远小于漏掉一枚真 token。
  */
 const URL_USERINFO = /(?<scheme>[a-z][a-z0-9+.!-]*:\/\/)[^\s/?#]*@/giu;
+/**
+ * 协议相对的嵌套 URL（`?next=//user:pass@host`）没有 scheme 可锚；只在分隔符之后认
+ * `//`，避免把路径里的 `//b@c` 当成 authority。
+ */
+const PROTOCOL_RELATIVE_USERINFO = /(?<prefix>^|[=(&#])\/\/[^\s/?#]*@/gu;
 
 /** 与 py/redact.py 同源的凭据参数名；归一后再比较，驼峰与连字符写法都能命中。 */
 const SECRET_QUERY_KEYS: ReadonlySet<string> = new Set(
@@ -39,6 +44,11 @@ const SECRET_QUERY_KEYS: ReadonlySet<string> = new Set(
     "api_key",
     "apikey",
     "client_secret",
+    "csrf_token",
+    "jsessionid",
+    "phpsessid",
+    "session_token",
+    "sid",
     "x-api-key",
     "x-amz-credential",
     "x-amz-signature",
@@ -69,16 +79,43 @@ const SECRET_QUERY_KEYS: ReadonlySet<string> = new Set(
 
 /** 查询串与片段都容许的两种分隔符；split 的捕获组让分隔符原样留在奇数位。 */
 const QUERY_SEPARATOR = /(?<separator>[&;])/u;
+/** 路径矩阵参数（Java 的 `;jsessionid=…`）不是查询串，但同样是会话凭据。 */
+const PATH_PARAM = /;(?<name>[^;=?#/]+)=(?<value>[^;?#/]*)/gu;
+/** 片段额外把 `?` 当分隔符：嵌套 URL 的查询起点也要继续判。 */
+const FRAGMENT_SEPARATOR = /(?<separator>[&;?])/u;
+/** 没有 `//` 的 opaque URI：只处理 mailto/data/file 三种。 */
+const OPAQUE_URI = /\b(?<scheme>mailto|data|file):(?<rest>\S+)/giu;
+/** 这些 scheme 的 `@` 属于地址本身，不是 `user:pass@host` 的 authority。 */
+const NON_AUTHORITY_SCHEMES: ReadonlySet<string> = new Set([
+  "mailto",
+  "tel",
+  "data",
+  "javascript",
+  "urn",
+  "about",
+  "blob",
+]);
+/** 串首的 scheme；用来区分 opaque URI、普通 `scheme://` 与裸代理。 */
+const URI_SCHEME = /^(?<scheme>[a-z][a-z0-9+.-]*):/iu;
 /** 从第一个 `?` 或 `#` 起，吃到日志里的空白或引号为止。 */
 const QUERY_OR_FRAGMENT = /[?#][^\s"'<>]*/gu;
+/** C0 控制字符与 DEL 会伪造日志行或把一段 URL 截成两段；输出前一律剔除。 */
+// oxlint-disable-next-line eslint/no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001F\u007F]/gu;
 
 function normalizedSecretKey(name: string): string {
-  return name.trim().toLowerCase().replaceAll("-", "").replaceAll("_", "");
+  let decoded = name;
+  try {
+    decoded = decodeURIComponent(name);
+  } catch {
+    // gates-allow: 非法百分号序列按原文判；坏名字不能让整个脱敏函数打挂。
+  }
+  return decoded.replaceAll("+", "_").trim().toLowerCase().replaceAll("-", "").replaceAll("_", "");
 }
 
 /** 按 Python 侧同一组参数名脱敏一段查询串，保留原顺序与分隔符。 */
-function redactQueryText(text: string): string {
-  const pieces = text.split(QUERY_SEPARATOR);
+function redactQueryText(text: string, separator: RegExp = QUERY_SEPARATOR): string {
+  const pieces = text.split(separator);
   let changed = false;
   for (let index = 0; index < pieces.length; index += 2) {
     /* v8 ignore next -- split 按步长 2 遍历，索引恒在界内 */
@@ -93,13 +130,47 @@ function redactQueryText(text: string): string {
   return changed ? pieces.join("") : text;
 }
 
+/** 按 Python 侧同一组参数名脱敏路径矩阵参数（`;jsessionid=…`）。 */
+function redactPathParams(text: string): string {
+  return text.replaceAll(PATH_PARAM, (whole: string, name: string) =>
+    SECRET_QUERY_KEYS.has(normalizedSecretKey(name)) ? `;${name}=<redacted>` : whole,
+  );
+}
+
 /** 片段既可能是 OAuth 查询串，也可能是「路由 + 查询串」。 */
 function redactFragment(fragment: string): string {
   const head = fragment.indexOf("?");
+  const before = head === -1 ? fragment : fragment.slice(0, head);
+  // 第一个 `?` 之前也可能是 `access_token=...&next=...`：不能因为后面还有 `?` 就整段放过。
+  const redactedHead = before.includes("=") ? redactQueryText(before, FRAGMENT_SEPARATOR) : before;
   if (head === -1) {
-    return redactQueryText(fragment);
+    return redactedHead;
   }
-  return `${fragment.slice(0, head + 1)}${redactQueryText(fragment.slice(head + 1))}`;
+  return `${redactedHead}?${redactQueryText(fragment.slice(head + 1), FRAGMENT_SEPARATOR)}`;
+}
+
+/**
+ * 遮掉 `mailto`/`data`/`file` 里像代理 userinfo 的那一段。
+ *
+ * `mailto:user@example.com` 是普通地址，保留；`mailto:pass@proxy:8080` 的 host
+ * 带端口，按 userinfo 处理；`mailto:user:pass@example.com` 的 local 带冒号，也处理。
+ * `data:` 的正文可能包含逗号/分号与 `@`，这类内容不碰，避免把正文改坏。
+ *
+ * @param text - 原始 URL 或包含 URL 的文本
+ * @returns 已遮掉 opaque userinfo 的文本
+ */
+function redactOpaqueUserinfo(text: string): string {
+  return text.replaceAll(OPAQUE_URI, (whole: string, scheme: string, rest: string) => {
+    if (rest.includes(",") || rest.includes(";") || !rest.includes("@")) {
+      return whole;
+    }
+    const at = rest.lastIndexOf("@");
+    const local = rest.slice(0, at);
+    const host = rest.slice(at + 1);
+    return local.includes(":") || host.includes(":") || host.startsWith("[")
+      ? `${scheme}:***@${host}`
+      : whole;
+  });
 }
 
 /** 同时处理日志句子里夹着的 URL 与畸形 URL，不要求整串能被 URL 解析。 */
@@ -155,8 +226,9 @@ export interface UrlPolicyOptions {
   /** 单次 DNS 解析的超时（毫秒）；到点按解析失败处理。 */
   readonly resolveTimeoutMs?: number;
   /**
-   * 额外的 NAT64 前缀（如运营商自建前缀）。默认只含两个标准化前缀；用自建前缀的
-   * 网络必须把该前缀传进来，否则藏在里面的私网 IPv4 会被当成普通 IPv6 放行。
+   * 额外的 NAT64 前缀（如运营商自建前缀）。默认只含 `64:ff9b::/96`；RFC 8215 的
+   * 本地用途 `/48` 默认整体判拒，只有显式给出更具体的 `/96` 才按 RFC 6052 归约。
+   * 用自建前缀的网络必须把该前缀传进来，否则藏在里面的私网 IPv4 会被当成普通 IPv6 放行。
    */
   readonly nat64Prefixes?: readonly string[];
   /**
@@ -226,17 +298,31 @@ interface Nat64Match {
 const ALLOWED_PROTOCOLS: ReadonlySet<string> = new Set(["http:", "https:"]);
 
 /**
- * NAT64 的**默认**前缀表（RFC 6052 与 RFC 8215）。
+ * NAT64 的**默认**前缀表。
  *
- * 这些前缀把 IPv4 藏进 IPv6，直接按 IPv6 的 range 判会把 `64:ff9b::127.0.0.1`
- * 这类回环地址误判成公网。
+ * 只收 RFC 6052 的 `64:ff9b::/96`。RFC 8215 的 `64:ff9b:1::/48` 是本地用途前缀，
+ * 节点不得假定其中 IPv4 的存在与位置；把它按 RFC 6052 的 `/48` 偏移解析会把
+ * `64:ff9b:1:a00:0:100::` 这类地址误判成公网。默认表因此排除它，`effectiveRange`
+ * 对未显式声明更具体 `/96` 的本地用途地址返回不可分类哨兵，由 `isPublicAddress` 判拒。
  *
  * **已知缺口**：dsh 内置会用 `ipv4only.arpa` 与 `192.0.0.170/171` 哨兵**动态探测**
- * 当前网络真正生效的 NAT64 前缀，从而覆盖运营商自建前缀。本移植只覆盖两个标准化前缀；
+ * 当前网络真正生效的 NAT64 前缀，从而覆盖运营商自建前缀。本移植只覆盖 `64:ff9b::/96`；
  * 用自建前缀的网络需要把该前缀经 `nat64Prefixes` 传进来，否则藏在里面的私网
  * IPv4 会被当作普通 IPv6 unicast 放行。README 的安全章节同步写明这条。
  */
-const DEFAULT_NAT64_PREFIXES: readonly string[] = ["64:ff9b::/96", "64:ff9b:1::/48"];
+const DEFAULT_NAT64_PREFIXES: readonly string[] = ["64:ff9b::/96"];
+
+/**
+ * RFC 8215 的本地用途前缀：技术无关，节点不得假定其中 IPv4 的存在与位置。
+ *
+ * 它不是 RFC 6052 的 `/48`，不能按 `/48` 的偏移抽 IPv4；默认表里必须排除。只有部署
+ * 显式声明更具体的 `/96` 时，才允许按 RFC 6052 的布局读内嵌 IPv4。
+ */
+const LOCAL_USE_NAT64_PREFIX = "64:ff9b:1::";
+const LOCAL_USE_NAT64_BITS = 48;
+
+/** 前缀的已解析形态；用 IPv6.parse 而不是 parse + 断言，类型收窄不靠 as。 */
+const LOCAL_USE_NAT64 = ipaddr.IPv6.parse(LOCAL_USE_NAT64_PREFIX);
 
 /** 预解析好的一个 NAT64 前缀条目。 */
 interface Nat64Prefix {
@@ -291,7 +377,8 @@ interface ParseResult {
  * @returns 定型后的前缀表
  */
 function buildNat64Table(prefixes: readonly string[]): readonly Nat64Prefix[] {
-  return prefixes.map((prefix) => {
+  const entries: Nat64Prefix[] = [];
+  for (const prefix of prefixes) {
     // split 的第一个元素恒为字符串，用解构默认值代替 `=== undefined` 三元 ——
     // 后者那条分支永远走不到，还会把分支覆盖率拉低。
     const [netHex = "", bitsText = ""] = prefix.split("/");
@@ -301,8 +388,13 @@ function buildNat64Table(prefixes: readonly string[]): readonly Nat64Prefix[] {
     if (!(value instanceof ipaddr.IPv6) || offset === undefined) {
       throw new Error(`malformed NAT64 prefix: ${prefix}`);
     }
-    return { network: value, bits, offset };
-  });
+    // RFC 8215 §5：本地用途 /48 不得假定其中 IPv4 的存在与位置。只有显式声明
+    // 更具体的 /96 才能归约；其余长度静默丢弃，与 Python guard.py 的 configure 同解。
+    if (!(value.match(LOCAL_USE_NAT64, LOCAL_USE_NAT64_BITS) && bits !== 96)) {
+      entries.push({ network: value, bits, offset });
+    }
+  }
+  return entries;
 }
 
 /**
@@ -414,6 +506,11 @@ function effectiveRange(address: string, table: readonly Nat64Prefix[]): string 
     const compat = ipv4Compatible(value);
     if (compat !== null) {
       return compat.range;
+    }
+    // 没有命中显式 /96 的本地用途地址不可分类；ipaddr.js 对它报 unicast，直接
+    // 返回会让 64:ff9b:1::/48 里的地址按普通公网 IPv6 放行。
+    if (value.match(LOCAL_USE_NAT64, LOCAL_USE_NAT64_BITS)) {
+      return "rfc8215-local-use";
     }
   }
   return value.range();
@@ -629,6 +726,44 @@ function authorityOf(input: string): string {
 }
 
 /**
+ * 摘掉串首 authority 里的 userinfo；没有 scheme 的裸代理也按同一套规则处理。
+ *
+ * @param text - 已去掉嵌套 URL userinfo 与 opaque userinfo 的文本
+ * @returns 已摘掉 authority userinfo 的文本
+ */
+function redactStandaloneAuthority(text: string): string {
+  const scheme = URI_SCHEME.exec(text);
+  const schemeName = scheme?.groups?.["scheme"]?.toLowerCase();
+  if (scheme !== null && (schemeName === undefined || !NON_AUTHORITY_SCHEMES.has(schemeName))) {
+    // `scheme:user@host` 会被解析器读成 scheme + path；authority 落在 path 的第一段。
+    // 带端口的代理丢掉被误读的 scheme；没有端口的自定义 URI 保留 scheme。
+    const rest = text.slice(scheme[0].length);
+    const slash = rest.indexOf("/");
+    const authority = slash === -1 ? rest : rest.slice(0, slash);
+    const at = authority.lastIndexOf("@");
+    if (at === -1) {
+      return text;
+    }
+    const host = authority.slice(at + 1);
+    const tail = slash === -1 ? "" : rest.slice(slash);
+    const keepScheme = !host.includes(":") && !host.startsWith("[");
+    return `${keepScheme ? scheme[0] : ""}${host}${tail}`;
+  }
+  if (scheme !== null) {
+    // `mailto:` 这类 opaque URI 的 `@` 是地址本身，不能按 authority 处理。
+    return text;
+  }
+  // 无 scheme：`user:pass@host/path` 与协议相对 `//user:pass@host/path`。
+  // `@` 之前没有 `/` 才按 userinfo 处理，否则那是路径里的普通 `@`，抹掉反而让文案失真。
+  const at = text.indexOf("@");
+  const authorityStart = text.startsWith("//") ? 2 : 0;
+  if (at > authorityStart && !text.slice(authorityStart, at).includes("/")) {
+    return `${text.slice(0, authorityStart)}***@${text.slice(at + 1)}`;
+  }
+  return text;
+}
+
+/**
  * 给模型看的 URL：抹掉 userinfo、查询串与片段里的凭据。
  *
  * 报错文本会被写进会话日志与模型上下文，而 `https://user:pass@host` 里的口令、
@@ -643,15 +778,11 @@ export function redactUrlSecrets(input: string): string {
   // 前导空白先去掉再判：`^` 锚点的正则对「  https://user:pw@…」不命中，口令会原样进文案。
   const trimmed = input.trimStart();
   const lead = input.slice(0, input.length - trimmed.length);
-  let redacted = trimmed.replaceAll(URL_USERINFO, "$<scheme>***@");
-  // 无 scheme：`user:pass@host/path` 与协议相对 `//user:pass@host/path`。
-  // `@` 之前没有 `/` 才按 userinfo 处理，否则那是路径里的普通 `@`，抹掉反而让文案失真。
-  const at = redacted.indexOf("@");
-  const authorityStart = redacted.startsWith("//") ? 2 : 0;
-  if (at > authorityStart && !redacted.slice(authorityStart, at).includes("/")) {
-    redacted = `${redacted.slice(0, authorityStart)}***@${redacted.slice(at + 1)}`;
-  }
-  return `${lead}${redactQueryFragments(redacted)}`;
+  const stripped = trimmed
+    .replaceAll(URL_USERINFO, "$<scheme>***@")
+    .replaceAll(PROTOCOL_RELATIVE_USERINFO, (_whole: string, prefix: string) => `${prefix}//***@`);
+  const redacted = redactStandaloneAuthority(redactOpaqueUserinfo(stripped));
+  return `${lead}${redactQueryFragments(redactPathParams(redacted))}`.replaceAll(CONTROL_CHARS, "");
 }
 
 /**
@@ -709,7 +840,9 @@ export function createUrlPolicy(options: UrlPolicyOptions): UrlPolicy {
       `DNS lookup for ${hostname}`,
     );
   const table = buildNat64Table([...DEFAULT_NAT64_PREFIXES, ...(options.nat64Prefixes ?? [])]);
-  const allowed = new Set((options.allowHosts ?? []).map((host) => host.trim().toLowerCase()));
+  const allowed = new Set(
+    (options.allowHosts ?? []).map((host) => stripBrackets(host.trim().toLowerCase())),
+  );
   // 合成段的手动兜底；自动检测才是主路径，见 detectSyntheticResolver。
   // 写错的段直接丢掉而不是让插件起不来：它只是兜底，坏了退化成「维持最严」而不是崩溃。
   const manualRanges = (options.syntheticRanges ?? [])
@@ -806,7 +939,7 @@ export function createUrlPolicy(options: UrlPolicyOptions): UrlPolicy {
     }
     // 显式放行的主机名：跳过公网判定。与 Python 侧 guard.py 的 ALLOWED_HOSTS 同一份配置，
     // 两边同解——否则 Host 侧会先把用户明确放行的目标拦掉。
-    if (allowed.has(url.hostname.toLowerCase())) {
+    if (allowed.has(stripBrackets(url.hostname.toLowerCase()))) {
       return screened;
     }
     // 合成解析下，主机名的答案不是任何真实目标——按它判公网等于判了个不存在的东西。

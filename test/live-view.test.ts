@@ -84,7 +84,9 @@ describe("liveView", () => {
 describe("bindLiveTimeout", () => {
   it("注册级墙钟改引用后跟着变，且是内层超时 + 余量", () => {
     const timeoutMs = ref(30_000);
+    // type-escape: 本用例的 read 只回 timeoutMs 一项，ToolSettings 的其余键与这条判据无关
     const settings = liveView(() => ({ timeoutMs: timeoutMs.get() })) as unknown as ToolSettings;
+    // type-escape: 最小工具定义只填被测装配取用的字段，其余成员由宿主提供
     const built = {
       name: "probe",
       description: "",
@@ -113,10 +115,12 @@ function configOf(refs: {
   fetchTimeoutMs: ReturnType<typeof ref<number>>;
   fetchMaxOutputChars: ReturnType<typeof ref<number>>;
 }): Config {
+  // type-escape: 夹具只给配置里被测的那几个 volatile 键，Config 的其余成员与这几条判据无关
   return {
     ...refs,
     dataDir: ref(""),
     downloadMaxBytes: 1,
+    screenshotMaxBytes: 6 * 1024 * 1024,
     documentMaxBytes: 20 * 1024 * 1024,
     documentMaxPages: 200,
     documentMaxOutputChars: 200_000,

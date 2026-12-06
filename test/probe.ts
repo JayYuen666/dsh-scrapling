@@ -572,6 +572,7 @@ export function assertProbeReport(parsed: unknown): ProbeReport {
   }
   requireKind(facts, "executableArgSupported", "boolean", "facts.");
   requireSpiderDefaults(facts["spiderDefaults"]);
+  // type-escape: 逐字段 requireKind 校验过才收口，静态类型只能在这里从运行期形状铸出
   return parsed as unknown as ProbeReport;
 }
 
@@ -595,6 +596,7 @@ function killTree(child: ChildProcess): void {
   try {
     process.kill(-child.pid, "SIGKILL");
   } catch {
+    // gates-allow: 进程组信号发不出去时退回单进程信号，这是尽力回收
     child.kill("SIGKILL");
   }
 }

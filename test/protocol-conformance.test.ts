@@ -81,6 +81,7 @@ const SETTINGS: ToolSettings = {
   stripInlineImages: true,
   downloadDir: "/tmp/scrapling-downloads",
   downloadMaxBytes: 10_000_000,
+  screenshotMaxBytes: 6 * 1024 * 1024,
   documentMaxBytes: 20 * 1024 * 1024,
   documentMaxPages: 200,
 };
@@ -210,6 +211,7 @@ function recordingSidecar(replies: Record<string, unknown>): {
 } {
   const calls: WireCall[] = [];
   const client = new SidecarClient(
+    // type-escape: 记录用 sidecar 只需 subprocess 的 spawn 面，客户端依赖的其余宿主服务与这条判据无关
     {
       subprocess: {
         resolveExecutable: async (command: string): Promise<string> => command,
@@ -373,13 +375,14 @@ async function driveAllTools(): Promise<Record<string, ToolObservation>> {
       // 因此断到「execute 第二个参数到底是什么」而不是 `as never`：后者连参数类型改名都
       // 不会报，等于把签名漂移咽进桩里。宿主那个类型另有数个必填成员，它们的语义本桩
       // 不认领 —— 要真按那个类型逐成员写，就得凭猜填行为，那比一处注明的双断言更坏。
+      // type-escape: 桩只认领 signal 一枚，宿主 execute 上下文另有数个必填成员，本桩不编造它们的行为
       const execCtx = {
         signal: new AbortController().signal,
       } as unknown as Parameters<typeof definition.execute>[1];
       try {
         await definition.execute(args, execCtx);
       } catch {
-        // 回包与某个工具对不上时本用例仍只看**发出去的帧**；结果侧的形状问题由
+        // gates-allow: 回包与某个工具对不上时本用例仍只看**发出去的帧**；结果侧的形状问题由
         // tools.test.ts 那套按工具逐条钉的用例负责。
       }
       out[spec.name] = { calls, declared: Object.keys(parameters) };
@@ -480,7 +483,13 @@ const PROBE_TIMEOUT_MS = 180_000;
  * 但清单必须逐条写在这里 —— 于是新增一段走不到的读取会立刻被点名，而不是跟着「反正有历史
  * 包袱」一起沉默。
  */
-const KNOWN_UNREACHABLE: Record<string, string[]> = {};
+const KNOWN_UNREACHABLE: Record<string, string[]> = {
+  // download.commit / download.abort 是 scrapling_download.execute 内部的第二、三帧，
+  // 不是模型工具入口；driveTools 只驱动工具，所以这两个方法的 token 不会出现在
+  // 观测里。下载工具真正跑起来时它们会由 execute 发出（tools.test.ts 的两阶段用例钉住）。
+  "download.commit": ["token"],
+  "download.abort": ["token"],
+};
 
 /**
  * 允许「声明给模型但不上网线」的入参：值在本侧就消化掉了。

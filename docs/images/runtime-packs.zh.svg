@@ -2,7 +2,7 @@
      role="img" aria-labelledby="dsh-runtime-title" aria-describedby="dsh-runtime-desc" xml:lang="zh-CN"
      font-family="Inter, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif">
   <title id="dsh-runtime-title">DSH 插件 · 运行时：两个来源，七块能力</title>
-  <desc id="dsh-runtime-desc">scrapling 的运行时来自自带 pythonBin 或可选能力包。七个能力包是 core、browser、search、media、documents、mcp、adaptive-redis。core 含 CPython 3.14.9、Scrapling 0.5.2 与钉版 wheel；browser 装 Chromium；documents 加 pypdf 7.2.0；mcp 与 adaptive-redis 共用 core venv；search 与 media 跟随 core 状态。能力包只在 macOS arm64 提供，其他平台报 blocked。</desc>
+  <desc id="dsh-runtime-desc">scrapling 的运行时来自自带 pythonBin 或可选能力包。七个能力包是 core、browser、search、media、documents、mcp、adaptive-redis。core 含 CPython 3.14.10、Scrapling 0.5.2 与钉版 wheel；browser 装 Chromium；documents 加 pypdf 7.2.0；mcp 与 adaptive-redis 共用 core venv；search 与 media 跟随 core 状态。能力包只在 macOS arm64 提供，其他平台报 blocked。</desc>
   <defs>
     <linearGradient id="dsh-runtime-bg" x2="100%" y2="100%"><stop offset="0" stop-color="#0a1310"/><stop offset="1" stop-color="#080f0c"/></linearGradient>
     <linearGradient id="dsh-runtime-accent"><stop offset="0" stop-color="#4ed17e"/><stop offset="1" stop-color="#38cfcf"/></linearGradient>
@@ -57,9 +57,9 @@
     <g font-family="Menlo, Consolas, 'Liberation Mono', monospace"><text x="640" y="226">core</text><text x="640" y="290">browser</text><text x="640" y="354">documents</text><text x="640" y="418">mcp / adaptive-redis</text><text x="640" y="482">search / media</text></g>
   </g>
   <g fill="#d6deec" fill-opacity=".90" font-size="13">
-    <text x="90" y="248">装进 dataDir/runtime；不碰系统 Python</text><text x="640" y="248">CPython 3.14.9 · Scrapling 0.5.2 · 钉版 wheel</text>
+    <text x="90" y="248">装进 dataDir/runtime；不碰系统 Python</text><text x="640" y="248">CPython 3.14.10 · Scrapling 0.5.2 · 钉版 wheel</text>
     <text x="90" y="312">自带 Scrapling；插件绝不写你的系统解释器</text><text x="640" y="312">装进 dataDir/runtime/browsers；也可 patchright 自装</text>
-    <text x="90" y="376" font-family="Menlo, Consolas, 'Liberation Mono', monospace">python -m patchright install chromium</text><text x="640" y="376">PDF 文本；20 MiB / 200 页 / 200k 字符</text>
+    <text x="90" y="376" font-family="Menlo, Consolas, 'Liberation Mono', monospace">python -m patchright install chromium</text><text x="640" y="376">PDF 文本；20 MiB / 200 页 / 200k 字节</text>
     <text x="90" y="440" font-family="Menlo, Consolas, 'Liberation Mono', monospace">ready / missing / corrupt / installing / blocked</text><text x="640" y="440">官方 scrapling-mcp；Redis 客户端</text>
     <text x="90" y="503">本地 Python 归档 + 钉版 wheels；<tspan x="90" y="520">缺资产报 <tspan font-family="Menlo, Consolas, 'Liberation Mono', monospace">INSTALL_OFFLINE_ASSETS</tspan></tspan></text><text x="640" y="504">没有独立 venv；状态跟着 core 走</text>
   </g>

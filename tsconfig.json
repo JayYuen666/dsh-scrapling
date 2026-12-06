@@ -1,4 +1,5 @@
 {
   "extends": "@jayyuen66/dsh-plugin-shared/config/tsconfig.base.json",
+  "compilerOptions": { "lib": ["ES2024", "DOM", "DOM.Iterable"] },
   "include": ["*.ts", "lib/**/*.ts", "test/**/*.ts"]
 }

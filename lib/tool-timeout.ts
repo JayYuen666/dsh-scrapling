@@ -1,6 +1,6 @@
 // 工具级墙钟与 sidecar 内层超时之间的固定余量。
 
-import type { ToolSettings } from "./tools.ts";
+import type { ToolSettings } from "./tool-settings.ts";
 
 /**
  * 注册给宿主的工具级墙钟，比本包内层那道请求超时多给的一分钟。

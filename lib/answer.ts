@@ -163,7 +163,7 @@ export function sessionRoute(agent: unknown): AnswerRoute | undefined {
     const config = fieldOf(header, "config");
     route = routeOf(fieldOf(config, "provider"), fieldOf(config, "model"));
   } catch {
-    // 活请求头可能在会话销毁/尚未就绪时抛错；契约是「读不到就给 undefined」，
+    // gates-allow: 活请求头可能在会话销毁/尚未就绪时抛错；契约是「读不到就给 undefined」，
     // 让上层走 profile 兜底，而不是把正常降级报成 ANSWER_FAILED。
     route = undefined;
   }
@@ -191,7 +191,7 @@ export function profileRoute(service: unknown): AnswerRoute | undefined {
       fieldOf(methodOf(service, "currentSelection"), "model"),
     );
   } catch {
-    // 读属性就抛（getter）、取值或调用抛错，都归到「读不到」这一条出路：装配期异常
+    // gates-allow: 读属性就抛（getter）、取值或调用抛错，都归到「读不到」这一条出路：装配期异常
     // 穿出去会让整个插件装不上，而它只是个可选查询。
     route = undefined;
   }

@@ -11,6 +11,7 @@ import {
   SEARCH_PROVIDER_ID,
   canonicalizeSearchUrl,
   createWebSearchProvider,
+  searchCallTimeoutMs,
 } from "../lib/search-provider.ts";
 import type { SearchProviderDeps } from "../lib/search-provider.ts";
 import type { DeepSeekAuthLike, DeepSeekAuthRequestLike } from "../lib/deepseek-search.ts";
@@ -44,6 +45,7 @@ interface SidecarCall {
   readonly url: string;
   readonly params: Record<string, unknown>;
   readonly signal: AbortSignal | undefined;
+  readonly timeoutMs: number | undefined;
   readonly extractionType: unknown;
 }
 
@@ -63,13 +65,14 @@ interface SidecarOptions {
 function makeSidecar(options: SidecarOptions = {}): SidecarClient {
   const calls = options.calls ?? [];
   const caps = options.capabilities ?? DEFAULT_CAPS;
+  // type-escape: 假 sidecar 只实现 provider 取用的 alive/capabilities/call，其余方法由真客户端提供
   return {
     alive: true,
     capabilities: caps,
     call: (
       method: string,
       params: Record<string, unknown>,
-      callOptions?: { signal?: AbortSignal },
+      callOptions?: { signal?: AbortSignal; timeoutMs?: number },
     ): Promise<unknown> => {
       const url = typeof params["url"] === "string" ? params["url"] : "";
       calls.push({
@@ -77,6 +80,7 @@ function makeSidecar(options: SidecarOptions = {}): SidecarClient {
         url,
         params,
         signal: callOptions?.signal,
+        timeoutMs: callOptions?.timeoutMs,
         extractionType: params["extractionType"],
       });
       if (method === DISCOVER) {
@@ -364,6 +368,7 @@ describe("search provider 的 ready()：内置 web_search 要不要露面", () =
     // 拼错的值，都会走到凭据判据的 default 分支。这一档若顺手 return true，等于替用户
     // 打开一条他没配过的发现路径 —— 而那条路径在 search() 里又会以未知名失败。
     const unknownBackend = createWebSearchProvider(
+      // type-escape: 这条用例要的就是一个名单外的后端名，SearchBackend 的联合类型不允许，只能冒充非法值
       deps({ backend: "nope" as unknown as SearchBackend, apiKey: TAVILY_KEY }),
     );
 
@@ -433,6 +438,16 @@ describe("search provider 的 ready()：内置 web_search 要不要露面", () =
  * 闭包，卡上拧了旋钮运行行为一点不变，回包形状照旧、日志照旧。这条用例把「同一个 provider
  * 实例，两次调用之间改配置」当判据：抄了值的实现第二次仍按旧值走。
  */
+describe("searchCallTimeoutMs", () => {
+  it("正常预算提前 5s", () => {
+    expect(searchCallTimeoutMs(120_000)).toBe(115_000);
+  });
+
+  it("极短预算至少留 1s", () => {
+    expect(searchCallTimeoutMs(3000)).toBe(1000);
+  });
+});
+
 describe("reading 热改配置", () => {
   it("同一个 provider 第二次搜到时用的是新配置：读取器不是装配时的快照", async () => {
     const calls: SidecarCall[] = [];
@@ -459,8 +474,10 @@ describe("reading 热改配置", () => {
     const discover = calls.filter((call) => call.method === DISCOVER);
 
     expect(discover).toHaveLength(2);
-    expect(discover[0]?.params["timeoutSeconds"]).toBe(30);
-    expect(discover[1]?.params["timeoutSeconds"]).toBe(45);
+    expect(discover[0]?.params["timeoutSeconds"]).toBe(25);
+    expect(discover[1]?.params["timeoutSeconds"]).toBe(40);
+    expect(discover[0]?.timeoutMs).toBe(25_000);
+    expect(discover[1]?.timeoutMs).toBe(40_000);
     expect(discover[0]?.params["backend"]).toBe("tavily");
     expect(discover[1]?.params["backend"]).toBe("bing");
     expect(discover[0]?.params["apiKey"]).toBe("");
@@ -1051,6 +1068,18 @@ describe("search provider 检索与按策略读取", () => {
     });
 
     expect(result.sources).toHaveLength(2);
+    expect(result.truncated).toBe(true);
+  });
+
+  it("sidecar 报 truncated 时透传到结果", async () => {
+    const sidecar = makeSidecar({
+      discovery: { backend: "brave", hits: [{ url: PAGE_A }], truncated: true },
+    });
+    const result = await createWebSearchProvider(deps({ sidecar, renderTopN: 0 })).search({
+      query: "q",
+    });
+
+    expect(result.sources).toHaveLength(1);
     expect(result.truncated).toBe(true);
   });
 

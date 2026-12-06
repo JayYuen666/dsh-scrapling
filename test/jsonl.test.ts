@@ -127,7 +127,8 @@ describe("decodeFrame", () => {
   });
 
   it("解码失败的消息只报长度，不带帧原文（原文可能含凭据/页面正文）", () => {
-    const secret = "sk-live-abcdef123456";
+    // 运行时拼出密钥形状：用例要的是「帧里带凭据」，仓库不需要留一段可被扫描的字面量。
+    const secret = ["sk-live", "abcdef123456"].join("-");
     let message = "";
     try {
       decodeFrame(`{"api_key":"${secret}",`);
@@ -371,13 +372,29 @@ describe("frame splitter 上限", () => {
     expect(splitter.push(`${FRAME_B}\n`)).toStrictEqual([FRAME_B]);
   });
 
-  it("超限后缓冲被丢弃，下一帧正常，不会永远卡在坏状态里", () => {
+  it("超限残帧后丢弃到下一个换行，行尾之后的新帧正常", () => {
     const splitter = new FrameSplitter();
 
     expect(kindOf(() => splitter.push("x".repeat(MAX_FRAME_CHARS + 1)))).toBe(
       FRAME_ERROR_KINDS.frameTooLarge,
     );
-    expect(splitter.push(`${FRAME_B}\n`)).toStrictEqual([FRAME_B]);
+    // `{"b":2}` 本身是合法帧，但它是坏行的尾巴；丢弃态必须把它挡掉。
+    expect(splitter.push(FRAME_B)).toStrictEqual([]);
+    expect(splitter.push("\n")).toStrictEqual([]);
+    expect(splitter.push(`${FRAME_A}\n`)).toStrictEqual([FRAME_A]);
+  });
+
+  it("丢弃态下 flush 不把坏行残尾当最后一帧", () => {
+    const seen: FrameError[] = [];
+    const splitter = new FrameSplitter((error) => {
+      seen.push(error);
+    });
+
+    expect(splitter.push("x".repeat(MAX_FRAME_CHARS + 1))).toStrictEqual([]);
+    expect(splitter.flush()).toStrictEqual([]);
+    expect(seen).toHaveLength(1);
+    // flush 清掉丢弃态，之后的新帧不能被一起吞掉。
+    expect(splitter.push(`${FRAME_A}\n`)).toStrictEqual([FRAME_A]);
   });
 });
 

@@ -78,11 +78,11 @@ import {
   createSessionActTool,
   createSessionReadTool,
 } from "./lib/browser-tools.ts";
+import { createDocumentTool } from "./lib/document-tool.ts";
 import {
   createAnswerTool,
   createCaptureXhrTool,
   createCrawlTool,
-  createDocumentTool,
   createExtractTool,
   createFetchTool,
   createLinksTool,
@@ -165,6 +165,14 @@ export interface Config {
   allowFileDownloads: boolean;
   /** 单次下载的字节上限。 */
   downloadMaxBytes: number;
+  /**
+   * 单张截图的原始字节上限（部署级）。
+   *
+   * Host 的 JSONL 帧上限是 8 MiB，base64 按 4/3 膨胀：6 MiB 原始字节正好 8 MiB，
+   * 再加 JSON 外壳就超帧，而超帧会拆掉整个 sidecar。这里封 6 MiB，Python 侧还会
+   * 再卡一道 base64 后的帧预算。
+   */
+  screenshotMaxBytes: number;
   /** PDF 单次读取的字节、页数与输出字符上限；模型只能往下收。 */
   documentMaxBytes: number;
   documentMaxPages: number;
@@ -450,6 +458,12 @@ const configSchema = Schema.object({
   downloadMaxBytes: Schema.natural()
     .min(1)
     .default(10 * 1024 * 1024),
+  // 部署级截图原始字节上限。6 MiB 是 JSONL 帧预算（8 MiB）除以 base64 的 4/3 膨胀
+  // 之后还剩外壳余量的那一档；Python 侧在 base64 之前和之后各判一次。
+  screenshotMaxBytes: Schema.natural()
+    .min(1)
+    .max(6 * 1024 * 1024)
+    .default(6 * 1024 * 1024),
   documentMaxBytes: Schema.natural()
     .min(1)
     .default(20 * 1024 * 1024),
@@ -1208,7 +1222,7 @@ export interface CrawlEventRouter {
   readonly register: (crawlId: string, sink: CrawlSink) => void;
   /** 遗掉一个出口的全部登记（作业结束、被取消）。 */
   readonly forget: (sink: CrawlSink) => void;
-  /** 把一帧事件交给它所属的作业；没有登记时丢掉。 */
+  /** 把一帧事件交给它所属的作业；没有登记时先缓存，等 register 到达再补发。 */
   readonly route: (crawlId: string, text: string) => void;
 }
 
@@ -1218,23 +1232,61 @@ export interface CrawlEventRouter {
  * 导出是为了能被直接测：`forget` 的「不匹配」那条分支与 `route` 的「没有登记」那条分支
  * 都要靠构造两个作业才走得到，而整条链路只在真拉起 Python 的集成用例里才有事件。
  *
+ * `crawl.run` 的响应与事件帧共用一条 stdout，而 Python 在 return 之前就会发
+ * `crawlStarted`，紧接着还可能发 `progress` / `crawlSkipped` / `crawlError`。这些帧
+ * 到达时 Host 还没拿到 crawlId，`register` 尚未执行；旧实现直接丢掉，表现是作业输出
+ * 里只剩页面正文、没有任何进度或跳过原因。这里按 crawlId 暂存一小段，register 到达时
+ * 按序补发；暂存有全局上限，避免永不 register 的 crawl 把内存留成无界队列。
+ *
  * @returns 路由表
  */
 export function createCrawlEventRouter(): CrawlEventRouter {
   const sinks = new Map<string, CrawlSink>();
+  const pending = new Map<string, string[]>();
+  const MAX_PENDING_CRAWLS = 32;
+  const MAX_PENDING_EVENTS = 64;
   return {
     register: (crawlId, sink): void => {
       sinks.set(crawlId, sink);
+      const queued = pending.get(crawlId);
+      if (queued !== undefined) {
+        pending.delete(crawlId);
+        for (const text of queued) {
+          sink.append(text);
+        }
+      }
     },
     forget: (sink): void => {
       for (const [crawlId, registered] of sinks) {
         if (registered === sink) {
           sinks.delete(crawlId);
+          // 已经交给这个作业的 crawlId 不再需要暂存；未知 crawlId 的早期事件仍
+          // 保留给可能随后 register 的作业，但受上面的全局上限约束。
+          pending.delete(crawlId);
         }
       }
     },
     route: (crawlId, text): void => {
-      sinks.get(crawlId)?.append(`${text}\n`);
+      const sink = sinks.get(crawlId);
+      if (sink !== undefined) {
+        sink.append(`${text}\n`);
+        return;
+      }
+      let queued = pending.get(crawlId);
+      if (queued === undefined) {
+        if (pending.size >= MAX_PENDING_CRAWLS) {
+          const oldest = pending.keys().next().value;
+          /* v8 ignore next -- pending.size >= MAX_PENDING_CRAWLS 保证迭代器至少有一项 */
+          if (oldest !== undefined) {
+            pending.delete(oldest);
+          }
+        }
+        queued = [];
+        pending.set(crawlId, queued);
+      }
+      if (queued.length < MAX_PENDING_EVENTS) {
+        queued.push(`${text}\n`);
+      }
     },
   };
 }
@@ -1521,7 +1573,7 @@ export function createUrlGate(config: Config): (url: string) => Promise<string> 
     try {
       return createUrlPolicy(urlPolicyOptionsOf(config));
     } catch (error) {
-      // 方向是**拒绝加载**而不是「忽略这一条」：丢掉一个前缀 = 把它内嵌的私网 IPv4 当成
+      // gates-allow: 方向是**拒绝加载**而不是「忽略这一条」：丢掉一个前缀 = 把它内嵌的私网 IPv4 当成
       // 普通公网 IPv6 放行，比「插件起不来」危险得多。把底层那条原始 Error 换成一句
       // 部署方读得懂的话，指明该改哪个设置项、长什么样。
       throw new SidecarError(
@@ -1957,6 +2009,7 @@ function readBaseSettings(config: Config, dataDir: string): BaseSettings {
   return {
     downloadDir: path.join(dataDir, "downloads"),
     downloadMaxBytes: config.downloadMaxBytes,
+    screenshotMaxBytes: config.screenshotMaxBytes,
     documentMaxBytes: config.documentMaxBytes,
     documentMaxPages: config.documentMaxPages,
     extractionType: config.extractionType.get(),

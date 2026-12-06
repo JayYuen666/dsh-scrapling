@@ -149,6 +149,74 @@ def run_crawl_fixes(check: Any) -> None:
     """
     print("\n== crawl 修复：发现期上限与 shopify notice ==")
 
+    # --- 域归一 / 端口 / IDNA：同主机不同端口、协议切换与 Unicode 写法 ---
+    allowed = crawl._allowed_domains("http://bücher.example:8080")
+    check(
+        "域集合把 Unicode 归一成 punycode",
+        "xn--bcher-kva.example" in allowed,
+        repr(sorted(allowed)),
+    )
+    check(
+        "显式端口写进域集合",
+        "xn--bcher-kva.example:8080" in allowed,
+        repr(sorted(allowed)),
+    )
+    check(
+        "同主机同显式端口放行",
+        crawl._within_allowed_domains(
+            "http://xn--bcher-kva.example:8080/x",
+            allowed,
+            scheme="http",
+            port=8080,
+        ),
+        "",
+    )
+    check(
+        "同主机不同端口拒绝",
+        not crawl._within_allowed_domains(
+            "http://xn--bcher-kva.example:9090/x",
+            allowed,
+            scheme="http",
+            port=8080,
+        ),
+        "",
+    )
+    check(
+        "协议切换拒绝（即使都是默认端口）",
+        not crawl._within_allowed_domains(
+            "https://xn--bcher-kva.example/x",
+            crawl._allowed_domains("http://xn--bcher-kva.example/"),
+            scheme="http",
+            port=80,
+        ),
+        "",
+    )
+    check(
+        "host-only 项不放行非默认端口",
+        not crawl._within_allowed_domains(
+            "http://a.test:9090/",
+            {"a.test"},
+            scheme="http",
+            port=80,
+        ),
+        "",
+    )
+    check(
+        "未闭合 IPv6 返回空集合而不是抛 ValueError",
+        crawl._allowed_domains("http://[::1") == set(),
+        repr(crawl._allowed_domains("http://[::1")),
+    )
+    check(
+        "IPv6 默认端口判为站内",
+        crawl._within_allowed_domains(
+            "http://[::1]:80/",
+            {"::1"},
+            scheme="http",
+            port=80,
+        ),
+        "",
+    )
+
     # --- sitemap 发现期：子 sitemap 请求数与页面请求数都不许越过 maxPages ---
     state = _state()
     spider = _sitemap_spider(3, state)

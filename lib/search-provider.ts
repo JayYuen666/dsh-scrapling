@@ -38,6 +38,20 @@ export const SEARCH_PROVIDER_ID = "scrapling";
 /** 搜索聚合正文的默认字节预算；可由 searchMaxOutputBytes 热改。 */
 export const DEFAULT_SEARCH_TOTAL_BUDGET_BYTES = 24_000;
 
+/**
+ * 搜索发现调用相对宿主工具超时的提前量（毫秒）。
+ *
+ * 宿主 `tool-web.searchTimeoutMs` 到点会先取消整笔工具调用；sidecar 若用同一个整数值做
+ * 协议超时，Python 侧永远没有机会把 `SEARCH_TIMEOUT` 送回来，模型只会看到一次没有原因
+ * 的取消。提前量让本层先收口成一条带码的错误。
+ */
+export const SEARCH_CALL_TIMEOUT_MARGIN_MS = 5000;
+
+/** 搜索发现调用的协议超时：至少 1 秒，且比宿主预算早 {@link SEARCH_CALL_TIMEOUT_MARGIN_MS}。 */
+export function searchCallTimeoutMs(timeoutMs: number): number {
+  return Math.max(1000, timeoutMs - SEARCH_CALL_TIMEOUT_MARGIN_MS);
+}
+
 /** 发现结果的内存缓存有效期。 */
 export const SEARCH_CACHE_TTL_MS = 300_000;
 
@@ -181,10 +195,13 @@ export interface SearchProviderDeps {
    * auto 每条最多先 fetch 再 render，所以一次 `search` 的最坏 sidecar 调用数为
    * `1 + 2 * renderTopN`。
    *
-   * 整次工具调用的上界不在本层：宿主把同一枚设置（`fetchTimeoutMs`）声明在
-   * `ToolDefinition.timeoutMs` 上，由它负责取消整笔调用。
+   * 整次工具调用的上界不在本层：宿主 `dsh-tool-web` 用 `searchTimeoutMs` 把它声明在
+   * `ToolDefinition.timeoutMs` 上，由超时策略取消整笔调用。部署时必须让那个预算不小于
+   * 本项（`fetchTimeoutMs`），否则 sidecar 还没回包就已经被宿主取消。
    *
-   * 读取器：`fetchTimeoutMs` 是可热改的部署项。
+   * 读取器：`fetchTimeoutMs` 是可热改的部署项。这一枚是**sidecar 的协议上界**，真正发出
+   * 的协议超时会再减 {@link SEARCH_CALL_TIMEOUT_MARGIN_MS}，让 Python 先回
+   * `SEARCH_TIMEOUT` 而不是被宿主直接取消。
    */
   readonly timeoutMs: Reader<number>;
   /**
@@ -363,10 +380,10 @@ async function discover(
   options: DiscoverOptions,
 ): Promise<DiscoveryResult> {
   // 一次操作只取一次快照：下面的 JSON 与协议层超时必须是同一刻的值，边发边取会让
-  // 「timeoutSeconds 说 30 秒、协议层却等 120 秒」这种自相矛盾的回包成为可能。
+  // 「timeoutSeconds 说 25 秒、协议层却等 30 秒」这种自相矛盾的回包成为可能。
   const { maxResults, offset, route, signal, rateLimiter } = options;
   const backend = deps.backend();
-  const timeoutMs = deps.timeoutMs();
+  const timeoutMs = searchCallTimeoutMs(deps.timeoutMs());
   try {
     if (backend === "deepseek") {
       const result = await discoverDeepSeek({ ...deps, rateLimiter }, query, {
@@ -407,7 +424,9 @@ async function discover(
       hits: hitsOf(payload),
       base: endpointOf(deps, reported),
       note: noteOf(payload),
-      truncated: false,
+      // sidecar 的窗口/补页上限只到 Python 那一层；丢掉这个标记会让宿主把「只拿到
+      // 一部分」当成完整结果。非布尔值一律按 false，不把外部回包当可信类型。
+      truncated: payload["truncated"] === true,
     };
   } catch (error: unknown) {
     if (signal?.aborted === true) {

@@ -542,7 +542,7 @@ async function showStatus(flags: FlagMap, deps: CliDeps): Promise<number> {
     repoRoot: deps.repoRoot,
   });
   const state = await readRuntimeState(dataDir);
-  const packs = await packStates(dataDir);
+  const packs = await packStates(dataDir, undefined, deps.repoRoot);
   deps.log(JSON.stringify({ dataDir, profile, runtime, packs, state }, null, 2));
   return 0;
 }
@@ -693,7 +693,7 @@ async function runDoctor(flags: FlagMap, deps: CliDeps): Promise<number> {
   // 「profile 指到别处、那边装好了、默认目录没装」的机器上报 core 未就绪 —— 与
   // `--status` 的判据（`dataDirOverride ?? deps.dataDir`）得出相反的答案。
   const dataDir = patchScalar(snapshot.patchText, "dataDir") ?? deps.dataDir;
-  const packs = await packStates(dataDir);
+  const packs = await packStates(dataDir, undefined, deps.repoRoot);
   const findings = inspectProfile({ mode, expectedPort: given.port, ...snapshot });
   const search = searchDiagnostics(snapshot.patchText, packs.core);
   // 提示只解释现状（含「不可用是预期行为」），不改变退出码；真正的配置错进 findings 判红。

@@ -90,7 +90,7 @@ function describeRaw(raw: unknown): string {
       return text.slice(0, 120);
     }
   } catch {
-    // 循环引用一类不可序列化的形状：落到下面的 String() 兜底。
+    // gates-allow: 循环引用一类不可序列化的形状：落到下面的 String() 兜底。
   }
   return String(raw).slice(0, 120);
 }

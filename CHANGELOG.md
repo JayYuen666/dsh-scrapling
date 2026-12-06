@@ -6,6 +6,82 @@
 标准六类之外的小节（本仓的 `Boundaries` 收各版本的验证范围与能力边界，即哪些平台/档位真跑过、
 哪些只到本地夹具为止）。
 
+## 0.2.3
+
+### alpha.4 宿主适配
+
+本版跟随 dsh `0.2.3-alpha.4` 宿主线，并把纯出站工具登记为远端可调度。
+
+### Added
+
+- **门禁入口与三枚脚本。** `scripts/gates.mjs` 调 `gatesCli()`；`package.json` 增 `check:gates`（`node scripts/gates.mjs run --all`）、`check:close`（`run --close`，另跑 tests 与 lockfile）与 `check:report`（`run --report`，只报不阻塞）。`check` 链改成两段式：`check:pre`（`run --pre`，16 道只要源码的门）排在 `build` 之前；`check:post`（`run --post`，coverage 与 assembly-smoke）排在既有的 `gate:eol`、`check:py` 之后——覆盖率门读的是 `test` 写出的 `coverage/coverage-summary.json`，排在它之前会把「产物旧于源码」判成红。`check:gates`（`run --all`）保留为一次跑全 18 道门的入口。
+- **检查器表。** `typecheckChecks` 为 `presetTsc` × 3（`tsconfig.json` / `tsconfig.client.json` / `tsconfig.build-scripts.json`）加 `presetMypy(PY_LAUNCHER, { exclude: ["_env/"] })`；`lintChecks` 为 `presetOxlint()` + `presetMarkdownlint(markdownlintConfigPath())` + `presetSvglint()` + `presetRuffCheck(PY_LAUNCHER)` + `presetToml(PY_LAUNCHER)`；`formatChecks` 为 `presetOxfmt()` + `presetRuffFormat(PY_LAUNCHER)`。`PY_LAUNCHER = "py-launcher.mjs"` 与 `py` / `check:py` 那几条共用同一份解释器解析规则，不另起一份。
+- **`.gates/baseline.json` 入库，装配证据改为运行时生成。** 前者是 13 道门的棘轮基线（`lint` 不落条目，四道报告门只报不阻塞；本仓逐门为 0）。装配冒烟的证据（真实宿主启动、探针 HTTP 200 且 JSON `ok` 为真、子进程存活）现在由 `node scripts/gates.mjs record --live` 现场取证写进 `.gates/assembly.json`，该路径已进 `.gitignore`、不再入库——证据证明的是「这台机器上的这一次」，提交进来只会让别人继承一份与自己产物无关的读数。CI 不跑这一段：它跑的是 `check:ci`（`check` 去掉末尾 `check:post`），装配证据由本机 `record --live` 现取现写。
+- **`devDependencies` 增 `markdownlint-cli2` 与 `svglint`**（走根 catalog）。
+- **`unchecked` 白名单登记 10 条。** 除九仓通用的 `.gitattributes` / `.gitignore` / `.npmrc` / `LICENSE` / `pnpm-lock.yaml` 外，另加五份 Python 依赖清单（`py/requirements-dev.in`、`py/requirements-dev.txt`、`py/runtime-requirements.in`、`py/runtime-requirements.txt`、`py/documents-requirements.txt`）：它们是 `uv pip compile` 的输入主钉源或哈希钉版产物，pip 的 requirements 语法没有活跃第三方解析器可挂，因此只能锁字节、由生成器负责形状。
+- **Python 门禁的墙钟上限与栈证据。** `py-launcher.mjs` 新增 `--timeout`（默认 1500s，`0` 关闭）：非交互跑法把 Python 放进独立进程组，超时先 SIGTERM、5s 后 SIGKILL，退出码 `124`；主进程退出后若组里仍有 sidecar / 浏览器，2s 后补 SIGKILL。`py/tests/test_bridge.py` 加 20 分钟 `faulthandler` 看门狗（`DSH_TEST_DEADLINE_SECONDS` 覆盖，`0` 或负值关闭），并加 `join_threads` deadline、四组并发线程 daemon 化、`Sidecar.close` 关 stdin 后 terminate/wait/kill 收尾、两处探针 `subprocess.run` 补 `timeout=60`、浏览器 launch 补 `timeout=30_000`。
+
+### Changed
+
+- **发布 workflow 与 CI 同口径。** `publish.yml` 的验证步从完整 `check` 改为 `check:ci` + `node scripts/gates.mjs run --only coverage`：干净检出没有 `.gates/assembly.json`，完整 `check` 会在 assembly-smoke 判「无证据」而挡住发布；覆盖率仍由 coverage 门在打包前把关。
+- **Markdown 首次进 lint 面，存量 2 条清零。** `CHANGELOG.md` 里两条 MD036（用加粗当标题的「**TS 侧**」「**Python 侧**」）改成合法的强调句式，`markdownlint-cli2` 与 oxlint、svglint、ruff 并列在 `lint` 门里。
+- **类型逃逸逐处写理由。** 61 处 `as unknown as` 在同一行注释里补 `type-escape: <理由>`；`type-escapes` 门四类各自计数、各自只降不升，缺理由即红。
+- **静默吞异常的豁免显式化。** 45 处 catch 补 `gates-allow: <理由>`，集中在安装器与解释器探测这类「失败即降级成缺失」的路径；被免掉的命中仍进 `facts`，不再无声放过。
+- **用例体内的自报跳过全部改到配置层，39 处清零。** 这是本轮改动面最广的一处：POSIX 权限位与符号链接语义那批搬到 `test/platform/posix/`（`gate-scripts-symlink` / `installer-posix` / `managed-runtime-posix` / `probe-not-executable` / `py-launcher-posix` / `python-choice-posix`），Windows 解释器布局那批搬到 `test/platform/win32/python-choice-win32.test.ts`。`vitest.config.ts` 用 `excludedTestFiles` 表达门控：`posixPermissionSuiteAvailable()`（来自 `test/platform/posix/env.ts`，win32、root 或 0644 居然可执行的挂载上都为假）决定 POSIX 目录收不收，平台对另一侧同理；三份产物（`host.js` / `client.js` / `bin/dsh-scrapling.mjs`）各自缺失时，对应的 `test/artifacts/<名>-artifact.test.ts` 整文件移出收集面。报告里的 `skipped` 因此恒为 0：不满足前置是「没跑」，不是「跑了并跳过」。
+- **CI 的 Python 前置说明补齐。** `test/global-setup.ts` 的 `setup()` 在收集用例之前 fail-closed 判三件前置——仓内 venv 的解释器、`py/bridge.py`、以及该解释器真跑一次 patchright 拿到的 Chromium 可执行文件，缺任何一件就是零个用例、退出码 1。`ci.yml` 的步骤名与注释随之改为「备 sidecar 解释器与 bridge.py」，并写明浏览器那一件由「装 Chromium」两步负责。
+- **Node.js 下限统一为 `>=24.22.3`。** `engines.node` 从 `^24.22.3 || >=26.13.1` 改为 `>=24.22.3`，两份 README 与生成物口径同步；宿主自身仍按自己的 `engines.node` 决定能否启动。
+- **`environment: 'independent'` 覆盖 A 组 9 枚纯出站工具。** `fetch` / `extract` / `locate` / `links` / `render` / `capture_xhr` / `answer` / `session_fetch` / `session_network` 不再被远端绑定会话的 `ENVIRONMENT_UNSUPPORTED` 挡下；依赖本机 sidecar、浏览器上下文、下载目录与文档文件的 B 组仍保持省略（只在本机执行）。
+- **MCP 客户端钉版抬到 `0.2.3-alpha.4`。** 默认 pin 与放行名单同步，`0.2.3-alpha.3` 仅作为旧 profile 的豁免项保留；两份 README 与第三方声明同步。
+- `engines.dsh`、`@deepseek-ai/dsh-*` peer 与 devDependencies 统一到 `0.2.3-alpha.4`；cordis / schemastery 到 `4.2.0-alpha.3` / `3.20.0-alpha.3`。`host.js` / `client.js` / `bin/dsh-scrapling.mjs` 重建。
+- **Python 测试默认输出改为点号。** 每 25 条一个点，失败仍完整打印；`DSH_TEST_VERBOSE=1` 恢复逐条 PASS。全量输出从约 65 KB 降到约 46 KB，降低 stdout 管道背压的风险。
+
+### Fixed
+
+- **搜索后端统一分页、失败与信任边界。** `search.discover` 的 `offset` 固定为条目偏移：Brave / Serper / SearXNG / DuckDuckGo 按固定页大小换算页号并在页内跳过，Tavily 超出 20 条窗口时回空窗口加 `truncated` / `note`，不再用第 1 页冒充第 N 页；DDG 第二页起先取 `vqd` 再提交表单。所有后端共用 `adapters.static_request`，复用逐跳重定向、跨源凭据剥离与 DNS 钉扎，不再各自直连 `Fetcher`。HTTP 401/403 按后端给出可执行的排查方向，429 读取 `Retry-After`；200 回包里的错误对象、非数组结果与坏形状不再被吞成空结果；结果 URL 只接受无凭据的 http(s)，相对日期不再冒充 ISO-8601。Tavily 改用 `Authorization: Bearer`，请求体不再携带 `api_key`。`search.discover` 也纳入整帧预算（`hits` 可截断）。新增搜索调用相对宿主预算提前 5s 的协议超时，宿主 `tool-web.searchTimeoutMs` 与本插件 `fetchTimeoutMs` 在部署里对齐到 120s。Python 全量 2173 passed，13 个源文件覆盖率 100%；TS 全量 1553 passed，`search-provider.ts` 四项覆盖率 100%。
+- **MCP server 自述版本对齐 `0.2.3`；错误文本改按 `{ code, message }` 结构格式化。** 不再用 `instanceof HarnessError` 判是否带码——测试图或打包副本里的跨模块类身份会让它静默退回 `String(error)`，把 `SEARCH_TIMEOUT` 这类机器可读码丢掉。
+- **浏览器 render / capture / 会话抓取的 `extraHeaders` 也按 CDP 逐跳收放。** 三条路径此前仍走上游 `set_extra_http_headers` 的页面级语义，A→B 跨源 302 时会把 `X-Secret` / `Authorization` 带到 B；现在与下载路径共用同一套 `Fetch.requestPaused` handler，按请求 origin 收放自定义头，并在 handler 内重做 `guard.url_allowed`。会话页复用时会更新同一份拦截状态（含「本次不带自定义头」的清理），无 CDP 或 `page_setup` 失败则关页并失败关闭。真实浏览器探针覆盖 render、session 与「同页第二次不带头」三种路径。
+- **PDF 阅读与下载的边界收紧。** 重定向改为逐跳 `guard.url_allowed` 复核（拒绝私网/`file://`/`ftp://`，兼容 `ALLOWED_HOSTS`），每一跳用 `CURLOPT_RESOLVE` 钉住 guard 刚判过的地址，跨源时丢弃自定义 headers 与 cookies；`headers` 统一走白名单（拒绝 Host / Content-Length / Transfer-Encoding / CRLF 等），URL 错误与成功结果均脱敏。浏览器下载路径改由 CDP `Fetch` 逐跳收放自定义头，并在同一 handler 内重做 SSRF 判定（`Fetch.continueRequest` 会绕过 Playwright 路由）；没有 CDP 时拒绝自定义头而不是静默降级，Scrapling 吞掉 `page_setup` 异常时也会先关页再拒绝落盘。pypdf 解析移入独立进程，`requestTimeoutSeconds` 同时约束下载与解析，超时或取消直接 kill；`scrapling_read_document` 的 `timeoutSeconds` 在工具边界夹到部署值，模型只能下调。页数超限改为读前 N 页并置 `truncated`，空用户密码自动解密，输出预算按 UTF-8 字节计，`MemoryError` / `LimitReachedError` 分别映射为 `RESOURCE_EXHAUSTED` / `PDF_TOO_LARGE`。
+- **取消落在「检查通过之后、资源交付之前」的窗口时，不再泄漏资源或留下未确认产物。** `CancellationToken` 增加 `on_cancel` 清理回调；`crawl.run` 在占位、构造、启动线程与返回前逐段收尾并异步叫停，`session.open` 覆盖注册临界区与关闭墓碑，`document` 不再把 `RequestCancelled` 改写成 `FETCH_FAILED`；`media.download` 的流式/浏览器路径在提交前后检查并删除已提交目标，`session.state_save` 改为临时文件加原子替换，取消时恢复旧状态或删除新文件、清理 `.part` / `.bak`。新增对应回归；`select` 与 `screenshot` 补收尾检查点。
+- **关机预算跟着宿主 grace 走。** `dispose` 的 `shutdown` 帧现在带 `params.graceMs`；bridge 按 `drain 35% / 关爬虫 20% / 关会话 45%` 切分并留 10% 退出余量，默认 5s 下三段分别约 1.58s / 0.90s / 2.03s。此前 `SHUTDOWN_CLOSE_TIMEOUT=10` 大于宿主默认 5s，drain 又独占 5s，默认配置下关会话拿不到预算，最后被宿主强杀。
+- **`_shutdown_all` 成为唯一收尾入口且幂等。** `read_loop` 的 EOF、`shutdown` 帧与 `main` 的 `finally` 走同一条路；`read1` 的 `OSError`、`emit` 的 `BrokenPipe`、`Thread.start` 的 `RuntimeError` 不再跳过关爬虫 / 关会话。
+- **超长残帧后丢弃到下一个换行，避免坏行尾巴被当成新帧。** 宿主 `FrameSplitter` 与 Python 读循环同解；完整超长行仍只丢那一行。帧长判据改为不含分帧换行，与宿主 `line.length` 同边；纯空白的长行不再因为 `strip()` 为空而绕过上限。
+- **`cancel` 应答回报真实是否命中**：未知或已完成的 id 回 `cancelled: false`，不再一律报 `true`。
+- **三条抽取路径补上 `[hidden]` / `input[type=hidden]` 过滤。** Scrapling 0.5 / 0.5.1 的 `_HIDDEN_XPATH` 不覆盖这两个标准隐藏面；markdown 路径不再绕过本仓的 `_sanitized_page`，html/text 同步生效。class 对应的 CSS 隐藏需要解析样式表，不在本轮范围。
+- **markdown 返回 `None` 时不再写成字符串 `"None"`。** `to_payload` 显式报 `EXTRACTION_FAILED`；回归覆盖 `None`、CSS 选择器收窄与 hidden 根节点/祖先。
+- **`maxContentChars` 改为整帧合同。** `select` / `locate` / `links` 的预算现在由 `bridge.handle()` 在最终响应帧上执行，`id` / `ok` / `result` 外壳与标点一起计量；先缩最长字符串，再按 `rawNextCandidates → nextCandidates → links → matches → rows` 从尾部删项并置 `truncated`，仍放不下回 `RESULT_TOO_LARGE`。修掉了旧的「按正文长度估算、属性与 HTML 不计预算、截断标志与实际不符」三类问题。
+- **字段选择器默认相对当前记录。** 以 `/` 或 `//` 开头的文档级 XPath 必须显式写 `selectorType: "xpath-document"`；`.//` / `./` 走相对 XPath。`all: true` 的列表用 `null` 占位保持下标对齐，`all: false` 取首个命中节点而不是首个非空值。
+- **`links` 候选拆成过滤版与原始版。** `nextCandidates` 与主链接列表同规则过滤；`rawNextCandidates` 带 `unfiltered: true` / `autoFollowable: false`，并新增 `nextCandidatesTruncated` / `rawNextCandidatesTruncated`。删掉了候选扫描的硬编码 20 条上限。
+- **错误码与上界。** 选择器/正则语法错误归 `BAD_ARGS`，抓取/存储故障继续 `FETCH_FAILED`；`limit` 上限 10000，`maxContentChars` 收在 128–8 MiB；`_resolve_url` 只吞 URL 解析错误，`page` 没有 `urljoin` 时回退标准库。
+- **超协议成功帧不再静默截断。** 不在整帧预算内的成功响应一旦越过 8 MiB 协议上限，`_fit_frame` 直接回 `FRAME_TOO_LARGE`；只有事件帧允许收缩 `text` 并附截断说明，避免把被砍过的内容伪装成完整结果。
+- **`links` 候选与主列表按同一规范化 URL 对齐。** 过滤版候选先走 `canonicalize_url` + `safe_url_string` 再比主列表成员，并输出规范化 URL；查询参数顺序不同不再把合法候选误过滤。坏 URL 只留在原始候选并标 `autoFollowable: false`；候选识别补齐 `aria-label`、`area[alt]`、`class` 与中文分页词。
+- **`limit` 的边界写进文档。** 它只封顶返回条数，Scrapling 在切片前仍会物化选择器命中；超大 HTML 应先收窄选择器或拆分，`maxContentChars` 不承担解析内存上限。
+- **属性与 HTML 的序列化。** 指定 `attribute` 时缺失属性省略 `value`，`includeHtml` 不再被 `attribute` 短路，`resolveUrls` 同时作用于 `attributes` 里的 URL 属性。
+- **Python 运行时统一到 3.14.10 + Scrapling 0.5.2。** `runtime-manifest.json` 的 macOS arm64 资产、SHA256 与体积同步；托管 venv 与工作区 `_env/.venv` 均已重建并核验。
+
+- **URL 脱敏覆盖畸形 URL、片段与 crawl/错误文本的旁路。** `py/redact.py` 改为结构化兜底：解析失败时只处理 authority 边界，再按 `?`/`#` 与 `&`/`;` 逐段判名；查询/片段参数名支持百分号编码与 `+` 归一，嵌套 `scheme://user:pass@`、协议相对 `//user:pass@`、无 scheme 代理查询、相对路径查询、opaque `mailto:` 代理、C0 控制字符、裸代理与 `;jsessionid=` 路径矩阵参数一并覆盖，并补齐 PHP/Java 会话与 CSRF 参数名。`lib/url-policy.ts` 同步片段 head、编码判名、opaque URI 与路径矩阵策略；`lib/crawl-output.ts` 的 `pageToText` / `rowToText`、`py/crawl.py` 的 page/event/status/feed 行、`py/bridge.py` 与 `py/media.py` 的错误文本都改走同一套脱敏。新增回归后 Python 2119 passed、13 个文件覆盖率 100%，TS 全量用例通过。
+- **Python 测试不再无界等待。** 线程 join、sidecar 关闭、解释器 / CA 探针与浏览器启动都有上限；整轮由 20 分钟看门狗兜底，任何未知阻塞都会打印全部线程栈后退出，而不是把挂起留给人。
+
+#### Tests
+
+- 新增「纯出站工具登记为 independent、读本机路径的六枚仍按本地环境裁决」用例，双向覆盖 15 枚工具名；MCP 契约测试同步 alpha.4 与 alpha.3 豁免线。全量 vitest 通过。
+- **三平台 CI 的测试环境差异收口。** 测试期只把 `*.test` 固定解析到公网地址，避免开发机与 runner 的 DNS 通配差异改变 `guard` 判定；crawl 淘汰用例显式把 `last_read` 设到空闲阈值之前，不再依赖 CI 新机的 `monotonic()` 已超过 300 秒；SearXNG 异常翻译夹具改用 `.test` 端点，不再被 URL policy 提前拦下。
+- **Windows 上的 Python 检查器补两项适配。** `shared 0.3.4` 的 Python 预设以 `[^:]+` 取诊断路径，盘符 `C:` 会让违规样本「退出非零但没有可识别诊断」；`presetToml` 的 `-c` 多行脚本在 cmd 默认 shell 下会被拆坏，表现为空扫描假绿。`scripts/gates.mjs` 对四枚 Python 检查器显式关 shell 并把路径段放宽为贪婪匹配，其余声明仍取自 shared。`py/document.py` 的 `resource` 改按模块名动态导入——Windows 的 typeshed 没有 `RLIMIT_*`，静态 import 会让 mypy 在探针修好之后继续判错。Windows 的 `document.read` 同时改走本模块 `--pdf-worker` 子进程：sidecar 工作线程里 `multiprocessing.spawn` 会重新 import `bridge.py` 并在导入阶段挂住，独立解释器入口保留硬超时与内存上限，POSIX 仍走原来的队列路径。
+
+本轮接入统一的仓库门禁体系。新增 `scripts/gates.mjs` 作为仓内唯一入口，类型检查、lint、格式、依赖环、密钥、静默跳过、静默吞异常、覆盖率、运行期 DDL、相对引用越界、I/O 容错、类型逃逸与装配冒烟统一交给 `@jayyuen66/dsh-plugin-shared/tool/gates` 的引擎，本仓只声明检查器表、豁免面与白名单。本仓是九仓里唯一同时挂着 Python 面检查器的：`presetMypy` 进类型检查、`presetRuffCheck` 与 `presetToml` 进 lint、`presetRuffFormat` 进格式门，四者与 JS 侧共用同一个解释器来源 `py-launcher.mjs`。
+
+- Python 侧补齐字段选择器、整帧预算、候选截断、错误分支与边界用例；`coverage:floor` 的 `--fail-under=100` 在 13 个文件上全绿。
+- TypeScript 侧补齐 `links` 原始候选、渲染与兼容读法；`lib/output.ts` / `lib/tools.ts` 四项覆盖率均为 100%。
+
+### Boundaries
+
+- 搜索六条后端（Tavily / Bing / Brave / Serper / DuckDuckGo / SearXNG）的分页、失败与凭据边界由本地夹具覆盖；Brave、Serper、SearXNG 与 DuckDuckGo 的真实端点与真实 key 未做在线冒烟，Tavily 的 `Authorization: Bearer` 对旧代理的兼容性也未验证。
+- browser profile 的 `searchProvider` 只做了 `dsh --profile browser --dump-config` 合并验证；尚未启动宿主做运行态 `web_search` 回环。
+
+### Docs
+
+- **README 精简。** 删除与设置卡重复的字段清单、内部装配细节与重复的 shared 下限段落；目录（TOC）退役，章节按「它做什么 → 安装 → 验证 → 不提供什么 → 用法/边界 → 设置 → 数据与隐私 → 已知边界 → 开发」收敛。
+- **去重与版本修正。** `scrapling_answer` 在工具段重复出现两次，删去一份；dsh 徽标从 `^0.2.3-alpha.3` 改为 `^0.2.3-alpha.4`；shared 下限升为独立小节并写明 `^0.3.4`。
+
 ## 0.2.2
 
 shared 经 catalog 抬到 `^0.3.3`（两份 README 与第三方声明同步）；开发工具链 catalog 与 CI 同步到当期现量（oxfmt 0.81.0 / oxlint 1.96.0 / vite 8.4.1，pnpm 12.25.1）。
@@ -327,7 +403,7 @@ Python 子命令判据；检查脚本与发布链同步加固。
 
 ### Fixed
 
-**TS 侧**
+#### TS 侧
 
 - **answer**（`lib/answer.ts`）：URL 先过 `escapePageText` 再属性转义，`§page_end§`/`</page>` 边界不再被页面 URL 伪造；AbortError 原样重抛不再包成 ANSWER_FAILED；重复 finish 不再误判失败。
 - **协议**（`lib/jsonl.ts`、`py/bridge.py`）：`FrameSplitter.clear()`、单帧回调异常不再丢同 chunk 后续帧、stop 后摘除 end/error 并挂吞错监听、切行后超长帧即报 FrameError；bridge 的 stdin 改 read1 增量切帧、超长残帧弃缓冲报 BAD_FRAME（与宿主 FrameSplitter 同解）、emit 失败补发 INTERNAL 兜底帧。
@@ -337,7 +413,7 @@ Python 子命令判据；检查脚本与发布链同步加固。
 - **sidecar 稳定性**（`lib/browser-tools.ts`、`lib/tool-params.ts`、`lib/sidecar.ts`）：act/screenshot 的 `timeoutMs` 夹进调用截止，单动作超时不再拆掉整个 sidecar 进程；调用级取消不再传给 spawn。
 - **runtime**（`lib/runtime.ts`、`lib/runtime-remote.ts`、`lib/official-mcp.ts`）：解释器候选先判 isFile、win32 PATH 名与 py-launcher 统一为 `python`、manifest 强校验 sha256/pythonVersion；用 `list()` 区分「作业已不存在」与「读失败」，修安装状态永久 500；补 Windows `Scripts/scrapling-mcp.exe` 入口；CLI 未知旗标不再吞参。
 
-**Python 侧**
+#### Python 侧
 
 - `py/redis_storage.py`：非法端口/IPv6 补方括号，客户端按 (url, timeout) 复用，close 同步清缓存与客户端表。
 - `py/session_page.py`：dialog handler 批次结束即摘；动作校验全部先 isinstance 再白名单。
@@ -426,7 +502,7 @@ Python 子命令判据；检查脚本与发布链同步加固。
 - **浏览器与媒体工具**：`scrapling_session_read`、`scrapling_session_act`、`scrapling_download`、`scrapling_screenshot`；动作与下载有部署级门禁，截图经宿主 attachment 服务。
 - **`mcp` 模式（`integrationMode: mcp`）**：插件在宿主进程内起一个 streamable-http 的 MCP server，默认 `http://127.0.0.1:39217/mcp`（端口走部署项 `mcpPort`），端出与 native **同一份** `ToolDefinition` 表：19 个原始名去掉 `scrapling_answer`，再加 MCP 独有的 `search`。URL 闸门、会话、作业与 adaptive 存储全部复用，检查一致（`allowBrowserActions=false` 就没有 `session_act`）。只绑回环，声明正文超过 1 MiB 判 `413`，非 `/mcp` 路径 `404`；token 只从环境变量 `DSH_SCRAPLING_MCP_TOKEN` 读，不写进 profile；截图以 MCP image content 交出而不是宿主附件。新增运行期依赖 `@modelcontextprotocol/sdk@1.32.2`，它只在真的起 server 时才动态载入，`native` 模式一行都不执行。
 - **`setup --mode` 与 `doctor`**：`dsh-scrapling setup --mode native|mcp|official-mcp [--port N] [--with-auth] [--accept-risk] [--profile 目录] [--apply]` 产出 `dsh-mcp-client` 的条目文本；不带 `--apply` 只打印，带上就写到 `<dataDir>/mcp/<模式>.patch.yml` 并打出路径，profile 本体一个字都不改（宿主没有安全追加 `cordis.patch.yml` 的接口）。`dsh-scrapling doctor --mode <模式> --profile <目录> [--port N]` 读那份 profile 自己写下的 `cordis.patch.yml` 与 `package.json`，逐条点名：同一 `serverName` 两条例目、本插件条目与官方 `stdio` 条目并存、条目类型与模式不符、条目端口与 `--port` 不一致、客户端缺失或钉的不是 `0.2.1-rc.3`/`next`、`officialMcpEnabled` 关着却留着官方条目；一致退 0、有点名退 1、参数不对退 2。`official-mcp` 需要 profile 的开关与命令行的 `--accept-risk` 两处分别表态，缺任一处只打错误码不写文件；官方二进制尚未由 `mcp` 包提供时，它额外打一行说明这条条目起不来。
-- **运行时能力包安装器与 CLI**：`core` 装托管 Python 3.14.9 + Scrapling 0.5，`browser` 装完整 Chromium；`dsh-scrapling setup --status|--feature|--repair|--uninstall|--purge` 是唯一安装入口，设置卡显示包状态并可在有 remote/作业后端时发起安装、修复与取消。
+- **运行时能力包安装器与 CLI**：`core` 装托管 Python 3.14.10 + Scrapling 0.5，`browser` 装完整 Chromium；`dsh-scrapling setup --status|--feature|--repair|--uninstall|--purge` 是唯一安装入口，设置卡显示包状态并可在有 remote/作业后端时发起安装、修复与取消。
 
 ### Fixed
 

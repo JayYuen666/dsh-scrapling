@@ -11,8 +11,8 @@
   <a href="https://www.npmjs.com/package/@jayyuen66/dsh-scrapling"><img src="https://img.shields.io/npm/d18m/@jayyuen66/dsh-scrapling?style=flat-square" alt="npm downloads (total)" /></a>
   <a href="https://github.com/JayYuen666/dsh-scrapling/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/JayYuen666/dsh-scrapling/ci.yml?branch=main&style=flat-square&label=ci" alt="ci" /></a>
   <img src="https://img.shields.io/badge/license-MIT-4c1?style=flat-square" alt="MIT" />
-  <img src="https://img.shields.io/badge/node-%5E24.22.3%7C%7C%3E%3D26.13.1-4c1?style=flat-square&logo=nodedotjs&logoColor=white" alt="node" />
-  <img src="https://img.shields.io/badge/dsh-%5E0.2.3--alpha.3-658EFF?style=flat-square" alt="dsh" />
+  <img src="https://img.shields.io/badge/node-%3E%3D24.22.3-4c1?style=flat-square&logo=nodedotjs&logoColor=white" alt="node" />
+  <img src="https://img.shields.io/badge/dsh-%5E0.2.3--alpha.4-658EFF?style=flat-square" alt="dsh" />
   <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/powered_by_dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white" alt="powered by dsh" /></a>
 </p>
 
@@ -24,26 +24,6 @@
 </p>
 
 **[dsh](https://github.com/deepseek-ai/deepseek-harness) 的网页抓取扩展：把 [Scrapling](https://github.com/D4Vinci/Scrapling) 变成智能体工具——JS 渲染、带自愈选择器的 CSS/XPath 抽取、带登录态的会话、后台爬虫与页面问答。解释器与浏览器引擎由你提供；其余一切跑在一个常驻 Python 进程里。**
-
-## 目录
-
-- [它做什么](#它做什么)
-- [安装](#安装)
-- [能力包（macOS arm64）](#能力包macos-arm64)
-- [验证装好了](#验证装好了)
-- [它不提供什么](#它不提供什么)
-- [在 dsh 里启用](#在-dsh-里启用)
-- [工具面](#工具面)
-- [接管内置的 fetch 与 search](#接管内置的-fetch-与-search)
-- [MCP 模式](#mcp-模式)
-- [设置](#设置)
-- [代理](#代理)
-- [安全](#安全)
-- [数据与隐私](#数据与隐私)
-- [已知边界](#已知边界)
-- [开发](#开发)
-- [反馈](#反馈)
-- [许可](#许可)
 
 ## 它做什么
 
@@ -73,8 +53,8 @@ dsh plugin --profile web add @jayyuen66/dsh-scrapling
 
 卸载用 `dsh plugin --profile web remove @jayyuen66/dsh-scrapling`。包在公共 npm registry 上，安装不需要凭据，也不需要 scoped-registry 配置。
 
-- **需要 Node.js `^24.22.3 || >=26.13.1`。** 这条声明的是宿主地板，不是 Node 22.18 的类型剥离线：`0.2.3` 的宿主就声明这个范围（Node 25 不在其中），低于它的宿主根本起不来。
-- **需要宿主 `dsh` 在 `0.2.3-alpha.3` 这条线上。** 宿主真正读的是 `engines.dsh`（`^0.2.3-alpha.3`），且它单独决定；更新版本线的宿主会被拒，需要显式风险授权 `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`。支持窗口是滚动的，这一句里的版本号不是长期承诺。
+- **需要 Node.js `>=24.22.3`。** 这条声明的是本包统一的发布下限，不是 Node 22.18 的类型剥离线；宿主能否启动仍由宿主自己的 `engines.node` 决定。
+- **需要宿主 `dsh` 在 `0.2.3-alpha.4` 这条线上。** 宿主真正读的是 `engines.dsh`（`^0.2.3-alpha.4`），且它单独决定；更新版本线的宿主会被拒，需要显式风险授权 `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`。支持窗口是滚动的，这一句里的版本号不是长期承诺。
 - **需要 Python 3.14+ 且装了 Scrapling**——由 `pythonBin` 指定，或按固定链找到（macOS arm64 的托管 venv → 源码检出的仓内 `_env/.venv` → `PATH` 上的 `python3`/`python`）。选中的是哪一支，装载时会打进日志；缺 Scrapling 时报错里带着可照抄的安装行：
 
 ```sh
@@ -87,9 +67,12 @@ python -m patchright install chromium
 - **不用安装器，浏览器引擎就归你管。** 可选 CLI 能装好 macOS arm64 的经验证组合；插件装载时什么都不下载。没有浏览器时它只是不注册依赖浏览器的工具。
 - **`dependencies` 下没有任何 `@deepseek-ai/*`。** 消费 profile 以 `nodeLinker: hoisted` 加 `autoInstallPeers: false` 安装，宿主包在那里会物化成真正的第二份副本，模块级状态与运行中的宿主分家。产物运行期要用的宿主包一律是必需 peer 并保持外部化；`test/publish-manifest.test.ts` 断言没有宿主包正文被打进产物。
 - **产物是 ESM-only 且不入库**——`prepack` 重建，发出去的字节永远是当前源码的产物。
-- 若你的 profile 用 pnpm `overrides` 钉了 `@jayyuen66/dsh-plugin-shared`，钉的版本不得低于本包声明的下限：低一档会装出一份缺名字的副本，宿主启动时报 `N entries did not activate` 加 `does not provide an export named ...`——装得上、永不加载。
 
-- bundle 顺序也会决定这件事：alpha.3 起，多个 bundle 插入同名 `dsh-plugin-shared` 行时，由 `dsh.profile.bundles` 里最靠前且声明该依赖的 bundle 决定加载哪份。请让最终拿到的那份不低于本包声明的版本；混装新旧插件时先统一升级。 本版起的客户端样式表（`meta.stylesheets`）、`ProgressBar` 与保存回路的 `useInvalidFields.clear({ guard })` 需要 shared `0.3.3` 或更晚；`^0.3.1` / `^0.3.2` 的范围只为兼容旧插件，发布与单仓 CI 请以 `0.3.3` 作为实际下限。
+### shared 的版本下限
+
+本包声明 `^0.3.4`。profile 用 pnpm `overrides` 钉得更低时，会装到一份缺少运行期所导入名字的副本，宿主启动时报 `N entries did not activate` 加 `does not provide an export named ...`——装得上、永不加载，而单仓 CI 看不见这一类。
+
+bundle 顺序也会决定这件事：多个 bundle 插入同名 `dsh-plugin-shared` 行时，由 `dsh.profile.bundles` 里最靠前且声明该依赖的 bundle 决定加载哪份。请让最终拿到的那份不低于本包声明的版本；混装新旧插件时先统一升级。本版起的客户端样式表（`meta.stylesheets`）、`ProgressBar` 与保存回路的 `useInvalidFields.clear({ guard })` 需要 `0.3.4` 或更晚，`scripts/gates.mjs` 用的 `./tool/gates` 也不在 `0.3.3` 里。
 
 ## 能力包（macOS arm64）
 
@@ -101,11 +84,11 @@ dsh-scrapling setup --feature browser --apply
 dsh-scrapling setup --status
 ```
 
-- `core` 装托管 Python 3.14.9、Scrapling 0.5.2 与钉版 wheel；`browser` 加完整 Chromium 构建。`search`、`media`、`documents`、`mcp` 与 `adaptive-redis` 都长在 `core` 的 venv 上：`documents` 加钉版 pypdf 7.2.0，`mcp` 带 `official-mcp` 模式要用的官方 `scrapling-mcp`，`adaptive-redis` 带 `redis` 客户端。设置卡把每个包报成 `ready` / `missing` / `corrupt` / `installing`，并能以后台作业发起同样的安装 / 修复 / 取消。
+- `core` 装托管 Python 3.14.10、Scrapling 0.5.2 与钉版 wheel；`browser` 加完整 Chromium 构建。`search`、`media`、`documents`、`mcp` 与 `adaptive-redis` 都长在 `core` 的 venv 上：`documents` 加钉版 pypdf 7.2.0，`mcp` 带 `official-mcp` 模式要用的官方 `scrapling-mcp`，`adaptive-redis` 带 `redis` 客户端。设置卡把每个包报成 `ready` / `missing` / `corrupt` / `installing`，并能以后台作业发起同样的安装 / 修复 / 取消。
 - `--feature` 默认是干跑；`--apply` 才落笔。`--repair` 原地重装、不动用户数据；`--uninstall <pack> [--purge]` 移除运行时文件。
 - **从旧版插件升级后先修复 `core` 包**（`dsh-scrapling setup --feature core --repair --apply`）：已有 venv 会保留建它时的 Scrapling 版本，而包状态只检查解释器在不在。
 - `--offline <dir>` 全程离线安装（Python 归档 + 带哈希钉版的 `wheels/` 目录）；缺资产报 `INSTALL_OFFLINE_ASSETS`，不会悄悄上线。`setup --status --profile <dir>` 读该 profile 的 `pythonBin` / `dataDir` 并按那个目录报包状态。
-- 只有 **macOS arm64** 验证过。Windows、Linux 与 macOS x64 是 blocked：每个包都报 `blocked`，安装器拒绝猜测资产路径。
+- 只有 **macOS arm64** 自带托管解释器。Windows 在插件层已支持，回落到 PATH 上的解释器，托管包待 CI 验证；Linux 与 macOS x64 仍是 blocked：每个包都报 `blocked`，安装器拒绝猜测资产路径。
 
 ## 验证装好了
 
@@ -146,7 +129,7 @@ dsh-scrapling setup --status
 | `scrapling_session_read` | 浏览器会话当前页的 DOM 文本或 AI 模式 ARIA 快照 | 是 | 串行 |
 | `scrapling_session_act` | 会话页上的结构化动作，含选择器/坐标拖放（部署门禁） | 是 | 串行 |
 | `scrapling_download` | 字节下载进 `dataDir/downloads`（部署门禁） | 否 | 并发 |
-| `scrapling_read_document` | 可选 pypdf 的流式 PDF 文本 | 否 | 并发；默认 20 MiB / 200 页 / 200000 字符 |
+| `scrapling_read_document` | 可选 pypdf 的流式 PDF 文本 | 否 | 并发；默认 20 MiB / 前 200 页（超出截断）/ 200000 UTF-8 字节 |
 | `scrapling_screenshot` | PNG/JPEG 截图交宿主 attachment 服务 | 是 | 串行 |
 | `scrapling_crawl` | Scrapling Spider 框架（`content` / `sitemap` / `feed` / `shopify`），跑成作业 | 否 | 串行 |
 | `scrapling_answer` | 任意抓取路径加 `ctx.llm` | `render: true` 时要 | 串行 |
@@ -158,6 +141,15 @@ dsh-scrapling setup --status
 - **配额。** 最多 8 个打开的会话（其中浏览器会话 3 个）、2 只爬虫在飞、逐页正文按 `*MaxOutputChars` 截顶、协议帧 8 MB、排队帧 16 条。到顶报的是具体错误码（`SESSION_LIMIT` / `CRAWL_BUSY` / `BAD_FRAME`），模型可以据此退避。
 - **`scrapling_crawl` 立即返回作业 id。** `job_list` 看进度、`job_output` 读输出、`job_kill` 叫停；profile 没有作业注册表时它根本不注册。爬虫有墙钟上限（`crawlMaxRuntimeSeconds`）且绝不离开起始域。
 - **`scrapling_answer` 先抓页面，再把正文与问题交给模型**，返回结论而不是整页。默认跟随当前会话已在用的模型；要分开路由就钉 `answerProvider` / `answerModel`。宿主提供模型目录且目录非空而不含所钉路由时，调用当场被拒并报 `ANSWER_MODEL_UNKNOWN` 点名 provider/model；目录为空、取不到或抛错都不拦请求。页面正文是**不可信输入**——提示词把它明确框成数据，但那道防线在提示词层：降低风险，不是消除。
+
+### 抽取与预算契约
+
+- `scrapling_extract` / `scrapling_locate` / `scrapling_links` 的 `maxContentChars` 计的是**整个 sidecar 响应帧**（`id` / `ok` / `result` 外壳与标点都算），范围 128–8 MiB；超预算时先缩最长字符串，再按 `rawNextCandidates → nextCandidates → links → matches → rows → hits` 从尾部删项并置 `truncated`；仍放不下回 `RESULT_TOO_LARGE`。同一道整帧预算也覆盖 `search.discover`（按默认预算；MCP 搜索调用没有单独的 `maxContentChars`）。
+- 字段表的子选择器默认**相对当前记录**；`/`、`//` 开头的文档级 XPath 必须显式写 `selectorType: "xpath-document"`，`.//` / `./` 走相对 XPath；`all: true` 的列表用 `null` 占位保持下标对齐。
+- `links` 的 `nextCandidates` 与主链接列表同规则过滤；`rawNextCandidates` 是页面里所有看起来像分页的链接，带 `unfiltered: true` / `autoFollowable: false`，不能直接自动跟随。过滤版与原始版各有独立的 `*Truncated` 标志。原因覆盖 `rel=next`、`aria-label`、`area[alt]`、`class`、中文分页词与 URL 形态。
+- `limit` 只封顶返回条数，不是选择器引擎的工作量上限：Scrapling 在切片前就会物化命中集合。超大 HTML 应先收窄选择器或拆分后再调用；`maxContentChars` 管的是响应帧，不是解析内存。
+- 选择器/正则语法错误归 `BAD_ARGS`；抓取或存储失败仍是 `FETCH_FAILED`（adaptive 存储失败会降级并带 notice）。
+- 这三种方法之外的成功响应一旦超过 8 MiB 协议帧，直接回 `FRAME_TOO_LARGE`，绝不静默截成 `ok: true`；事件帧只允许缩自己的 `text` 并加显式截断说明。
 
 ### 浏览器会话、ARIA 与拖放
 
@@ -190,7 +182,7 @@ dsh-scrapling setup --status
 - **sidecar 起不来时，内置 `web_fetch` 报 `WEB_PROVIDER_CONFIGURED_UNAVAILABLE`**，而不是悄悄退回纯 HTTP；日后卸掉插件却留着那一行，内置工具报 `WEB_PROVIDER_CONFIGURED_MISSING`——要回去把 `fetchProvider` / `searchProvider` 一并撤掉。
 - **fetch provider 会真正执行输出预算**，失败保留 sidecar 的错误码前缀（`URL_BLOCKED`、`SIDECAR_TIMEOUT`、`SIDECAR_UNAVAILABLE`），策略拒绝、进程崩溃与超时可以区分。
 
-搜索拆成两半：**发现**走 `searchBackend`（Tavily、Bing HTML、Brave、Serper、DuckDuckGo HTML、SearXNG，或经可选 `ctx.deepseekAuth` 走 DeepSeek 直连 Search API）；**读取**仍是本插件的——前 `searchRenderTopN` 条结果按 `webFetchStrategy` 抓回正文。`auto` 保持 Tavily → SearXNG → 显式放行的公共引擎顺序。来源 URL 在引用前先归一化（去 fragment 与跟踪参数）并去重，发现结果在内存缓存 300 秒、至多 128 条（缓存键不含 key 值），每条要返回的 URL 都过与抓取同一个闸门；读不到正文的那条单独跳过。
+搜索拆成两半：**发现**走 `searchBackend`（Tavily、Bing HTML、Brave、Serper、DuckDuckGo HTML、SearXNG，或经可选 `ctx.deepseekAuth` 走 DeepSeek 直连 Search API）；**读取**仍是本插件的——前 `searchRenderTopN` 条结果按 `webFetchStrategy` 抓回正文。`offset` 始终是条目偏移：固定页大小的后端按整页取回再在页内跳过；窗口补不满时置 `truncated`，能说明原因的后端再附 `note`，而不是拿错页冒充。`auto` 保持 Tavily → SearXNG → 显式放行的公共引擎顺序。来源 URL 在引用前先归一化（去 fragment 与跟踪参数）并去重，发现结果在内存缓存 300 秒、至多 128 条（缓存键不含 key 值），每条要返回的 URL 都过与抓取同一个闸门；读不到正文的那条单独跳过。
 
 ## MCP 模式
 
@@ -208,10 +200,10 @@ dsh-scrapling setup --status
 
 - **`mcp` 模式**的 server 跑在插件自己的宿主进程里、调同一个 sidecar——URL 闸门、会话、作业与 adaptive 存储与原生工具同一套。端点 `http://127.0.0.1:<mcpPort>/mcp`（默认 `39217`），只绑回环；声明体积超 1 MiB 得 `413`，其余路径 `404`。鉴权：设 `DSH_SCRAPLING_MCP_TOKEN` 后每个请求必须带 `Authorization: Bearer <token>`；token 只从环境读。工具就是原生注册的那批 `ToolDefinition`；`scrapling_answer` 不外供（外部客户端没有会话模型），`search` 工具只存在于这个面上。MCP 裸名去掉 `scrapling_` 前缀（`mcp__scrapling__fetch`，依此类推）。
 - **宿主有 `mcpManager` 时**（`web-app` 与 `sdk-app` 组合包挂载）插件装载即注册 server：不需要装 `dsh-mcp-client`、也不需要 profile 条目。升级后仍留着手工条目的，改用动态注册时要把它删掉——否则 manager 拒收重名的 server。
-- **手工接入（CLI/headless）** 需要 `@deepseek-ai/dsh-mcp-client` 钉与宿主逐字同版的构建（默认 `0.2.3-alpha.3`；被豁免的旧宿主用 `0.2.2-rc.5` / `0.2.2-rc.1`，`next` 跟 beta 线）：
+- **手工接入（CLI/headless）** 需要 `@deepseek-ai/dsh-mcp-client` 钉与宿主逐字同版的构建（默认 `0.2.3-alpha.4`；被豁免的旧宿主用 `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1`，`next` 跟 beta 线）：
 
 ```bash
-dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.2.3-alpha.3
+dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.2.3-alpha.4
 ```
 
 ```yaml
@@ -265,7 +257,10 @@ dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.2.3-alpha.3
 | `tavilyApiEndpoint` / `bingEndpoint` / `duckduckgoEndpoint` / `deepseekSearchEndpoint` | 各家默认 | 发现层端点，测试或代理可覆盖；仅 HTTPS |
 | `searchRenderTopN` | `3` | 搜索结果里真正按 `webFetchStrategy` 抓回正文的前几条（`0` = 只给链接列表） |
 | `allowBrowserActions` / `allowFileDownloads` / `downloadMaxBytes` | `false` / `false` / `10485760` | 结构化动作与持久下载的部署级门禁，加单次下载字节上限。两道门默认关，且关着时工具不注册给模型 |
-| `documentMaxBytes` / `documentMaxPages` | `20971520` / `200` | PDF 读取的硬上限。模型参数只能往下收 |
+| `screenshotMaxBytes` | `6291456` | 单张截图的原始字节上限。base64 是原始字节的 4/3，6 MiB 是加上 JSON 外壳后仍能放进宿主 8 MiB 帧的最大档 |
+| `documentMaxBytes` / `documentMaxPages` | `20971520` / `200` | PDF 读取的硬上限。页数超限只读前 N 页并截断。模型参数只能往下收 |
+
+单次读取的输出上限在设置卡上：`documentMaxOutputChars`（UTF-8 字节，默认 `200000`），不是部署级旋钮。
 
 ## 代理
 
@@ -295,7 +290,8 @@ dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.2.3-alpha.3
 
 ## 安全
 
-- **SSRF。** Scrapling 本身没有 SSRF 防护；本包在宿主侧加了一道 URL 策略——协议白名单、拒绝带凭据的 URL、长度上限、DNS 全量应答集的公网地址判定、IPv4-mapped 与 NAT64 地址按内嵌 IPv4 重判——并在 Python 侧再判一遍。**判的就是发出去的**：闸门按 WHATWG 归一后的形式判定，sidecar 转发的就是同一个串。模型交来的一切「要抓的地址」都过这道闸，覆盖每个工具与 `web_fetch` provider，判否抛 `URL_BLOCKED` 且请求根本不进管道；`web_search` provider 对要返回的 URL 跑同一道闸。浏览器侧守卫覆盖导航、子资源、XHR 与 WebSocket 握手。已知缺口如实列出：连接钉扎不可用（存在 TOCTOU 窗口，由 curl_cffi 安全重定向与 Python 路由处理器缓解）、两个标准 NAT64 前缀之外的要经 `nat64Prefixes` 声明、无端口白名单（与 dsh 自带 provider 一致）、WebSocket 覆盖取决于 Playwright 版本（以握手能力里的 `websocketGuard` 如实上报，不静默降级）。
+- **SSRF。** Scrapling 本身没有 SSRF 防护；本包在宿主侧加了一道 URL 策略——协议白名单、拒绝带凭据的 URL、长度上限、DNS 全量应答集的公网地址判定、IPv4-mapped 与 NAT64 地址按内嵌 IPv4 重判——并在 Python 侧再判一遍。**判的就是发出去的**：闸门按 WHATWG 归一后的形式判定，sidecar 转发的就是同一个串。模型交来的一切「要抓的地址」都过这道闸，覆盖每个工具与 `web_fetch` provider，判否抛 `URL_BLOCKED` 且请求根本不进管道；`web_search` provider 对要返回的 URL 跑同一道闸。浏览器侧守卫覆盖导航、子资源、XHR 与 WebSocket 握手。已知缺口如实列出：文件下载、静态 `scrapling_fetch` 与 `scrapling_crawl` 背后的 Spider 会话都用 `CURLOPT_RESOLVE` 钉扎 guard 刚判过的地址；它们的重定向改为手动逐跳，每一跳都复核地址并跨源剥离凭据。async Playwright 页被显式 fail-closed 拒绝：同步守卫遇到返回 awaitable 的 `route` / `route_web_socket` / `new_cdp_session` 会直接拒绝，而不是带着一条从未装上的路由继续跑。标准 `64:ff9b::/96` 之外的 NAT64 前缀要经 `nat64Prefixes` 声明（RFC 8215 本地用途 `/48` 默认整体判拒，只有显式更具体的 `/96` 才归约）、无端口白名单（与 dsh 自带 provider 一致）、WebSocket 覆盖取决于 Playwright 版本：握手能力里报 `websocketGuard`，运行时装不上 `route_web_socket` 就拒绝整条浏览器路径。
+- **浏览器自定义请求头按 origin 收放。** `scrapling_render` / `scrapling_capture_xhr` / `scrapling_session_fetch` 的 `extraHeaders` 由 CDP `Fetch` 逐跳过滤：同源请求保留，跨源重定向收走；会话页复用时不会把上一轮的头留给下一次请求。同一层 CDP 过滤器还对每一跳执行 URL 判定；Service Worker 被禁用，拿不到这套守卫的 popup 直接关闭，而不是只留第一跳的路由检查。没有 CDP 或安全回调装不上时拒绝整条浏览器路径（失败关闭），不静默降级。
 - **模型输入换不来代码执行。** `page_action`、`page_setup`、`selector_config`、`proxy`、`executablePath` 绝不出现在任何工具 schema，浏览器侧网络守卫由插件代码安装。
 - **写动词默认关。** `allowWriteMethods` 关着时，`method` 与 `body` 不在 `scrapling_fetch` 的参数面上，sidecar 独立硬拒非 GET 报 `WRITE_DISABLED`——两道判断互不依赖。闸门管的是**去哪**，不管**到了之后干什么**；确要提交数据再开。
 - **防提示注入的清洗无条件执行**于三条抽取路径；没有模型可见的开关。
@@ -305,7 +301,7 @@ dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.2.3-alpha.3
 | 方面 | 内容 |
 | --- | --- |
 | 落盘 | sidecar 工作目录（`dataDir`，默认 `~/.dsh-scrapling`）下：`adaptive` 指纹库（默认 SQLite；`adaptiveStorage: redis` 时改存 `redisUrl` 那台 Redis）、`downloads/`、`setup` 装的托管运行时、`setup --mode … --apply` 写的 MCP 条目。爬虫断点只在 `crawlCheckpointDir` 设了才落；登录态文件在 `sessionStateDir`；截图交宿主 attachment 服务 |
-| 网络 | 抓取去模型给的 URL，按配置走代理。检索查询发给 `searchBackend` 选中的那一个后端——Tavily（`api.tavily.com`，key 在请求体）、Bing（`www.bing.com`，无 key）、Brave（`api.search.brave.com`，`X-Subscription-Token`）、Serper（`google.serper.dev`，`X-API-KEY`）、DuckDuckGo（`html.duckduckgo.com`，无 key）、`searxngEndpoint` 指的 SearXNG 实例、或 `deepseekSearchEndpoint` 的 DeepSeek 直连 Search API。一个后端只拿到它自己的凭据加查询串；key 不进日志。`scrapling_answer` 把页面正文与问题经宿主 `llm` 服务送出——路由到的模型是远端时，这些内容就离开了本机 |
+| 网络 | 抓取去模型给的 URL，按配置走代理。检索查询发给 `searchBackend` 选中的那一个后端——Tavily（`api.tavily.com`，`Authorization: Bearer`）、Bing（`www.bing.com`，无 key）、Brave（`api.search.brave.com`，`X-Subscription-Token`）、Serper（`google.serper.dev`，`X-API-KEY`）、DuckDuckGo（`html.duckduckgo.com`，无 key）、`searxngEndpoint` 指的 SearXNG 实例、或 `deepseekSearchEndpoint` 的 DeepSeek 直连 Search API。一个后端只拿到它自己的凭据加查询串；key 不进日志。`scrapling_answer` 把页面正文与问题经宿主 `llm` 服务送出——路由到的模型是远端时，这些内容就离开了本机 |
 | 日志 | 选中的解释器、探测到的能力、代理摘要（`scheme://host:port` 加命中的那一档——绝无凭据） |
 | 内存 | 会话、cookie 与网络历史住在 sidecar 进程里，随进程消失 |
 | 遥测 | 无 |
@@ -332,14 +328,22 @@ dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.2.3-alpha.3
 
 ```sh
 pnpm install
-pnpm run check     # typecheck → lint → client 构建 → host 构建 → 测试 → EOL 门 → 格式，最后跑 Python 链
+pnpm run check     # check:pre（门禁，只要源码）→ client 构建 → host 构建 → 测试 → EOL 门，然后跑 Python 链，最后 check:post（覆盖率、装配）
+pnpm run check:ci  # 同一条链去掉末尾 check:post —— CI 跑的就是这条；装配证据要真起宿主（721M），由本地 record --live 现取现写
 pnpm run test:py   # Python sidecar 端到端检查
 ```
 
+- **三件前置缺一件，套件就不跑，并点名缺的是谁。** `test/global-setup.ts` 在收集任何用例之前判：仓内 `_env/.venv` 的解释器、`py/bridge.py`、以及同一支解释器经 `patchright` 报出的 Chromium 可执行文件（软链在、目标缺同样算缺）。缺任何一件整套件退出码 1、零个用例——全仓用例体内没有任何自报跳过。伞根跑 `pnpm py:setup` 只建 venv，**不装**浏览器，所以只跑过它的机器还要补一条：
+
+```sh
+node py-launcher.mjs -m patchright install chromium
+```
+
 - **Python 半边与 TypeScript 半边同规格门禁。** `check` 末段是 `check:py`：解释器播报、面数核对、依赖一致性、ruff check/format、mypy、bandit（收全部 severity），以及只量**随包发布模块**的覆盖率地板。
+- **Python 套件有墙钟上限，所有 Python 命令都能单独设上限。** `py/tests/test_bridge.py` 装了 20 分钟的 `faulthandler` 看门狗（`DSH_TEST_DEADLINE_SECONDS` 可覆盖，`0` 关闭），到点打印全部线程栈并退出，不把挂起留给人。`py-launcher.mjs` 对所有 Python 命令默认 25 分钟，超时连整个进程组一起收掉并以 `124` 退出；`--timeout=<秒>` 可覆盖（`0` 关闭）。测试输出默认点号加完整失败详情，`DSH_TEST_VERBOSE=1` 恢复逐条 PASS。
 - **Python 3.14 地板是写在多处的一个事实：** 两份 README、ruff target、mypy target、`py/bridge.py` 的运行时硬闸（在任何 Scrapling import 之前退出——stdout 只能是协议帧），再加 CI 的 `python-version` 钉版。
 - 源码是 TypeScript。`host.js` 与 `client.js` 是**构建产物**且刻意是 `.js`：Node 不肯为 `node_modules` 里的包剥离类型，而 dsh 恰恰从那里装载插件。
-- **构建编排在 shared 的四个切面里；本仓只留三份薄脚本。** 三份产物（`host.js`、`client.js`、`bin/dsh-scrapling.mjs`）都**不入库**；`test/artifact-freshness.test.ts` 对存在的产物逐字节比对、缺失时显式跳过。
+- **构建编排在 shared 的四个切面里；本仓只留三份薄脚本。** 三份产物（`host.js`、`client.js`、`bin/dsh-scrapling.mjs`）都**不入库**；产物存在时由 `test/artifacts/*-artifact.test.ts` 逐字节比对，缺席时由 `vitest.config.ts` 把该文件移出收集面（用例正文不自报跳过）。同一个文件也判平台分工：`test/platform/posix/**` 只在可执行位、权限位与 POSIX rename 语义真成立的地方被收集，`test/platform/win32/**` 只在 Windows 上被收集——各自把对方的目录移出收集面，而不是在用例体内跳过。
 - `host.js` 让 shared 保持**外部化**；`bin/dsh-scrapling.mjs` 反向把全部依赖内联（CLI 必须自包含），并带一条结构化断言：没有 `@deepseek-ai/*` 包被打进去。
 - 钉发布形状的门禁：`test/publish-manifest.test.ts` 与 `test/readme-parity.test.ts`（两份 README 点名每个工具与每个部署级旋钮、章节结构同步，且详情文档引用的每张图都存在）。
 - 发布走 [`.github/workflows/publish.yml`](./.github/workflows/publish.yml)（手动触发，OIDC trusted publishing 加 `--provenance`）。

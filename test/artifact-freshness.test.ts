@@ -1,60 +1,17 @@
-// test/artifact-freshness.test.ts —— 三张产物**不入库**；磁盘上若存在，必须等于当前源码的内存构建。
+// test/artifact-freshness.test.ts —— client.js 的 ModuleLoader 外壳与外部化清单。
 //
-// host.js / client.js / bin/dsh-scrapling.mjs 都由构建链生成（`build:client` 出 client.js，
-// `build` 出 host.js 与 bin；`prepack` 跑的就是这两条），且都在 .gitignore 里。判据因此是条件式的：
-// 文件不存在是干净检出的正常态（构建链会先把它建出来），存在就必须是这一次源码的构建结果 ——
-// 「改了源码忘了重建、然后本地验证跑的是上一版字节」是这条门唯一要拦的形态。
+// 三张产物（host.js / client.js / bin/dsh-scrapling.mjs）**不入库**，它们的逐字节比对
+// 拆到 test/artifacts/ 下；本文件只留「产物文本交给宿主后是什么形状」这一面，
+// 每次都在内存里现构，不依赖磁盘上有没有产物。
 //
 // 比整份文本而不是长度：region 路径折叠回退时字节会变，长度未必变。
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { buildClient, CLIENT_EXTERNALS } from "../build-client.mjs";
-import { buildCli } from "../build-cli.mjs";
-import { buildHost } from "../build-host.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
-
-/**
- * 两边一致时交回 null，不一致时交回一句点名的诊断。
- *
- * 判据本身是整份文本相等；诊断里带第一处不同的行号，是为了失败信息可读 —— 直接比两份
- * 十几万字符的字符串会灌一屏 diff。
- *
- * @param generated - 内存构建的全文
- * @param committed - 磁盘上那一份的全文
- * @param file - 产物路径（只进诊断文本）
- * @returns 诊断字符串，或 null
- */
-function artifactDrift(generated: string, committed: string, file: string): string | null {
-  if (generated === committed) {
-    return null;
-  }
-  const generatedLines = generated.split("\n");
-  const differing = committed
-    .split("\n")
-    .findIndex((text, index) => text !== generatedLines[index]);
-  return `${file} 从第 ${String(differing + 1)} 行起与当前源码的构建结果不同：跑 \`npm run build\` 重建后再验`;
-}
-
-const ARTIFACTS: readonly { file: string; build: () => Promise<string> }[] = [
-  { file: "host.js", build: buildHost },
-  { file: "client.js", build: buildClient },
-  { file: path.join("bin", "dsh-scrapling.mjs"), build: buildCli },
-];
-
-describe.each(ARTIFACTS)("$file 与当前源码同步", ({ file, build }) => {
-  const target = path.join(root, file);
-  // 不入库的产物在干净检出里本来就不存在。用 skipIf 显式落成 skipped，而不是让一条空断言
-  // 通过：「没验」与「验过且干净」必须是两种不同的读数。
-
-  it.skipIf(!existsSync(target))("存在时与内存构建逐字节一致", async () => {
-    const generated = await build();
-
-    expect(artifactDrift(generated, readFileSync(target, "utf8"), file)).toBeNull();
-  });
-});
 
 interface LoadedModule {
   readonly id: string;

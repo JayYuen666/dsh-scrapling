@@ -4,81 +4,30 @@
 // resolvePythonBin、测试侧的 LOCAL_PYTHON。任何一处单独改了 venv 布局而其余没跟上，
 // 门禁跑的解释器就不是插件真拉起的那支。
 
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, describe, expect, it } from "vitest";
 import { resolvePythonBin } from "../host.ts";
+import {
+  cleanupCreated,
+  PATH_PYTHON,
+  REPO,
+  run,
+  tempDir,
+  VENV_DIR,
+  VENV_EXE,
+  venvRoot,
+  WHICH_PREFIX,
+} from "./py-launcher-harness.ts";
 import { LOCAL_PYTHON } from "./python-bin.ts";
 
-const LAUNCHER = path.resolve(import.meta.dirname, "..", "py-launcher.mjs");
-const REPO = path.resolve(import.meta.dirname, "..");
-const WINDOWS = process.platform === "win32";
-const VENV_DIR = WINDOWS ? "Scripts" : "bin";
-const VENV_EXE = WINDOWS ? "python.exe" : "python";
-const PATH_PYTHON = WINDOWS ? "python" : "python3";
-/** `--which` 那一行的前缀，启动器在 `whichLine` 里拼的是同一段话。 */
-const WHICH_PREFIX = "[py] 解释器：";
-
-const created: string[] = [];
-
-interface RunResult {
-  status: number;
-  stdout: string;
-  stderr: string;
-}
-
-function tempDir(): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "dsh-py-launcher-"));
-  created.push(dir);
-  return dir;
-}
-
-function venvRoot(): string {
-  const root = tempDir();
-  const bin = path.join(root, "_env", ".venv", VENV_DIR);
-  mkdirSync(bin, { recursive: true });
-  const exe = path.join(bin, VENV_EXE);
-  writeFileSync(exe, "");
-  if (!WINDOWS) {
-    chmodSync(exe, 0o755);
-  }
-  return root;
-}
-
-async function run(args: string[]): Promise<RunResult> {
-  const child = spawn(process.execPath, [LAUNCHER, ...args], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let stdout = "";
-  let stderr = "";
-  child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => {
-    stdout += chunk;
-  });
-  child.stderr.on("data", (chunk: string) => {
-    stderr += chunk;
-  });
-  const [code, signal] = (await once(child, "close")) as [number | null, NodeJS.Signals | null];
-  if (signal !== null) {
-    // 归并成 `status = 1` 会把「启动器自己被杀」与「它按预期退了 1」画成同一个读数，
-    // 而红话只能说出 1。这里直接抛，并把 stderr 带出来定位。注意这与下面那条「子进程被
-    // 信号结束时按 128+信号号退」的用例无关：那一条里收到信号的是 Python 子进程，启动器
-    // 自己带着映射后的 143 正常退出。
-    throw new Error(`py-launcher 被信号 ${signal} 终止：\n${stderr.slice(-2000)}`);
-  }
-  return { status: code ?? 1, stdout, stderr };
-}
+// 夹具与布局常量住在 `py-launcher-harness.ts`：POSIX 专属的那三条用例在
+// `test/platform/posix/py-launcher-posix.test.ts` 里跑，两边必须对「启动器怎么被调用」
+// 持同一套说法。
 
 describe("py-launcher", () => {
   afterAll(() => {
-    for (const dir of created.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    cleanupCreated();
   });
 
   it("仓内 venv 存在时 --path 给绝对路径", async () => {
@@ -196,26 +145,6 @@ describe("py-launcher", () => {
     expect(reportWithArgs.stderr).toContain("报告模式");
   });
 
-  it.runIf(!WINDOWS)("子进程被信号结束时按 128+信号号退", async () => {
-    const result = await run([
-      `--root=${tempDir()}`,
-      "-c",
-      "import os,signal;os.kill(os.getpid(),signal.SIGTERM)",
-    ]);
-
-    expect(result.status).toBe(143);
-  });
-
-  it.runIf(!WINDOWS)("没有可执行位的 venv 解释器不算可用", async () => {
-    const root = tempDir();
-    const bin = path.join(root, "_env", ".venv", VENV_DIR);
-    mkdirSync(bin, { recursive: true });
-    writeFileSync(path.join(bin, VENV_EXE), "");
-    const result = await run(["--path", `--root=${root}`]);
-
-    expect(result.stdout.trim()).toBe(PATH_PYTHON);
-  });
-
   it("-- 之后的内容整段交给解释器，不留在自己的参数里", async () => {
     // 文件头第 10 行承诺 `[-- python 参数...]`。实现若把 `--` 一起透传，python 会把
     // 它当成脚本路径并报 `can't open file '.../--'`；这里要的是 stdout 里那句 ok。
@@ -246,20 +175,37 @@ describe("py-launcher", () => {
     ]);
   });
 
-  it.runIf(!WINDOWS)("收到终止信号时转发给子进程，并按 128+n 退出", async () => {
-    // 不带转发时启动器会被信号直接带走（`close` 里 signal 非空、退出码无从映射），
-    // 而交互式终端靠进程组不会暴露这件事 —— 只有脚本化场景（CI 的 kill、timeout 命令）
-    // 只打启动器这一个 pid 时才看得出来。
-    const child = spawn(
-      process.execPath,
-      [LAUNCHER, `--root=${tempDir()}`, "-c", "import time; time.sleep(30)"],
-      { stdio: ["ignore", "pipe", "pipe"] },
-    );
-    await delay(500);
-    child.kill("SIGTERM");
-    const [code, signal] = (await once(child, "close")) as [number | null, NodeJS.Signals | null];
+  it("--timeout 到点后以 124 退出，而不是把挂起留给人", async () => {
+    const started = Date.now();
+    const result = await run(["--timeout=1", "-c", "import time; time.sleep(30)"]);
 
-    expect(signal).toBeNull();
-    expect(code).toBe(143);
+    // SIGTERM 能让 Python 立刻退出；状态必须是 124，而不是 143 或 0。
+    expect(result.status).toBe(124);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(result.stderr).toContain("超时");
+  });
+
+  it("--timeout 只收非负整数秒，写错退 2", async () => {
+    const negative = await run(["--timeout=-1", "-c", "pass"]);
+
+    expect(negative.status).toBe(2);
+    expect(negative.stderr).toContain("--timeout");
+
+    const notNumber = await run(["--timeout=abc", "-c", "pass"]);
+
+    expect(notNumber.status).toBe(2);
+    expect(notNumber.stderr).toContain("--timeout");
+
+    const missing = await run(["--timeout", "-c", "pass"]);
+
+    expect(missing.status).toBe(2);
+    expect(missing.stderr).toContain("--timeout");
+  });
+
+  it("--timeout=0 关闭上限，正常跑完", async () => {
+    const result = await run(["--timeout=0", "-c", "print('ok')"]);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe("ok");
   });
 });

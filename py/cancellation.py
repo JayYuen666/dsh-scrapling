@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
-from threading import Event
-from typing import Iterator
+from threading import Event, Lock
+from typing import Callable, Iterator
 
 
 class RequestCancelled(RuntimeError):
@@ -17,6 +18,8 @@ class CancellationToken:
 
     def __init__(self) -> None:
         self._event = Event()
+        self._lock = Lock()
+        self._callbacks: list[Callable[[], None]] = []
 
     @property
     def cancelled(self) -> bool:
@@ -25,7 +28,41 @@ class CancellationToken:
 
     def cancel(self) -> None:
         """设置取消事件；重复调用没有副作用。"""
-        self._event.set()
+        with self._lock:
+            if self._event.is_set():
+                return
+            self._event.set()
+            callbacks = tuple(self._callbacks)
+            self._callbacks.clear()
+        for callback in callbacks:
+            self._run_cleanup(callback)
+
+    def on_cancel(self, callback: Callable[[], None]) -> None:
+        """登记一个取消回调；如果 token 已经取消，立刻执行。
+
+        回调是清理路径，不是业务路径：它们必须自己保证幂等，并且不能依赖
+        调用线程的 contextvars —— ``cancel()`` 通常来自 bridge 的读线程，而不是
+        执行请求的 worker 线程。单个回调抛错只记 stderr，不阻断其余清理。
+        """
+        with self._lock:
+            if self._event.is_set():
+                run_now = True
+            else:
+                self._callbacks.append(callback)
+                run_now = False
+        if run_now:
+            self._run_cleanup(callback)
+
+    @staticmethod
+    def _run_cleanup(callback: Callable[[], None]) -> None:
+        """执行一个清理回调，并把失败留在 stderr 而不是拆掉取消路径。"""
+        try:
+            callback()
+        except Exception as error:  # noqa: BLE001 —— 清理失败不能反过来拆掉 sidecar
+            print(
+                f"[cancellation] cleanup failed: {type(error).__name__}: {error}",
+                file=sys.stderr,
+            )
 
 
 _CURRENT_TOKEN: ContextVar[CancellationToken | None] = ContextVar(

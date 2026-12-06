@@ -4,57 +4,31 @@
 // 共同的失败形态是「静默退 0」：主模块判据写成 process.argv[1] 与 import.meta.filename 字符串
 // 比较时，经符号链接调用会让 main 根本不跑，Node 照样 exit 0，门禁以为自己量过了。
 
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { readFile, symlink } from "node:fs/promises";
-import os from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 
 import oxfmtConfig from "../oxfmt.config.ts";
+import {
+  cleanupCreated,
+  COVERAGE_FLOOR,
+  EOL_GATE,
+  FACE_PY,
+  MODULES,
+  REPO,
+  runNode,
+  tempDir,
+} from "./gate-scripts-harness.ts";
+import type { RunResult } from "./gate-scripts-harness.ts";
 
-const REPO = path.resolve(import.meta.dirname, "..");
-const WINDOWS = process.platform === "win32";
+// 临时目录、子进程启动器与脚本清单住在 `gate-scripts-harness.ts`：那条依赖 POSIX 符号链接语义
+// 的用例落在 `test/platform/posix/gate-scripts-symlink.test.ts`，两边必须对「脚本怎么被调用」
+// 持同一套说法。
+
 const PY_DIR = path.join(REPO, "py");
-const PY_LAUNCHER = "py-launcher.mjs";
-const FACE_PY = "face-py.mjs";
-const DEPS_CHECK = "deps-check.mjs";
-const COVERAGE_FLOOR = "coverage-floor.mjs";
-const EOL_GATE = "eol-gate.mjs";
-const MODULES = [PY_LAUNCHER, FACE_PY, DEPS_CHECK, COVERAGE_FLOOR, EOL_GATE];
 const NEWLINE = String.fromCodePoint(10);
-
-const created: string[] = [];
-
-interface RunResult {
-  status: number;
-  stdout: string;
-  stderr: string;
-}
-
-function tempDir(): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "dsh-gate-scripts-"));
-  created.push(dir);
-  return dir;
-}
-
-async function runNode(args: string[], cwd: string): Promise<RunResult> {
-  const child = spawn(process.execPath, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
-  let stdout = "";
-  let stderr = "";
-  child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => {
-    stdout += chunk;
-  });
-  child.stderr.on("data", (chunk: string) => {
-    stderr += chunk;
-  });
-  const [code] = (await once(child, "close")) as [number | null];
-  return { status: code ?? 1, stdout, stderr };
-}
 
 /**
  * 在子进程里 import 目标模块再跑一段语句。
@@ -82,33 +56,7 @@ function outputOf(result: RunResult): string {
 
 describe("门禁脚本", () => {
   afterAll(() => {
-    for (const dir of created.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it.runIf(!WINDOWS)("经符号链接调用时每个门禁脚本仍然执行", async () => {
-    const dir = tempDir();
-    const cases = [
-      { script: PY_LAUNCHER, args: ["--which"], marker: "[py]" },
-      { script: FACE_PY, args: [], marker: "[face:py]" },
-      { script: DEPS_CHECK, args: [], marker: "依赖检查解释器" },
-      { script: COVERAGE_FLOOR, args: [], marker: "" },
-      { script: EOL_GATE, args: [], marker: "[eol-gate]" },
-    ];
-    const entries = await Promise.all(
-      cases.map(async (item) => {
-        const link = path.join(dir, item.script);
-        await symlink(path.join(REPO, item.script), link);
-        return { item, result: await runNode([link, ...item.args], dir) };
-      }),
-    );
-    for (const entry of entries) {
-      const output = outputOf(entry.result);
-
-      expect(output).not.toBe("");
-      expect(output).toContain(entry.item.marker);
-    }
+    cleanupCreated();
   });
 
   it("import 时不跑 main", async () => {

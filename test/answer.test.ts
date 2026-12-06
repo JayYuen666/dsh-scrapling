@@ -62,6 +62,7 @@ function fakeCtx(chunks: unknown[]): { ctx: Context; seen: unknown[] } {
           }
         : undefined,
   };
+  // type-escape: 假 ctx 只实现被测代码取用的 get 面，Context 其余成员由宿主提供，测试无从构造
   return { ctx: ctx as unknown as Context, seen };
 }
 
@@ -144,6 +145,7 @@ function catalogCtx(
   mode: CatalogMode = "models",
 ): Context {
   const ids = models ?? [];
+  // type-escape: 该夹具只按 mode 回不同形状的 llm，Context 其余成员由宿主提供
   return {
     get: (name: string): unknown =>
       name === "llm"
@@ -339,6 +341,7 @@ describe("sessionRoute", () => {
     let header: { config: { provider: string; model: string } } = {
       config: { provider: "p1", model: "m1" },
     };
+    // type-escape: 只带 session.requestHeader 的假 agent，Context 其余面与这条 config 解析判据无关
     const agent = {
       session: { requestHeader: (): unknown => header },
     } as unknown as Context;
@@ -373,6 +376,7 @@ describe("sessionRoute", () => {
   });
 
   it("requestHeader 自身抛错时也返回 undefined（读不到是正常状态）", () => {
+    // type-escape: 只为让 requestHeader 抛错这一条分支，Context 其余成员无从构造
     const agent = {
       session: {
         requestHeader: (): never => {
@@ -539,6 +543,7 @@ describe("createAnswerer", () => {
   });
 
   it("没有 ctx.llm 时报 ANSWER_UNAVAILABLE，点名说是哪个能力缺了", async () => {
+    // type-escape: 空 ctx 正是被测场景（没有 llm 服务），其余成员与这条降级判据无关
     const ctx = { get: (): undefined => undefined } as unknown as Context;
     const answer = answererOf(ctx);
 
@@ -547,6 +552,7 @@ describe("createAnswerer", () => {
   });
 
   it("ctx.llm 形状不对（缺 stream）时同样报 ANSWER_UNAVAILABLE", async () => {
+    // type-escape: get 回一个缺 stream 的空对象，要的就是形状不对的 llm，其余成员无关
     const ctx = { get: (): unknown => ({}) } as unknown as Context;
     const answer = answererOf(ctx);
 
@@ -680,6 +686,7 @@ describe("createAnswerer", () => {
   });
 
   it("流本身抛错时归一到 ANSWER_FAILED，不把宿主异常泄给模型看", async () => {
+    // type-escape: 只造 get→llm.stream 一条链，用来验证异常归一，Context 其余成员由宿主提供
     const ctx = {
       get: (): unknown => ({
         stream: (): AsyncIterable<unknown> => {
@@ -693,6 +700,7 @@ describe("createAnswerer", () => {
   });
 
   it("本模块自己的 SidecarError 原样透出，机器可读码不被覆盖掉", async () => {
+    // type-escape: 同上只造 stream 一条链，验证本模块的 SidecarError 机器码不被覆盖
     const ctx = {
       get: (): unknown => ({
         stream: (): AsyncIterable<unknown> => ({
@@ -713,6 +721,7 @@ describe("createAnswerer", () => {
   it("异步迭代器的 next 抛普通异常时归一到 ANSWER_FAILED", async () => {
     // 与 stream() 同步抛错是两条出路：前者在 for await 的迭代协议里，异常形态由宿主决定。
     // 不归一就会把 TypeError 这类宿主异常直接泄给上层与模型。
+    // type-escape: 只造返回坏迭代器的 stream，其余 Context 成员与这条归一判据无关
     const ctx = {
       get: (): unknown => ({
         stream: (): AsyncIterable<unknown> => ({
@@ -733,6 +742,7 @@ describe("createAnswerer", () => {
 
   it("用户取消时原样抛出取消异常，不包成 ANSWER_FAILED", async () => {
     const controller = new AbortController();
+    // type-escape: 只造 next 里抛取消异常的 stream，其余 Context 成员与这条判据无关
     const ctx = {
       get: (): unknown => ({
         stream: (): AsyncIterable<unknown> => ({
@@ -759,6 +769,7 @@ describe("createAnswerer", () => {
 
   it("没有配任何路由时在调模型之前就拒掉，不白发一次请求", async () => {
     const stream = vi.fn<(options: unknown) => AsyncIterable<unknown>>();
+    // type-escape: 只造 get→stream 一条链，本用例要的是三条路由都断，其余成员无关
     const ctx = { get: (): unknown => ({ stream }) } as unknown as Context;
     // 这一条要的就是「三条路都断」，所以不能走 answererOf 的默认路由。
     const answer = createAnswerer({

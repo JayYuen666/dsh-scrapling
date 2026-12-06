@@ -46,6 +46,6 @@ export function liveView<Value extends Record<string, unknown>>(read: () => Valu
   }
   // 视图的键集与 Value 的键集一致（都来自同一次 read()），但这一致性只有运行期能证明：
   // 逐个键挂 getter 之后没有静态办法让 TS 相信「每个键都在」。断言收在这一处。
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- type-escape: 视图键集与 Value 键集同源，但逐键挂 getter 后 TS 无法静态证明每个键都在，断言只能收在这一处
   return view as unknown as Value;
 }

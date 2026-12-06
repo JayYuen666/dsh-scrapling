@@ -50,9 +50,9 @@ interface PropertySchema {
 }
 
 /** 全部配置项的键 → 声明。 */
-const PROPERTIES: Record<string, PropertySchema> = (
-  configSchema as unknown as { readonly dict: Record<string, PropertySchema> }
-).dict;
+const PROPERTIES: Record<string, PropertySchema> =
+  // type-escape: schema 对象上挂着官方内部形状 dict，静态类型只声明公开面
+  (configSchema as unknown as { readonly dict: Record<string, PropertySchema> }).dict;
 
 /** 标了 `.volatile()` 的键，也就是设置卡该有的字段。 */
 const VOLATILE_KEYS: readonly string[] = Object.entries(PROPERTIES)

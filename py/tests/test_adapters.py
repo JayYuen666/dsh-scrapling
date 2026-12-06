@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import tempfile
@@ -214,6 +215,20 @@ def run_adapter_fixes(check: Any) -> None:
         _run_p5(adapters, check)
         _run_p6(adapters, check)
         _run_p7(adapters, check)
+        _run_p8(check)
+        _run_p9(check)
+        _run_p10(adapters, guard, check)
+        saved_actions = guard.ALLOW_BROWSER_ACTIONS
+        guard.ALLOW_BROWSER_ACTIONS = False
+        try:
+            try:
+                adapters.session_act({})
+            except adapters.AdapterError as error:
+                check("动作门禁关闭时 session_act 硬拒", error.code == "ACTION_DISABLED", error.code)
+            else:
+                check("动作门禁关闭时 session_act 硬拒", False, "放行")
+        finally:
+            guard.ALLOW_BROWSER_ACTIONS = saved_actions
     finally:
         setattr(adapters, "Fetcher", saved_fetcher)  # noqa: B010
         guard.url_allowed = saved_url_allowed
@@ -347,6 +362,148 @@ def _run_p2(adapters: Any, guard: Any, check: Any) -> None:
     )
     check("不透出上游原文", "Impersonating nope-not-a-browser" not in message, message)
     setattr(adapters, "Fetcher", _RecordingFetcher)  # noqa: B010 —— 库级替身没有赋值面的类型
+
+
+def _run_p10(adapters: Any, guard: Any, check: Any) -> None:
+    """带自定义头/Cookie 的静态重定向：手动逐跳、跨源剥凭据、方法降级与跳数上限。"""
+    from unittest.mock import patch
+
+    class _Response:
+        def __init__(self, status: int, location: str | None = None) -> None:
+            self.status_code = status
+            self.headers = {} if location is None else {"Location": location}
+            self.history: list[Any] = []
+
+    class _Fetcher:
+        responses: list[_Response] = []
+        calls: list[tuple[str, str, dict[str, Any]]] = []
+
+        @classmethod
+        def _call(cls, method: str, url: str, **params: Any) -> _Response:
+            cls.calls.append((method, url, dict(params)))
+            return cls.responses.pop(0)
+
+        @classmethod
+        def get(cls, url: str, **params: Any) -> _Response:
+            return cls._call("GET", url, **params)
+
+        @classmethod
+        def post(cls, url: str, **params: Any) -> _Response:
+            return cls._call("POST", url, **params)
+
+    saved = adapters.Fetcher
+    adapters.Fetcher = _Fetcher
+    try:
+        _Fetcher.responses = [_Response(302, "https://other.test/final"), _Response(200)]
+        _Fetcher.calls = []
+        response = adapters._static_follow(
+            "POST",
+            "https://same.test/start",
+            {"headers": {"X-Api-Key": "SECRET"}, "cookies": None, "data": {"a": 1}},
+        )
+        first, second = _Fetcher.calls
+        check("静态重定向首跳按原方法发出", first[0] == "POST", repr(first))
+        check("静态重定向首跳带自定义头", first[2].get("headers") == {"X-Api-Key": "SECRET"}, repr(first[2]))
+        check("无 Cookie 时不伪造 cookies 键", "cookies" not in first[2], repr(first[2]))
+        check("跨源后第二跳方法降为 GET", second[0] == "GET", repr(second))
+        check(
+            "跨源后自定义头与 Cookie 一并丢弃",
+            "headers" not in second[2] and "cookies" not in second[2],
+            repr(second[2]),
+        )
+        check("301/302/303 后请求体被移除", "data" not in second[2], repr(second[2]))
+        check(
+            "静态重定向保留 history",
+            response.history and response.history[0].status_code == 302,
+            repr(response.history),
+        )
+
+        _Fetcher.responses = [_Response(302, "https://other.test/final"), _Response(200)]
+        _Fetcher.calls = []
+        adapters._static_follow(
+            "GET",
+            "https://same.test/start",
+            {"headers": None, "cookies": {"sid": "1"}},
+        )
+        check("无自定义头时不伪造 headers 键", "headers" not in _Fetcher.calls[0][2], repr(_Fetcher.calls[0][2]))
+        check("有 Cookie 时首跳带上", _Fetcher.calls[0][2].get("cookies") == {"sid": "1"}, repr(_Fetcher.calls[0][2]))
+        check("GET 重定向不改变方法", _Fetcher.calls[1][0] == "GET", repr(_Fetcher.calls[1]))
+
+        _Fetcher.responses = [_Response(302, "/next?b=2"), _Response(200)]
+        _Fetcher.calls = []
+        adapters._static_follow(
+            "GET",
+            "https://same.test/start",
+            {"headers": None, "params": {"a": "1"}},
+        )
+        check(
+            "重定向后不再叠加初始查询串",
+            _Fetcher.calls[1][1] == "https://same.test/next?b=2" and "params" not in _Fetcher.calls[1][2],
+            repr(_Fetcher.calls[1]),
+        )
+
+        _Fetcher.responses = [_Response(200)]
+        _Fetcher.calls = []
+        with patch.object(guard, "proxies_for", return_value={"all": "http://proxy.test"}):
+            adapters._static_follow("GET", "https://same.test/start", {"headers": {"X": "1"}})
+        check(
+            "静态逐跳按当前 URL 带代理",
+            _Fetcher.calls[0][2].get("proxies") == {"all": "http://proxy.test"},
+            repr(_Fetcher.calls[0]),
+        )
+
+        from curl_cffi.const import CurlOpt as _StaticCurlOpt
+
+        _Fetcher.responses = [_Response(200)]
+        _Fetcher.calls = []
+        guard._LAST_ALLOWED.set(("same.test", ("203.0.113.7",)))  # 模拟 guard 刚判过的地址
+        try:
+            adapters._static_follow("GET", "https://same.test/start", {})
+        finally:
+            guard._LAST_ALLOWED.set(None)
+        check(
+            "静态逐跳把同批判定地址钉给 curl",
+            _Fetcher.calls[0][2].get("curl_options", {}).get(_StaticCurlOpt.RESOLVE) == ["same.test:443:203.0.113.7"],
+            repr(_Fetcher.calls[0]),
+        )
+
+        _Fetcher.responses = [_Response(307, "https://other.test/final"), _Response(200)]
+        _Fetcher.calls = []
+        try:
+            adapters._static_follow(
+                "POST",
+                "https://same.test/start",
+                {"headers": {"X": "1"}, "data": {"secret": "1"}},  # nosec B105 —— 测试正文不是口令
+            )
+        except Exception as error:  # noqa: BLE001
+            check(
+                "跨源 307/308 不转发请求体",
+                getattr(error, "code", None) == "FETCH_FAILED" and "body" in str(error),
+                repr(error),
+            )
+        else:
+            check("跨源 307/308 不转发请求体", False, "放行")
+
+        _Fetcher.responses = [_Response(302, "http://127.0.0.1/private")]
+        _Fetcher.calls = []
+        with patch.object(guard, "url_allowed", return_value=(False, "private address")):
+            try:
+                adapters._static_follow("GET", "https://same.test/start", {"headers": {"X": "1"}})
+            except Exception as error:  # noqa: BLE001
+                check("静态重定向到私网按 URL_BLOCKED 拒绝", getattr(error, "code", None) == "URL_BLOCKED", repr(error))
+            else:
+                check("静态重定向到私网按 URL_BLOCKED 拒绝", False, "放行")
+
+        _Fetcher.responses = [_Response(302, "/loop") for _ in range(10)]
+        _Fetcher.calls = []
+        try:
+            adapters._static_follow("GET", "https://same.test/start", {})
+        except Exception as error:  # noqa: BLE001
+            check("静态重定向超过 10 跳报 FETCH_FAILED", getattr(error, "code", None) == "FETCH_FAILED", repr(error))
+        else:
+            check("静态重定向超过 10 跳报 FETCH_FAILED", False, "放行")
+    finally:
+        adapters.Fetcher = saved
 
 
 def _run_p3(adapters: Any, guard: Any, session_page: Any, check: Any) -> None:
@@ -487,6 +644,405 @@ def _run_p6(adapters: Any, check: Any) -> None:
     check("extraHeaders 非对象被拒", error is not None and "extraHeaders" in str(error), repr(error))
 
 
+def _run_p8_fail_closed(check: Any) -> None:
+    """上游吞掉 page_setup 异常时，浏览器下载仍必须失败关闭。"""
+    import adapters
+    import media
+    import scrapling.fetchers as fetchers
+
+    # 没有 close 方法的页对象也要能安全走完失败关闭。
+    media._close_browser_page(object())
+
+    class _ClosedPageCdp:
+        """页 setup 测试用的最小 CDP 会话：只接受 enable 与事件注册。"""
+
+        def on(self, event: str, handler: Any) -> None:
+            del event, handler
+
+        def send(self, command: str, params: dict[str, Any]) -> None:
+            del command, params
+
+    class _ClosedPageContext:
+        """给 ``_ClosedPage`` 提供 CDP，让测试聚焦 page_setup 而不是安装器。"""
+
+        def new_cdp_session(self, page: Any) -> _ClosedPageCdp:
+            del page
+            return _ClosedPageCdp()
+
+    class _ClosedPage:
+        """带最小 CDP 的页；``close`` 后 goto 必须失败。"""
+
+        def __init__(self) -> None:
+            self.closed = False
+            self.context = _ClosedPageContext()
+
+        def close(self) -> None:
+            """记下失败关闭。"""
+            self.closed = True
+
+        def goto(self, url: str) -> None:
+            """关掉的页不能再导航。"""
+            del url
+            raise RuntimeError("Page.goto: Target page, context or browser has been closed")
+
+    class _NoCdpPage:
+        """没有 CDP 的页：用于验证一次性路径的拒绝发生在 setup 阶段。"""
+
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            """记下失败关闭。"""
+            self.closed = True
+
+        def goto(self, url: str) -> None:
+            """关掉的页不能再导航。"""
+            del url
+            raise RuntimeError("Page.goto: Target page, context or browser has been closed")
+
+    class _SwallowFetcher:
+        """忠实复现 Scrapling：page_setup 异常只记日志，然后照常返回。"""
+
+        page: Any = None
+
+        @classmethod
+        def fetch(cls, url: str, **params: Any) -> Any:
+            """吞掉 setup 异常后仍返回响应，证明调用方不会落盘。"""
+            del url
+            page = cls.page = _NoCdpPage()
+            setup = params.get("page_setup")
+            if callable(setup):
+                with contextlib.suppress(Exception):
+                    setup(page)
+            return object()
+
+    class _RaisingSwallowFetcher(_SwallowFetcher):
+        """吞掉 setup 异常后像上游一样 navigation 失败。"""
+
+        @classmethod
+        def fetch(cls, url: str, **params: Any) -> Any:
+            """先吞异常，再抛导航错误。"""
+            super().fetch(url, **params)
+            raise RuntimeError("Page.goto: Target page, context or browser has been closed")
+
+    saved_fetch = fetchers.StealthyFetcher
+    fetchers.StealthyFetcher = _SwallowFetcher  # type: ignore[misc,assignment]
+    try:
+        error = _expect(
+            "BAD_ARGS",
+            lambda: media._download_via_browser(
+                "https://unit.test/file.pdf",
+                name="unit.pdf",
+                directory=Path(tempfile.mkdtemp(prefix="dsh-fix-browser-")),
+                limit=64,
+                timeout=1.0,
+                headers={"X-Uni": "t"},
+            ),
+        )
+    finally:
+        fetchers.StealthyFetcher = saved_fetch  # type: ignore[misc]
+    check("一次性路径无 CDP 时拒绝自定义头", error is not None and "CDP" in str(error), repr(error))
+    check(
+        "上游吞掉 page_setup 异常时页已被关闭，不发出请求",
+        _SwallowFetcher.page is not None and _SwallowFetcher.page.closed,
+        repr(_SwallowFetcher.page),
+    )
+
+    fetchers.StealthyFetcher = _RaisingSwallowFetcher  # type: ignore[misc,assignment]
+    try:
+        error = _expect(
+            "BAD_ARGS",
+            lambda: media._download_via_browser(
+                "https://unit.test/file.pdf",
+                name="unit.pdf",
+                directory=Path(tempfile.mkdtemp(prefix="dsh-fix-browser-")),
+                limit=64,
+                timeout=1.0,
+                headers={"X-Uni": "t"},
+            ),
+        )
+    finally:
+        fetchers.StealthyFetcher = saved_fetch  # type: ignore[misc]
+    check("上游吞异常后导航失败仍报 BAD_ARGS", error is not None and "CDP" in str(error), repr(error))
+
+    class _DirectErrorFetcher:
+        """上游直接把带 code 的 AdapterError 抛出来。"""
+
+        @classmethod
+        def fetch(cls, url: str, **params: Any) -> Any:
+            """原样抛 AdapterError，验证调用方不把它包成 DOWNLOAD_FAILED。"""
+            del url, params
+            raise adapters.AdapterError("BAD_ARGS", "direct adapter failure")
+
+    fetchers.StealthyFetcher = _DirectErrorFetcher  # type: ignore[misc,assignment]
+    try:
+        error = _expect(
+            "BAD_ARGS",
+            lambda: media._download_via_browser(
+                "https://unit.test/file.pdf",
+                name="unit.pdf",
+                directory=Path(tempfile.mkdtemp(prefix="dsh-fix-browser-")),
+                limit=64,
+                timeout=1.0,
+                headers=None,
+            ),
+        )
+    finally:
+        fetchers.StealthyFetcher = saved_fetch  # type: ignore[misc]
+    check("上游直接抛 AdapterError 时保留 code", error is not None, repr(error))
+
+    class _SetupBoomFetcher(_SwallowFetcher):
+        """page_setup 自身失败时上游仍会吞掉异常。"""
+
+        @classmethod
+        def fetch(cls, url: str, **params: Any) -> Any:
+            """吞掉 page_setup 异常并返回响应。"""
+            del url
+            page = cls.page = _ClosedPage()
+            setup = params.get("page_setup")
+            if callable(setup):
+                with contextlib.suppress(Exception):
+                    setup(page)
+            return object()
+
+    saved_setup = adapters.page_setup
+    adapters.page_setup = lambda page: (_ for _ in ()).throw(RuntimeError("guard install failed"))
+    fetchers.StealthyFetcher = _SetupBoomFetcher  # type: ignore[misc,assignment]
+    try:
+        error = _expect(
+            "DOWNLOAD_FAILED",
+            lambda: media._download_via_browser(
+                "https://unit.test/file.pdf",
+                name="unit.pdf",
+                directory=Path(tempfile.mkdtemp(prefix="dsh-fix-browser-")),
+                limit=64,
+                timeout=1.0,
+                headers=None,
+            ),
+        )
+    finally:
+        fetchers.StealthyFetcher = saved_fetch  # type: ignore[misc]
+        adapters.page_setup = saved_setup
+    check(
+        "page_setup 失败也关页并报 DOWNLOAD_FAILED",
+        error is not None
+        and "guard install failed" in str(error)
+        and _SetupBoomFetcher.page is not None
+        and _SetupBoomFetcher.page.closed,
+        repr(error),
+    )
+
+
+def _run_p8(check: Any) -> None:
+    """浏览器一次性下载真的把「先 CDP 头拦截、后守卫」的 page_setup 挂上去。"""
+    import adapters
+    import media
+    import scrapling.fetchers as fetchers
+
+    class _Session:
+        """只记录 CDP 命令的会话替身。"""
+
+        def __init__(self) -> None:
+            self.handlers: dict[str, Any] = {}
+            self.sent: list[str] = []
+            self.fail_enable = False
+
+        def on(self, event: str, handler: Any) -> None:
+            """记下事件。"""
+            self.handlers[event] = handler
+
+        def send(self, command: str, params: dict[str, Any]) -> None:
+            """记下命令；``fail_enable`` 覆盖启用失败分支。"""
+            del params
+            self.sent.append(command)
+            if command == "Fetch.enable" and self.fail_enable:
+                raise RuntimeError("cdp enable failed")
+
+    class _Context:
+        """只提供 ``new_cdp_session`` 的 context 替身。"""
+
+        def __init__(self) -> None:
+            self.session = _Session()
+
+        def new_cdp_session(self, page: Any) -> _Session:
+            """返回同一个会话。"""
+            del page
+            return self.session
+
+    class _Page:
+        """带 CDP context 的假页。"""
+
+        def __init__(self) -> None:
+            self.context = _Context()
+
+    class _Response:
+        """最小 200 响应。"""
+
+        status = 200
+        body = b"hello"
+        headers: dict[str, str] = {}
+
+    state: dict[str, Any] = {}
+
+    class _Fetcher:
+        """调一次 page_setup，证明一次性路径也装了 CDP 头拦截。"""
+
+        @classmethod
+        def fetch(cls, url: str, **params: Any) -> Any:
+            """按 Scrapling 的顺序先建页、再挂 page_setup。"""
+            del url
+            page = _Page()
+            state["page"] = page
+            setup = params.get("page_setup")
+            if callable(setup):
+                setup(page)
+            return _Response()
+
+    saved_fetch = fetchers.StealthyFetcher
+    saved_setup = adapters.page_setup
+    fetchers.StealthyFetcher = _Fetcher  # type: ignore[misc,assignment]
+
+    def _guard(page: Any) -> None:
+        """记下守卫确实在 CDP 头拦截之后被调用。"""
+        state["guard_page"] = page
+
+    adapters.page_setup = _guard
+    try:
+        with tempfile.TemporaryDirectory(prefix="dsh-fix-browser-") as raw_dir:
+            result = media._download_via_browser(
+                "https://unit.test/file.pdf",
+                name="unit.pdf",
+                directory=Path(raw_dir),
+                limit=64,
+                timeout=1.0,
+                headers={"X-Uni": "t"},
+            )
+    finally:
+        fetchers.StealthyFetcher = saved_fetch  # type: ignore[misc]
+        adapters.page_setup = saved_setup
+
+    page = state.get("page")
+    session = getattr(getattr(page, "context", None), "session", None)
+    check(
+        "一次性浏览器下载启用 CDP 头拦截",
+        session is not None and "Fetch.enable" in session.sent,
+        repr(getattr(session, "sent", None)),
+    )
+    check("一次性浏览器下载在头拦截之后挂守卫", state.get("guard_page") is page, repr(state))
+    check("一次性浏览器下载照常落盘", result.get("bytes") == 5, repr(result))
+
+    # 没有 CDP 能力的页安全失败关闭：返回 False，让调用方拒绝自定义头。
+    check(
+        "没有 CDP 的页拒绝自定义头",
+        media._install_browser_header_guard(object(), "https://unit.test/file.pdf", {"X-Uni": "t"}) is False,
+        "",
+    )
+
+    class _BoomContext:
+        """``new_cdp_session`` 直接失败的 context。"""
+
+        def new_cdp_session(self, page: Any) -> Any:
+            """复现浏览器不支持 CDP。"""
+            del page
+            raise RuntimeError("no cdp")
+
+    class _BoomPage:
+        """带失败 context 的假页。"""
+
+        context = _BoomContext()
+
+    check(
+        "CDP 会话创建失败时拒绝自定义头",
+        media._install_browser_header_guard(_BoomPage(), "https://unit.test/file.pdf", {"X-Uni": "t"}) is False,
+        "",
+    )
+
+    class _EnableBoom:
+        """``Fetch.enable`` 失败的会话。"""
+
+        def __init__(self) -> None:
+            self.handlers: dict[str, Any] = {}
+
+        def on(self, event: str, handler: Any) -> None:
+            """记下事件。"""
+            self.handlers[event] = handler
+
+        def send(self, command: str, params: dict[str, Any]) -> None:
+            """只让 enable 失败。"""
+            del params
+            if command == "Fetch.enable":
+                raise RuntimeError("enable failed")
+
+    class _EnableContext:
+        """回 ``_EnableBoom`` 的 context。"""
+
+        def new_cdp_session(self, page: Any) -> _EnableBoom:
+            """返回失败会话。"""
+            del page
+            return _EnableBoom()
+
+    class _EnablePage:
+        """带失败会话的假页。"""
+
+        context = _EnableContext()
+
+    check(
+        "CDP 启用失败时拒绝自定义头",
+        media._install_browser_header_guard(_EnablePage(), "https://unit.test/file.pdf", {"X-Uni": "t"}) is False,
+        "",
+    )
+    check(
+        "没有自定义头也必须装 CDP",
+        media._install_browser_header_guard(object(), "https://unit.test/file.pdf", None) is False,
+        "",
+    )
+
+    _run_p8_fail_closed(check)
+
+    class _BadAttachmentPage:
+        """附件页的最小替身：没有 CDP context。"""
+
+        def set_default_timeout(self, timeout: int) -> None:
+            """页级超时。"""
+            del timeout
+
+    class _BadAttachmentSession:
+        """附件会话替身：只交出一个没有 CDP 的页。"""
+
+        def __init__(self, **kwargs: Any) -> None:
+            del kwargs
+            self.context = self
+
+        def start(self) -> None:
+            """起会话。"""
+
+        def new_page(self) -> _BadAttachmentPage:
+            """开页。"""
+            return _BadAttachmentPage()
+
+        def close(self) -> None:
+            """关会话。"""
+
+    saved_session = fetchers.StealthySession
+    fetchers.StealthySession = _BadAttachmentSession  # type: ignore[misc,assignment]
+    try:
+        error = _expect(
+            "BAD_ARGS",
+            lambda: media._download_via_browser_attachment(
+                "https://unit.test/file.pdf",
+                name="unit.pdf",
+                directory=Path(tempfile.mkdtemp(prefix="dsh-fix-browser-")),
+                limit=64,
+                timeout=1.0,
+                headers={"X-Uni": "t"},
+                cause=RuntimeError("download is starting"),
+            ),
+        )
+    finally:
+        fetchers.StealthySession = saved_session  # type: ignore[misc]
+    check("附件路径无 CDP 时拒绝自定义头", error is not None and "CDP" in str(error), repr(error))
+
+
 def _run_p7(adapters: Any, check: Any) -> None:
     """常见凭据响应头全部脱敏，普通响应头原样保留。"""
     headers = {
@@ -549,16 +1105,47 @@ def _run_p4(check: Any) -> None:
             """不吞异常。"""
             return
 
+    class _FakeCDPSession:
+        """CDP 会话替身：记录 enable / continue / fail 三类命令。"""
+
+        def __init__(self) -> None:
+            self.handlers: dict[str, Any] = {}
+            self.sent: list[tuple[str, dict[str, Any]]] = []
+            self.fail_continue = False
+
+        def on(self, event: str, handler: Any) -> None:
+            """记下事件处理函数。"""
+            self.handlers[event] = handler
+
+        def send(self, command: str, params: dict[str, Any]) -> None:
+            """记下命令；``fail_continue`` 用来覆盖失败关闭分支。"""
+            self.sent.append((command, params))
+            if command == "Fetch.continueRequest" and self.fail_continue:
+                self.fail_continue = False
+                raise RuntimeError("cdp continue failed")
+
+    class _FakeCDPContext:
+        """``page.context`` 的替身，只提供 ``new_cdp_session``。"""
+
+        def __init__(self) -> None:
+            self.session = _FakeCDPSession()
+
+        def new_cdp_session(self, page: Any) -> _FakeCDPSession:
+            """记下 CDP 先于守卫注册，并回同一个会话。"""
+            del page
+            state.setdefault("order", []).append("cdp")
+            state["cdp_session"] = self.session
+            return self.session
+
     class _FakePage:
         """够附件路径用的假页。"""
+
+        def __init__(self) -> None:
+            self.context = _FakeCDPContext()
 
         def set_default_timeout(self, timeout_ms: int) -> None:
             """记下页级超时。"""
             state["page_timeout_ms"] = timeout_ms
-
-        def set_extra_http_headers(self, headers: dict[str, str]) -> None:
-            """记下请求头。"""
-            state["headers"] = headers
 
         def expect_download(self, timeout: int | None = None) -> _Pending:
             """记下下载等待窗口并回夹具。"""
@@ -620,6 +1207,7 @@ def _run_p4(check: Any) -> None:
 
     def _record_setup(page: Any) -> None:
         """记下 page_setup 真被调用，且拿到的是即将驱动的那一页。"""
+        state.setdefault("order", []).append("guard")
         state["setup_page"] = page
 
     setattr(adapters, "page_setup", _record_setup)  # noqa: B010
@@ -651,7 +1239,93 @@ def _run_p4(check: Any) -> None:
         repr(last_session),
     )
     check("page_setup 在下载前挂上", state.get("setup_page") is not None, "")
-    check("extraHeaders 挂到页上", state.get("headers") == {"X-Uni": "t"}, repr(state.get("headers")))
+    check("CDP 头拦截先于 page_setup 注册", state.get("order") == ["cdp", "guard"], repr(state.get("order")))
+    session = state.get("cdp_session")
+    check(
+        "浏览器下载启用了 CDP Fetch 拦截",
+        session is not None and any(command == "Fetch.enable" for command, _params in session.sent),
+        repr(getattr(session, "sent", None)),
+    )
+    handler = session.handlers.get("Fetch.requestPaused") if session is not None else None
+    check("CDP 注册了 Fetch.requestPaused", callable(handler), repr(state))
+    if callable(handler) and session is not None:
+        same_event = {
+            "requestId": "same-1",
+            "request": {"url": "https://unit.test/file.pdf", "headers": {"Accept": "*/*", "X-Uni": "t"}},
+        }
+        handler(same_event)
+        same_headers = {
+            item["name"]: item["value"]
+            for command, params in session.sent
+            if command == "Fetch.continueRequest" and params.get("requestId") == "same-1"
+            for item in params.get("headers", [])
+        }
+        check("同源请求保留自定义头", same_headers.get("X-Uni") == "t", repr(same_headers))
+        cross_event = {
+            "requestId": "cross-1",
+            "request": {
+                "url": "https://other.test/file.pdf",
+                "headers": {"Accept": "*/*", "X-Uni": "t", "Authorization": "Bearer test"},
+            },
+        }
+        handler(cross_event)
+        cross_headers = {
+            item["name"]: item["value"]
+            for command, params in session.sent
+            if command == "Fetch.continueRequest" and params.get("requestId") == "cross-1"
+            for item in params.get("headers", [])
+        }
+        check(
+            "跨源请求收走自定义头且保留浏览器头",
+            cross_headers == {"Accept": "*/*", "Authorization": "Bearer test"},
+            repr(cross_headers),
+        )
+        session.fail_continue = True
+        handler(cross_event)
+        check(
+            "CDP 改头失败时失败关闭",
+            any(command == "Fetch.failRequest" for command, _params in session.sent),
+            repr(session.sent),
+        )
+        import guard
+
+        saved_allowed = guard.url_allowed
+        guard.url_allowed = lambda url, **kwargs: (False, "blocked for test")
+        try:
+            handler(
+                {
+                    "requestId": "blocked-1",
+                    "request": {"url": "http://127.0.0.1/secret", "headers": {"Accept": "*/*"}},
+                }
+            )
+        finally:
+            guard.url_allowed = saved_allowed
+        check(
+            "CDP 内也执行 SSRF 判定并失败关闭",
+            any(
+                command == "Fetch.failRequest" and params.get("requestId") == "blocked-1"
+                for command, params in session.sent
+            ),
+            repr(session.sent),
+        )
+        guard.url_allowed = lambda url, **kwargs: (_ for _ in ()).throw(RuntimeError("guard crashed"))
+        try:
+            handler(
+                {
+                    "requestId": "guard-crash",
+                    "request": {"url": "https://other.test/file.pdf", "headers": {"Accept": "*/*"}},
+                }
+            )
+        finally:
+            guard.url_allowed = saved_allowed
+        check(
+            "CDP 内 guard 自身失败时也失败关闭",
+            any(
+                command == "Fetch.failRequest" and params.get("requestId") == "guard-crash"
+                for command, params in session.sent
+            ),
+            repr(session.sent),
+        )
     check(
         "会话与页都被收掉",
         state.get("page_closed") is True and last_session is not None and last_session.closed,
@@ -698,3 +1372,444 @@ def _run_p4(check: Any) -> None:
         "Download is starting" in message and "attachment fallback: RuntimeError: no browser context" in message,
         message,
     )
+
+
+def _run_p9(check: Any) -> None:  # noqa: C901 —— 媒体层与三条浏览器路径的 CDP/失败关闭分支按顺序平铺
+    """浏览器 render / capture / session 的 CDP 头拦截与失败关闭。"""
+    import adapters
+    import media
+    import scrapling.fetchers as fetchers
+    from adapters import AdapterError, _fake_response
+
+    class _CdpSession:
+        """记录 CDP 命令与事件的会话替身。"""
+
+        def __init__(self) -> None:
+            self.handlers: dict[str, Any] = {}
+            self.sent: list[tuple[str, dict[str, Any]]] = []
+
+        def on(self, event: str, handler: Any) -> None:
+            """记下事件处理函数。"""
+            self.handlers[event] = handler
+
+        def send(self, command: str, params: dict[str, Any]) -> None:
+            """记下命令。"""
+            self.sent.append((command, params))
+
+    class _CdpContext:
+        """给页提供 CDP 会话；记录新建次数。"""
+
+        def __init__(self) -> None:
+            self.session = _CdpSession()
+            self.new_calls = 0
+
+        def new_cdp_session(self, page: Any) -> _CdpSession:
+            """返回同一个 CDP 会话并记数。"""
+            del page
+            self.new_calls += 1
+            return self.session
+
+    class _CdpPage:
+        """带 CDP context 的假页。"""
+
+        def __init__(self) -> None:
+            self.context = _CdpContext()
+            self.closed = False
+
+        def close(self) -> None:
+            """记下失败关闭。"""
+            self.closed = True
+
+    class _NoCdpPage:
+        """没有 CDP 的假页。"""
+
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            """记下失败关闭。"""
+            self.closed = True
+
+    def _continued(session: _CdpSession, request_id: str) -> dict[str, str]:
+        """取某次 continueRequest 的头表。"""
+        for command, params in session.sent:
+            if command == "Fetch.continueRequest" and params.get("requestId") == request_id:
+                return {item["name"]: item["value"] for item in params.get("headers", [])}
+        return {}
+
+    # 同一页复用：第二次没有自定义头时仍要复用 CDP 会话，并继续剥掉上一次的头名。
+    reuse_page = _CdpPage()
+    check(
+        "媒体层首次安装头拦截",
+        media._install_browser_header_guard(reuse_page, "http://a.test/start", {"X-Secret": "one"}) is True,
+        "",
+    )
+    check(
+        "媒体层复用页时更新头状态",
+        media._install_browser_header_guard(reuse_page, "http://b.test/target", None) is True,
+        "",
+    )
+    check("媒体层复用页不重复新建 CDP 会话", reuse_page.context.new_calls == 1, repr(reuse_page.context.new_calls))
+    check(
+        "媒体层复用页每次都重新启用 Fetch",
+        sum(1 for command, _params in reuse_page.context.session.sent if command == "Fetch.enable") == 2,
+        repr(reuse_page.context.session.sent),
+    )
+    handler = reuse_page.context.session.handlers.get("Fetch.requestPaused")
+    check("媒体层复用页仍只有一个 handler", callable(handler), repr(handler))
+    if callable(handler):
+        handler(
+            {
+                "requestId": "reuse-cross",
+                "request": {"url": "http://b.test/target", "headers": {"Accept": "*/*", "X-Secret": "one"}},
+            }
+        )
+        headers = _continued(reuse_page.context.session, "reuse-cross")
+        check("媒体层复用页剥掉上一次的自定义头", headers == {"Accept": "*/*"}, repr(headers))
+
+    class _SlottedPage:
+        """不可弱引用的页：覆盖状态登记失败时的退回路径。"""
+
+        __slots__ = ("context",)
+
+        def __init__(self) -> None:
+            self.context = _CdpContext()
+
+    slotted = _SlottedPage()
+    check(
+        "媒体层不可弱引用页仍可安装",
+        media._install_browser_header_guard(slotted, "http://a.test/", {"X": "1"}) is True,
+        "",
+    )
+    check("媒体层不可弱引用页不保留状态", media._guard_for_page(slotted) is None, "")
+
+    # _browser_page_setup 的两个失败分支：无 CDP、守卫自身失败；AdapterError 原样保留。
+    class _ClosePage:
+        """只用于直接调用 page_setup 的假页。"""
+
+        context: Any = None
+
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            """记下失败关闭。"""
+            self.closed = True
+
+    failures: list[AdapterError] = []
+    no_cdp = _ClosePage()
+    setup = adapters._browser_page_setup("https://unit.test/", {"X": "1"}, failures, action="render")
+    error = _expect("BAD_ARGS", lambda: setup(no_cdp))
+    check("浏览器 page_setup 无 CDP 时拒绝自定义头", error is not None and no_cdp.closed, repr(error))
+    check("浏览器 page_setup 无 CDP 时记录失败", failures and failures[0] is error, repr(failures))
+
+    saved_setup = adapters.page_setup
+    guard_page = _ClosePage()
+    guard_page.context = _CdpContext()
+    failures = []
+    adapters.page_setup = lambda page: (_ for _ in ()).throw(RuntimeError("guard boom"))
+    try:
+        setup = adapters._browser_page_setup("https://unit.test/", None, failures, action="render")
+        error = _expect("FETCH_FAILED", lambda: setup(guard_page))
+    finally:
+        adapters.page_setup = saved_setup
+    check(
+        "浏览器 page_setup 守卫失败时关页并报 FETCH_FAILED",
+        error is not None and "guard boom" in str(error) and guard_page.closed,
+        repr(error),
+    )
+
+    adapter_page = _ClosePage()
+    adapter_page.context = _CdpContext()
+    failures = []
+    adapters.page_setup = lambda page: (_ for _ in ()).throw(AdapterError("BAD_ARGS", "adapter boom"))
+    try:
+        setup = adapters._browser_page_setup("https://unit.test/", None, failures, action="render")
+        error = _expect("BAD_ARGS", lambda: setup(adapter_page))
+    finally:
+        adapters.page_setup = saved_setup
+    check("浏览器 page_setup 的 AdapterError 原样保留", error is not None and "adapter boom" in str(error), repr(error))
+
+    class _RenderFetcher:
+        """render 的 StealthyFetcher 替身：按 mode 走成功/吞异常/抛错。"""
+
+        mode = "ok"
+        page: Any = None
+
+        @classmethod
+        def fetch(cls, url: str, **params: Any) -> Any:
+            """建页、调 page_setup，再按 mode 交付结果。"""
+            page: Any = _NoCdpPage() if cls.mode != "ok" else _CdpPage()
+            cls.page = page
+            setup = params.get("page_setup")
+            if not callable(setup):
+                raise TypeError("page_setup must be callable")
+            if cls.mode == "swallow":
+                with contextlib.suppress(Exception):
+                    setup(page)
+                return _fake_response("<html><body>swallowed</body></html>", url, 200)
+            if cls.mode == "raise":
+                with contextlib.suppress(Exception):
+                    setup(page)
+                raise RuntimeError("navigation failed")
+            setup(page)
+            return _fake_response("<html><body>rendered</body></html>", url, 200)
+
+    saved_fetcher = fetchers.StealthyFetcher
+    saved_render_fetcher = adapters.StealthyFetcher
+    saved_setup = adapters.page_setup
+    adapters.page_setup = lambda page: None
+    fetchers.StealthyFetcher = _RenderFetcher  # type: ignore[misc,assignment]
+    adapters.StealthyFetcher = _RenderFetcher  # type: ignore[misc,assignment]
+    try:
+        _RenderFetcher.mode = "ok"
+        rendered = adapters.render(
+            {
+                "url": "http://a.test/start",
+                "extraHeaders": {"X-Secret": "render"},
+                "extractionType": "text",
+            }
+        )
+        page = _RenderFetcher.page
+        check("render 成功路径仍返回 200", rendered.get("status") == 200, repr(rendered)[:200])
+        render_handler = page.context.session.handlers.get("Fetch.requestPaused")
+        check("render 装上了 CDP handler", callable(render_handler), repr(render_handler))
+        if callable(render_handler):
+            render_handler(
+                {
+                    "requestId": "render-cross",
+                    "request": {
+                        "url": "http://b.test/target",
+                        "headers": {"Accept": "*/*", "X-Secret": "render"},
+                    },
+                }
+            )
+            headers = _continued(page.context.session, "render-cross")
+            check("render 跨源请求不带自定义头", headers == {"Accept": "*/*"}, repr(headers))
+
+        for mode in ("swallow", "raise"):
+            _RenderFetcher.mode = mode
+            error = _expect(
+                "BAD_ARGS",
+                lambda: adapters.render(
+                    {
+                        "url": "http://a.test/start",
+                        "extraHeaders": {"X-Secret": "render"},
+                        "extractionType": "text",
+                    }
+                ),
+            )
+            check(
+                f"render {mode} 时上游吞/抛异常都失败关闭",
+                error is not None and _RenderFetcher.page.closed,
+                repr(error),
+            )
+    finally:
+        fetchers.StealthyFetcher = saved_fetcher  # type: ignore[misc]
+        adapters.StealthyFetcher = saved_render_fetcher  # type: ignore[misc]
+        adapters.page_setup = saved_setup
+        _RenderFetcher.mode = "ok"
+
+    class _NetworkStub:
+        """空网络记录器。"""
+
+        def search(self, **kwargs: Any) -> list[Any]:
+            """没有历史。"""
+            del kwargs
+            return []
+
+        def get(self, request_id: int) -> Any:
+            """没有单条记录。"""
+            del request_id
+            return None
+
+    class _SessionStub:
+        """会话替身：fetch 时按 mode 调 page_setup 并交付响应。"""
+
+        def __init__(self, page: Any, mode: str = "ok") -> None:
+            self.page = page
+            self.mode = mode
+            self.network = _NetworkStub()
+            self.closed = False
+            self.fetch_calls = 0
+
+        def fetch(self, url: str, **params: Any) -> Any:
+            """模拟上游：page_setup 异常在 swallow/raise 模式下被吞掉。"""
+            self.fetch_calls += 1
+            setup = params.get("page_setup")
+            if not callable(setup):
+                raise TypeError("page_setup must be callable")
+            if self.mode == "swallow":
+                with contextlib.suppress(Exception):
+                    setup(self.page)
+                return _fake_response("<html><body>swallowed</body></html>", url, 200)
+            if self.mode == "raise":
+                with contextlib.suppress(Exception):
+                    setup(self.page)
+                raise RuntimeError("navigation failed")
+            setup(self.page)
+            return _fake_response("<html><body>session</body></html>", url, 200)
+
+        def close(self) -> None:
+            """记下关闭。"""
+            self.closed = True
+
+    def _install_session(stub: _SessionStub) -> None:
+        """把替身挂到既有会话注册表。"""
+        adapters._SESSIONS["fix"] = _entry("stealth", stub)
+
+    saved_setup = adapters.page_setup
+    adapters.page_setup = lambda page: None
+    try:
+        session_page = _CdpPage()
+        session_stub = _SessionStub(session_page)
+        _install_session(session_stub)
+        first = adapters.session_fetch(
+            {
+                "sessionId": "fix",
+                "url": "http://a.test/start",
+                "extraHeaders": {"X-Secret": "session"},
+                "extractionType": "text",
+            }
+        )
+        check("session fetch 成功路径返回 200", first.get("status") == 200, repr(first)[:200])
+        second = adapters.session_fetch(
+            {
+                "sessionId": "fix",
+                "url": "http://b.test/target",
+                "extractionType": "text",
+            }
+        )
+        check("session fetch 第二次成功", second.get("status") == 200, repr(second)[:200])
+        check(
+            "session fetch 复用同一份 CDP 会话",
+            session_page.context.new_calls == 1,
+            repr(session_page.context.new_calls),
+        )
+        session_handler = session_page.context.session.handlers.get("Fetch.requestPaused")
+        check("session fetch 装上 CDP handler", callable(session_handler), repr(session_handler))
+        if callable(session_handler):
+            session_handler(
+                {
+                    "requestId": "session-cross",
+                    "request": {
+                        "url": "http://b.test/target",
+                        "headers": {"Accept": "*/*", "X-Secret": "session"},
+                    },
+                }
+            )
+            headers = _continued(session_page.context.session, "session-cross")
+            check("session fetch 第二次不带旧自定义头", headers == {"Accept": "*/*"}, repr(headers))
+
+        for mode in ("swallow", "raise"):
+            failed_page = _NoCdpPage()
+            _install_session(_SessionStub(failed_page, mode=mode))
+            error = _expect(
+                "BAD_ARGS",
+                lambda: adapters.session_fetch(
+                    {
+                        "sessionId": "fix",
+                        "url": "http://a.test/start",
+                        "extraHeaders": {"X-Secret": "session"},
+                        "extractionType": "text",
+                    }
+                ),
+            )
+            check(
+                f"session fetch {mode} 时上游吞/抛异常都失败关闭",
+                error is not None and failed_page.closed,
+                repr(error),
+            )
+    finally:
+        adapters.page_setup = saved_setup
+        adapters._SESSIONS.pop("fix", None)
+
+    class _CaptureSession(_SessionStub):
+        """capture 使用的会话替身。"""
+
+        last_page: Any = None
+
+        def __init__(self, **kwargs: Any) -> None:
+            del kwargs
+            page = _CdpPage()
+            type(self).last_page = page
+            super().__init__(page)
+
+        def start(self) -> None:
+            """起会话。"""
+
+    saved_session = fetchers.StealthySession
+    saved_setup = adapters.page_setup
+    adapters.page_setup = lambda page: None
+    fetchers.StealthySession = _CaptureSession  # type: ignore[misc,assignment]
+    try:
+        query = adapters._network_read({})
+        response, records = adapters._capture_once(
+            {"url": "http://a.test/start", "extraHeaders": {"X-Secret": "capture"}},
+            url="http://a.test/start",
+            query=query,
+        )
+        check("capture 成功路径返回响应", response.status == 200 and records == [], repr(response))
+        capture_page = _CaptureSession.last_page if hasattr(_CaptureSession, "last_page") else None
+        check("capture 成功路径建了会话页", capture_page is not None, repr(capture_page))
+    finally:
+        fetchers.StealthySession = saved_session  # type: ignore[misc]
+        adapters.page_setup = saved_setup
+
+    class _CaptureSwallow(_CaptureSession):
+        """capture 的吞异常替身。"""
+
+        def __init__(self, **kwargs: Any) -> None:
+            del kwargs
+            super().__init__()
+            self.mode = "swallow"
+            self.page = _NoCdpPage()
+
+    class _CaptureRaise(_CaptureSwallow):
+        """capture 的抛错替身。"""
+
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            self.mode = "raise"
+
+    for capture_cls in (_CaptureSwallow, _CaptureRaise):
+        fetchers.StealthySession = capture_cls  # type: ignore[misc,assignment]
+        try:
+            error = _expect(
+                "BAD_ARGS",
+                lambda: adapters._capture_once(
+                    {"url": "http://a.test/start", "extraHeaders": {"X-Secret": "capture"}},
+                    url="http://a.test/start",
+                    query=query,
+                ),
+            )
+            check(
+                f"{capture_cls.__name__} 时 capture 失败关闭",
+                error is not None,
+                repr(error),
+            )
+        finally:
+            fetchers.StealthySession = saved_session  # type: ignore[misc]
+
+    class _CapturePlain(_CaptureSession):
+        """capture 的普通异常替身：不触发 setup_failure，验证原异常继续上抛。"""
+
+        def fetch(self, url: str, **params: Any) -> Any:
+            """直接抛普通异常。"""
+            del url, params
+            raise RuntimeError("plain navigation failure")
+
+    fetchers.StealthySession = _CapturePlain  # type: ignore[misc,assignment]
+    try:
+        plain_error = ""
+        try:
+            adapters._capture_once(
+                {"url": "http://a.test/start", "extraHeaders": {"X-Secret": "capture"}},
+                url="http://a.test/start",
+                query=query,
+            )
+        except RuntimeError as error:
+            plain_error = str(error)
+        check("capture 无 setup_failure 时保留原异常", "plain navigation failure" in plain_error, plain_error)
+    finally:
+        fetchers.StealthySession = saved_session  # type: ignore[misc]

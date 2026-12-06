@@ -129,7 +129,7 @@ THE SOFTWARE.
 
 | 依赖 | 版本 | 许可 | 引入方 |
 | --- | --- | --- | --- |
-| `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.3.3） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
+| `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.3.4） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
 | `scrapling` | 0.5.2 | BSD-3-Clause | Python sidecar |
 | `pypdf` | 7.2.0 | BSD-3-Clause | 可选 `documents` 能力包的 PDF 文本读取 |
 | `browserforge` | 1.2.4 | MIT | Scrapling 静态抓取的浏览器头生成 |
@@ -152,8 +152,8 @@ THE SOFTWARE.
 `installCapabilityPack` 先判平台，其余平台在任何下载之前抛 `INSTALL_PACK_BLOCKED`；
 `runtime-manifest.json` 也只收录 `darwinArm64` 一份资产，另列出不支持的三种平台。
 
-- **Python 3.14.9**：来自 `astral-sh/python-build-standalone` 的
-  `cpython-3.14.9+20261021-aarch64-apple-darwin-install_only.tar.gz`；URL、体积与 SHA256
+- **Python 3.14.10**：来自 `astral-sh/python-build-standalone` 的
+  `cpython-3.14.10+20261201-aarch64-apple-darwin-install_only.tar.gz`；URL、体积与 SHA256
   钉在 `runtime-manifest.json`，下载后先校验再解压。
 - **完整 Chromium**：由 `patchright install chromium` 从 Playwright 的 CDN 下载；不含
   `--only-shell`，因为 headless shell 的组件不足以跑 `StealthyFetcher`（V2）。
@@ -169,20 +169,21 @@ THE SOFTWARE.
 
 | 包 | 声明范围 |
 | --- | --- |
-| `@deepseek-ai/dsh` | ^0.2.3-alpha.3 |
-| `@deepseek-ai/dsh-error` | ^0.2.3-alpha.3 |
-| `@deepseek-ai/dsh-output-retention` | ^0.2.3-alpha.3 |
-| `@deepseek-ai/dsh-tools` | ^0.2.3-alpha.3 |
-| `@deepseek-ai/dsh-typert-protocol` | ^0.2.3-alpha.3 |
-| `@deepseek-ai/dsh-web` | ^0.2.3-alpha.3 |
-| `@deepseek-ai/schemastery` | ^3.20.0-alpha.2 |
+| `@deepseek-ai/dsh` | ^0.2.3-alpha.4 |
+| `@deepseek-ai/dsh-error` | ^0.2.3-alpha.4 |
+| `@deepseek-ai/dsh-llm` | ^0.2.3-alpha.4 |
+| `@deepseek-ai/dsh-output-retention` | ^0.2.3-alpha.4 |
+| `@deepseek-ai/dsh-tools` | ^0.2.3-alpha.4 |
+| `@deepseek-ai/dsh-typert-protocol` | ^0.2.3-alpha.4 |
+| `@deepseek-ai/dsh-web` | ^0.2.3-alpha.4 |
+| `@deepseek-ai/schemastery` | ^3.20.0-alpha.3 |
 | `react` | ^19.3.1 |
 | `react-dom` | ^19.3.1 |
 
 产物里 `host.js` 运行期按值 import 的是六枚：`@deepseek-ai/dsh-error`、
 `@deepseek-ai/dsh-output-retention`、`@deepseek-ai/dsh-tools`、
 `@deepseek-ai/dsh-typert-protocol`、`@deepseek-ai/dsh-web` 与 `@deepseek-ai/schemastery`；
-`@deepseek-ai/dsh` 只用于类型与装载契约。其余 `@deepseek-ai/*` 是本仓 devDependencies，
+`@deepseek-ai/dsh` 与 `@deepseek-ai/dsh-llm` 只用于类型与装载契约。其余 `@deepseek-ai/*` 是本仓 devDependencies，
 只用于类型检查与客户端构建，产物里没有对它们的运行期 import。
 
 ## Client externals

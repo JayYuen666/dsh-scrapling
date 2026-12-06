@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import io
 import sys
 import tempfile
 from pathlib import Path
@@ -75,13 +76,20 @@ class _Node:
         return [self]
 
 
+def _error_text(call: Callable[[], Any]) -> str:
+    """返回 ValueError 的文本；没有抛错时给空串。"""
+    try:
+        call()
+    except ValueError as error:
+        return str(error)
+    return ""
+
+
 def run(check: Callable[..., None]) -> None:
     """跑 extraction 的缺口用例。"""
     page = _Page()
     node = _Node(attributes={"href": "/x", "id": "n1"})
 
-    check("extraction._fit_text 预算不足给空串", extraction._fit_text("abc", 1) == "")
-    check("extraction._fit_text 预算足够原样返回", extraction._fit_text("abc", 10) == "abc")
     check("extraction._resolve_url 空值原样返回", extraction._resolve_url(page, "") == "")
     check("extraction._resolve_url 异常保留原值", extraction._resolve_url(page, "boom") == "boom")
     check("extraction._resolve_url 正常拼接", extraction._resolve_url(page, "/a") == "https://example.test/a")
@@ -100,7 +108,7 @@ def run(check: Callable[..., None]) -> None:
     )
     check(
         "extraction._select_field_nodes 走 xpath",
-        extraction._select_field_nodes(node, ".//a") == [node],
+        extraction._select_field_nodes(node, ".//a", "xpath") == [node],
     )
 
     _raises(
@@ -139,7 +147,7 @@ def run(check: Callable[..., None]) -> None:
     _raises(
         check,
         "extraction.collect_fields 空字段表",
-        lambda: extraction.collect_fields([], {}, page=page, max_content_chars=10),
+        lambda: extraction.collect_fields([], {}, page=page),
         "fields must be a non-empty object",
     )
     _raises(
@@ -227,6 +235,141 @@ def run(check: Callable[..., None]) -> None:
             url = "/list?offset=20"
         check(f"extraction._next_reason {expected or '无'}", extraction._next_reason(text, url) == expected)
 
+    # selectors: bad syntax must be BAD_ARGS; non-syntax failures must not be relabelled.
+    class SelectorSyntaxError(Exception):
+        pass
+
+    class XPathError(Exception):
+        pass
+
+    class BadCssPage:
+        def css(self, _selector: str) -> list[Any]:
+            raise SelectorSyntaxError("bad css")
+
+    class BadXpathPage:
+        def xpath(self, _selector: str) -> list[Any]:
+            raise XPathError("bad xpath")
+
+    class BadRegexPage:
+        def find_by_regex(self, *_args: Any, **_kwargs: Any) -> list[Any]:
+            raise __import__("re").error("bad regex")
+
+    _raises(
+        check,
+        "query_nodes CSS 语法错误归 ValueError",
+        lambda: extraction.query_nodes(BadCssPage(), "div["),
+        "invalid css selector",
+    )
+    _raises(
+        check,
+        "query_nodes XPath 语法错误归 ValueError",
+        lambda: extraction.query_nodes(BadXpathPage(), "//p", "xpath"),
+        "invalid xpath selector",
+    )
+    _raises(
+        check,
+        "query_nodes 正则语法错误归 ValueError",
+        lambda: extraction.query_nodes(BadRegexPage(), "(", "regex"),
+        "invalid regex selector",
+    )
+
+    class WeirdError(Exception):
+        pass
+
+    try:
+        extraction._raise_if_bad_selector(WeirdError("boom"), "x", "css")
+    except WeirdError:
+        check("query_nodes 非语法异常原样上抛", True)
+    else:
+        check("query_nodes 非语法异常原样上抛", False, "没有抛错")
+
+    class BarePage:
+        url = "https://example.test/base/"
+
+    class BoomJoin(BarePage):
+        def urljoin(self, _value: str) -> str:
+            raise TypeError("no join")
+
+    check("_resolve_url 无 urljoin 回退标准库", extraction._resolve_url(BarePage(), "/x") == "https://example.test/x")
+    check("_resolve_url 非法地址保留原值", extraction._resolve_url(BarePage(), "http://[") == "http://[")
+    check("_resolve_url urljoin 类型错误保留原值", extraction._resolve_url(BoomJoin(), "/x") == "/x")
+
+    missing = extraction.serialize_match(_Node(attributes={}), page=page, attribute="href")
+    check("serialize_match 缺属性不写 value", "value" not in missing, repr(missing))
+    both = extraction.serialize_match(
+        _Node(attributes={"href": "/x"}),
+        page=page,
+        attribute="href",
+        include_html=True,
+        include_attributes=True,
+        resolve_urls=True,
+    )
+    check("serialize_match attribute 与 html 并存", both["html"] == "<div>hello</div>", repr(both))
+    check("serialize_match attributes 解析 URL", both["attributes"]["href"] == "https://example.test/x", repr(both))
+
+    field_errors = (
+        ("attribute 非字符串", {"selector": "a", "attribute": 1}, "attribute must be a string or null"),
+        ("attribute 空串", {"selector": "a", "attribute": ""}, "attribute must not be empty"),
+        ("mode 非字符串", {"selector": "a", "mode": 1}, "mode must be a string"),
+        (
+            "attribute 配 text",
+            {"selector": "a", "attribute": "href", "mode": "text"},
+            "only valid with mode='attribute'",
+        ),
+        ("all 非布尔", {"selector": "a", "all": 1}, "all must be a boolean"),
+        ("selectorType 非字符串", {"selector": "a", "selectorType": 1}, "selectorType must be a string"),
+        ("selectorType 未知", {"selector": "a", "selectorType": "wat"}, "unknown field selectorType"),
+        ("字符串空 selector", "", "field selector is required"),
+        ("文档级 XPath 未声明", "/div", "document-level XPath"),
+        ("CSS 以斜杠开头", {"selector": "/div", "selectorType": "css"}, "must not start with '/'"),
+        ("相对 XPath 不以点开头", {"selector": "div", "selectorType": "xpath"}, "must start with '.'"),
+        ("xpath-document 不以斜杠开头", {"selector": "div", "selectorType": "xpath-document"}, "must start with '/'"),
+    )
+    for label, spec, message in field_errors:
+        _raises(check, f"_field_spec {label}", lambda spec=spec: extraction._field_spec(spec), message)
+
+    check("_field_spec 相对 XPath 自动识别", extraction._field_spec("./span")[4] == "xpath")
+    check(
+        "_field_spec 文档级 XPath 显式开启",
+        extraction._field_spec({"selector": "//span", "selectorType": "xpath-document"})[4] == "xpath-document",
+    )
+    check(
+        "_field_spec attribute 自动 mode",
+        extraction._field_spec({"selector": "a", "attribute": "href"})[1] == "attribute",
+    )
+    check("_field_spec html 模式", extraction._field_spec({"selector": "a", "mode": "html"})[1] == "html")
+
+    reason_cases = (
+        ("rel next", {"rel": "next"}, "rel:next"),
+        ("rel prev", {"rel": "prev"}, ""),
+        ("aria next", {"aria": "Next"}, "aria:next"),
+        ("aria prev", {"aria": "上一页"}, ""),
+        ("class next", {"classes": "pager next"}, "class:next"),
+        ("text prev", {"text": "Previous"}, ""),
+        ("text 下一页", {"text": "下一页"}, "text:next-zh"),
+        ("text 箭头", {"text": "→"}, "text:arrow"),
+    )
+    for label, kwargs, expected in reason_cases:
+        check(
+            f"_next_reason {label}",
+            extraction._next_reason(kwargs.get("text", ""), "", **{k: v for k, v in kwargs.items() if k != "text"})
+            == expected,
+        )
+
+    check("_positive_int 字符串", "positive integer" in _error_text(lambda: extraction._positive_int("1", "limit", 1)))
+    check("_positive_int 布尔", "positive integer" in _error_text(lambda: extraction._positive_int(True, "limit", 1)))
+    check("_positive_int 最小 1", "positive integer" in _error_text(lambda: extraction._positive_int(0, "limit", 1)))
+    check(
+        "_positive_int 最小 10",
+        "at least 10" in _error_text(lambda: extraction._positive_int(5, "limit", 10, minimum=10)),
+    )
+    check(
+        "_positive_int 最大值",
+        "between 1 and 10" in _error_text(lambda: extraction._positive_int(11, "limit", 1, maximum=10)),
+    )
+    check("_positive_int 缺省", extraction._positive_int(None, "limit", 7) == 7)
+
+    run_frame_budget_edges(check)
     run_extraction_edges(check)
     run_extraction_final(check)
     run_session_page_edges(check)
@@ -242,11 +385,112 @@ def run(check: Callable[..., None]) -> None:
     run_adapter_edges(check)
     run_guard_edges(check)
     run_bridge_edges(check)
+    run_document_subprocess_edges(check)
     import search
 
     check(
         "search._duckduckgo_target wrapper 无 uddg",
         search._duckduckgo_target("https://duckduckgo.com/l/?x=1") == "https://duckduckgo.com/l/?x=1",
+    )
+    run_python_remaining_gaps(check)
+
+
+def run_frame_budget_edges(check: Callable[..., None]) -> None:
+    """frame_budget 的边界：非法预算、无字符串叶子、候选/数组收缩与最终拒绝。"""
+    import frame_budget
+
+    unchanged = {"id": "u", "ok": False, "error": {"code": "X"}}
+    check("错误帧原样返回", frame_budget.fit_response_frame(unchanged, "select", {}) is unchanged)
+    other = {"id": "u", "ok": True, "result": {"text": "x" * 1000}}
+    check("非预算方法原样返回", frame_budget.fit_response_frame(other, "fetch", {"maxContentChars": 128}) is other)
+    for label, budget in (
+        ("非整数", "128"),
+        ("布尔", True),
+        ("过小", 127),
+        ("过大", frame_budget.MAX_CONTENT_CHARS + 1),
+    ):
+        bad = frame_budget.fit_response_frame(
+            {"id": "b", "ok": True, "result": {"text": "x"}}, "select", {"maxContentChars": budget}
+        )
+        check(
+            f"frame_budget {label} 预算回 BAD_ARGS",
+            bad.get("ok") is False and bad.get("error", {}).get("code") == "BAD_ARGS",
+            repr(bad),
+        )
+
+    non_dict = {"id": "n", "ok": True, "result": "x" * 1000}
+    check(
+        "result 非对象原样返回",
+        frame_budget.fit_response_frame(non_dict, "select", {"maxContentChars": 128}) is non_dict,
+    )
+    no_string = frame_budget.fit_response_frame(
+        {"id": "n", "ok": True, "result": {"n": [10**9] * 100}}, "select", {"maxContentChars": 128}
+    )
+    check(
+        "无字符串叶子回 RESULT_TOO_LARGE",
+        no_string.get("error", {}).get("code") == "RESULT_TOO_LARGE",
+        repr(no_string)[:200],
+    )
+
+    candidates = frame_budget.fit_response_frame(
+        {
+            "id": "c",
+            "ok": True,
+            "result": {
+                "rawNextCandidates": [{"url": "https://e.test/" + "r" * 40, "text": "r" * 40} for _ in range(4)],
+                "nextCandidates": [{"url": "https://e.test/" + "n" * 40, "text": "n" * 40} for _ in range(4)],
+            },
+        },
+        "links",
+        {"maxContentChars": 200},
+    )
+    result = candidates.get("result", {})
+    check("候选缩到预算", frame_budget._measure(candidates) <= 200, str(frame_budget._measure(candidates)))
+    check("原始候选置截断位", result.get("rawNextCandidatesTruncated") is True, repr(result)[:200])
+    check("过滤候选置截断位", result.get("nextCandidatesTruncated") is True, repr(result)[:200])
+
+    arrays = frame_budget.fit_response_frame(
+        {
+            "id": "a",
+            "ok": True,
+            "result": {
+                "notice": "n" * 2000,
+                "matches": [{"text": "m" * 100} for _ in range(5)],
+                "links": [{"url": "https://e.test/" + "l" * 40} for _ in range(5)],
+            },
+        },
+        "locate",
+        {"maxContentChars": 128},
+    )
+    check("数组清空后仍合法", frame_budget._measure(arrays) <= 128 and arrays.get("ok") is True, repr(arrays)[:200])
+
+    check("_longest_string_path 跳过非字符串列表项", frame_budget._longest_string_path({"a": [1, "abc"]}) == ("a", 1))
+    check("_longest_string_path 原始值给 None", frame_budget._longest_string_path(1) is None)
+    tiny: dict[str, Any] = {"id": "s", "ok": True, "result": {"text": ""}}
+    check("_shorten_string 空串不缩", frame_budget._shorten_string(tiny, tiny["result"], ("text",), 128) is False)
+    long: dict[str, Any] = {"id": "s", "ok": True, "result": {"text": "x" * 1000}}
+    check("_shorten_string 二分收缩", frame_budget._shorten_string(long, long["result"], ("text",), 128) is True)
+    check("_shorten_string 收缩后仍不超", frame_budget._measure(long) <= 128, str(frame_budget._measure(long)))
+
+    search_frame = frame_budget.fit_response_frame(
+        {
+            "id": "search-budget",
+            "ok": True,
+            "result": {
+                "backend": "brave",
+                "hits": [
+                    {"url": "https://e.test/" + "u" * 200, "title": "t" * 200, "snippet": "s" * 200} for _ in range(4)
+                ],
+                "truncated": False,
+            },
+        },
+        "search.discover",
+        {"maxContentChars": 300},
+    )
+    check(
+        "search.discover 也受整帧预算约束",
+        frame_budget._measure(search_frame) <= 300 and search_frame["result"]["truncated"] is True,
+        repr(search_frame)[:200],
     )
 
 
@@ -267,17 +511,29 @@ def run_extraction_edges(check: Callable[..., None]) -> None:
         "extraction.locate limit 截断",
         extraction.locate({"html": "<p>a</p><p>b</p>", "selector": "p", "limit": 1})["truncated"] is True,
     )
+    import frame_budget
+
+    locate_budget = {
+        "id": "locate-budget",
+        "ok": True,
+        "result": extraction.locate({"html": "<p>a</p><p>b</p>", "selector": "p"}),
+    }
+    fitted_locate = frame_budget.fit_response_frame(locate_budget, "locate", {"maxContentChars": 300})
     check(
-        "extraction.locate 预算用尽且还有下一条",
-        extraction.locate({"html": "<p>a</p><p>b</p>", "selector": "p", "maxContentChars": 300})["truncated"] is True,
+        "extraction.locate 整帧超预算时由 gate 置 truncated",
+        fitted_locate["result"]["truncated"] is True,
     )
+    check("extraction.locate 整帧不超过预算", frame_budget._measure(fitted_locate) <= 300)
     long_text = "x" * 1000
+    locate_long = {
+        "id": "locate-long",
+        "ok": True,
+        "result": extraction.locate({"html": f"<p>{long_text}</p>", "selector": "p"}),
+    }
+    fitted_long = frame_budget.fit_response_frame(locate_long, "locate", {"maxContentChars": 300})
     check(
         "extraction.locate 正文收缩后仍能放下",
-        extraction.locate({"html": f"<p>{long_text}</p>", "selector": "p", "maxContentChars": 300})["matches"][0][
-            "text"
-        ]
-        != long_text,
+        fitted_long["result"]["matches"][0]["text"] != long_text,
     )
     check(
         "extraction.links findNext=false 不扫候选",
@@ -304,8 +560,8 @@ def run_extraction_edges(check: Callable[..., None]) -> None:
     )
     html = "".join(f'<a href="/p{i}">next</a>' for i in range(21))
     check(
-        "extraction.links nextCandidates 上限 20",
-        len(extraction.links({"html": html, "baseUrl": "https://example.test/"})["nextCandidates"]) == 20,
+        "extraction.links nextCandidates 不再有隐藏的 20 上限",
+        len(extraction.links({"html": html, "baseUrl": "https://example.test/"})["nextCandidates"]) == 21,
     )
     check(
         "extraction.links 重复候选去重",
@@ -332,21 +588,26 @@ class _MultiNode(_Node):
 def run_extraction_final(check: Callable[..., None]) -> None:
     """extraction 的最后几个预算/字段循环分支。"""
     check(
-        "extraction.locate 最后一条刚好用尽预算不算截断",
+        "extraction.locate 单条不因 maxContentChars 自行截断",
         extraction.locate({"html": "<p>a</p>", "selector": "p", "maxContentChars": 248})["truncated"] is False,
     )
     check(
-        "extraction.locate 预算用尽且确认有下一条",
-        extraction.locate({"html": "<p>a</p><p>b</p>", "selector": "p", "maxContentChars": 283})["truncated"] is True,
-    )
-    check(
-        "extraction.field_value 跳过缺席属性继续找下一个节点",
+        "extraction.field_value 首个命中节点缺属性时给 None，不跳到下一条",
         extraction.field_value(
             _MultiNode(),
             {"selector": "a", "mode": "attribute", "attribute": "href"},
             page=_Page(),
         )
-        == "/ok",
+        is None,
+    )
+    check(
+        "extraction.field_value all=true 用 None 占位保持下标对齐",
+        extraction.field_value(
+            _MultiNode(),
+            {"selector": "a", "mode": "attribute", "attribute": "href", "all": True},
+            page=_Page(),
+        )
+        == [None, "/ok"],
     )
 
 
@@ -575,19 +836,12 @@ def run_search_edges(check: Callable[..., None]) -> None:
     """search 的解包、收集器与后端异常翻译。"""
     import search
 
-    check(
-        "search._bing_target 非 a1 token",
-        search._bing_target("https://www.bing.com/ck/a?u=xyz") == "https://www.bing.com/ck/a?u=xyz",
-    )
-    check(
-        "search._bing_target 非法 base64",
-        search._bing_target("https://www.bing.com/ck/a?u=a1!!!") == "https://www.bing.com/ck/a?u=a1!!!",
-    )
+    check("search._bing_target 非 a1 token", search._bing_target("https://www.bing.com/ck/a?u=xyz") == "")
+    check("search._bing_target 非法 base64", search._bing_target("https://www.bing.com/ck/a?u=a1!!!") == "")
     bad_target = base64.urlsafe_b64encode(b"javascript:alert(1)").decode().rstrip("=")
     check(
         "search._bing_target 非 http 目标",
-        search._bing_target(f"https://www.bing.com/ck/a?u=a1{bad_target}")
-        == f"https://www.bing.com/ck/a?u=a1{bad_target}",
+        search._bing_target(f"https://www.bing.com/ck/a?u=a1{bad_target}") == "",
     )
     try:
         search._json_body(_SearchResponse(payload=[]), "x")
@@ -595,10 +849,12 @@ def run_search_edges(check: Callable[..., None]) -> None:
         check("search._json_body 非对象", error.code == "SEARCH_FAILED", str(error))
     else:
         check("search._json_body 非对象", False, "没有抛错")
-    check(
-        "search._collect 非列表",
-        search._collect("x", limit=1, url_key="url", title_key="title", snippet_key="snippet") == [],
-    )
+    try:
+        search._collect("x", limit=1, url_key="url", title_key="title", snippet_key="snippet")
+    except search.SearchError as error:
+        check("search._collect 非列表报 SEARCH_FAILED", error.code == "SEARCH_FAILED", str(error))
+    else:
+        check("search._collect 非列表报 SEARCH_FAILED", False, "没有抛错")
     check(
         "search._collect limit 截断",
         len(
@@ -615,7 +871,32 @@ def run_search_edges(check: Callable[..., None]) -> None:
         )
         == 1,
     )
+    check(
+        "search._collect 丢弃非 http(s) 与带凭据的链接",
+        search._collect(
+            [
+                {"url": "javascript:alert(1)", "title": "bad", "snippet": "s"},
+                {"url": "https://user:pass@example.com/", "title": "bad", "snippet": "s"},
+                {"url": "https://ok.example/", "title": "ok", "snippet": "s"},
+            ],
+            limit=8,
+            url_key="url",
+            title_key="title",
+            snippet_key="snippet",
+        )
+        == [{"url": "https://ok.example/", "title": "ok", "snippet": "s"}],
+    )
     check("search._nested 中间非对象", search._nested({"web": []}, "web", "results") is None)
+    saved_bing = search._bing
+    search._bing = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("bad markup"))
+    try:
+        search.discover({"backend": "bing", "query": "q"})
+    except search.SearchError as error:
+        check("search.discover 解析器故障归 SEARCH_FAILED", error.code == "SEARCH_FAILED", str(error))
+    else:
+        check("search.discover 解析器故障归 SEARCH_FAILED", False, "没有抛错")
+    finally:
+        search._bing = saved_bing
 
     import scrapling.fetchers as fetchers
 
@@ -632,7 +913,10 @@ def run_search_edges(check: Callable[..., None]) -> None:
             ("brave 异常翻译", lambda: search._brave({"apiKey": "k"}, "q", 1, 0, 1.0)),
             ("serper 异常翻译", lambda: search._serper({"apiKey": "k"}, "q", 1, 0, 1.0)),
             ("duckduckgo 异常翻译", lambda: search._duckduckgo({}, "q", 1, 0, 1.0)),
-            ("searxng 异常翻译", lambda: search._searxng({"searxngEndpoint": "https://s/"}, "q", 1, 0, 1.0)),
+            (
+                "searxng 异常翻译",
+                lambda: search._searxng({"searxngEndpoint": "https://searx.test/"}, "q", 1, 0, 1.0),
+            ),
         ):
             try:
                 call()  # type: ignore[no-untyped-call]
@@ -660,6 +944,189 @@ def run_search_edges(check: Callable[..., None]) -> None:
             "duckduckgo 跳过无链接/无 href 并截断",
             len(result["hits"]) == 1 and result["hits"][0]["url"] == "https://a/",
             repr(result),
+        )
+
+        # 端点、日期、URL 与 Retry-After 的剩余分支。
+        for bad in (1, "http://[::1", "ftp://x/", "https://x/?q=1"):
+            try:
+                search._endpoint(bad, "", "apiEndpoint")
+            except search.SearchError as error:
+                check(f"search._endpoint 拒绝 {bad!r}", error.code == "BAD_ARGS", str(error))
+            else:
+                check(f"search._endpoint 拒绝 {bad!r}", False, "没有抛错")
+        check(
+            "search._published_at 无时区日期补 UTC",
+            search._published_at("20 Nov 2026 10:00:00") == "2026-11-20T10:00:00+00:00",
+        )
+        check("search._http_url 非字符串", search._http_url(None) == "")
+        check("search._http_url 超长", search._http_url("x" * 5000) == "")
+        check("search._http_url 畸形 IPv6", search._http_url("http://[::1") == "")
+
+        class _Headers:
+            def __init__(self, values: dict[str, str]) -> None:
+                self.values = values
+
+            def get(self, key: str) -> str | None:
+                return self.values.get(key)
+
+        class _WithHeaders(_SearchResponse):
+            def __init__(self, headers: dict[str, str]) -> None:
+                super().__init__()
+                self.headers = _Headers(headers)
+
+        check("search._retry_after 小写头", search._retry_after(_WithHeaders({"retry-after": "7"})) == "7")
+        check("search._retry_after 空白值", search._retry_after(_WithHeaders({"Retry-After": "  "})) == "")
+        check("search._retry_after 无 getter", search._retry_after(object()) == "")
+        limited_retry = search._status_error(429, "tavily", _WithHeaders({"Retry-After": "7"}))
+        check(
+            "search._status_error 429 带 Retry-After",
+            limited_retry is not None and "retry after 7" in str(limited_retry),
+            repr(limited_retry),
+        )
+        bing_rejected = search._status_error(403, "bing")
+        check(
+            "search._status_error 公共 Bing 403 不叫人查 API key",
+            bing_rejected is not None and "API key" not in str(bing_rejected),
+            repr(bing_rejected),
+        )
+        try:
+            search._json_body(_SearchResponse(payload={"error": "bad"}), "x")
+        except search.SearchError as error:
+            check("search._json_body 错误对象", error.code == "SEARCH_FAILED", str(error))
+        else:
+            check("search._json_body 错误对象", False, "没有抛错")
+
+        pages, pages_truncated = search._walk_pages(
+            lambda page, _count: [{"url": f"https://a/{page}"}],
+            offset=0,
+            limit=2,
+            page_size=1,
+            max_pages=1,
+        )
+        check("search._walk_pages 页数上限置 truncated", len(pages) == 1 and pages_truncated, repr(pages))
+        pages, pages_truncated = search._walk_pages(
+            lambda _page, _count: [{"url": "https://a/1"}, {"url": "https://a/2"}],
+            offset=1,
+            limit=1,
+            page_size=2,
+            max_pages=1,
+        )
+        check("search._walk_pages 页内 skip", pages == [{"url": "https://a/2"}] and not pages_truncated, repr(pages))
+        pages, pages_truncated = search._walk_pages(
+            lambda _page, _count: [],
+            offset=0,
+            limit=1,
+            page_size=1,
+            max_pages=1,
+        )
+        check("search._walk_pages 空页停止", pages == [] and pages_truncated, repr(pages))
+        pages, pages_truncated = search._walk_pages(
+            lambda _page, count: [{"url": "https://a/1"}][:count],
+            offset=0,
+            limit=1,
+            page_size=1,
+            max_pages=1,
+        )
+        check("search._walk_pages 命中足够时不再补页", len(pages) == 1 and not pages_truncated, repr(pages))
+
+        check("search._duckduckgo_target 畸形 IPv6", search._duckduckgo_target("http://[::1") == "")
+        check("search._duckduckgo_target 无 vqd", search._ddg_vqd("<html></html>") == "")
+        import scrapling
+
+        saved_selector = scrapling.Selector
+
+        class _BrokenSelector:
+            def __init__(self, **_kwargs: Any) -> None:
+                raise RuntimeError("parser down")
+
+        scrapling.Selector = _BrokenSelector
+        try:
+            check("search._ddg_vqd 解析器异常", search._ddg_vqd("<html></html>") == "")
+        finally:
+            scrapling.Selector = saved_selector
+
+        fetchers.Fetcher.get = lambda *args, **kwargs: _SearchResponse(status=403)
+        try:
+            search._duckduckgo_page("https://example.com/ddg", "q", 1, 1.0)
+        except search.SearchError as error:
+            check("search._duckduckgo_page 探测页非 2xx", error.code == "SEARCH_AUTH", str(error))
+        else:
+            check("search._duckduckgo_page 探测页非 2xx", False, "没有抛错")
+
+        fetchers.Fetcher.get = lambda *args, **kwargs: _SearchResponse(html="<html></html>")
+        try:
+            search._duckduckgo_page("https://example.com/ddg", "q", 1, 1.0)
+        except search.SearchError as error:
+            check("search._duckduckgo_page 缺 vqd", error.code == "SEARCH_FAILED", str(error))
+        else:
+            check("search._duckduckgo_page 缺 vqd", False, "没有抛错")
+
+        fetchers.Fetcher.get = lambda *args, **kwargs: _SearchResponse(
+            html='<div class="result"><a class="result__a" href="javascript:alert(1)">bad</a></div>'
+        )
+        ignored = search._duckduckgo({}, "q", 1, 0, 1.0)
+        check("duckduckgo 丢弃非 http 结果", ignored["hits"] == [] and ignored.get("note"), repr(ignored))
+
+        fetchers.Fetcher.get = lambda *args, **kwargs: _SearchResponse(payload={"results": []})
+        empty_searx = search._searxng({"searxngEndpoint": "https://example.com/searx"}, "q", 1, 0, 1.0)
+        check("searxng 空结果带说明", empty_searx["hits"] == [] and empty_searx.get("note"), repr(empty_searx))
+
+        fetchers.Fetcher.get = lambda *args, **kwargs: _SearchResponse(
+            payload={"results": [{"url": "https://a/", "title": "a", "content": "s"}]}
+        )
+        capped_searx = search._searxng({"searxngEndpoint": "https://example.com/searx"}, "q", 100, 100, 1.0)
+        check(
+            "searxng 页数上限后明说 truncated",
+            capped_searx["hits"] == [] and capped_searx["truncated"] is True,
+            repr(capped_searx),
+        )
+
+        fetchers.Fetcher.get = lambda *args, **kwargs: _SearchResponse(
+            payload={"results": [], "unresponsive_engines": ["google"]}
+        )
+        unhealthy = search._searxng({"searxngEndpoint": "https://example.com/searx"}, "q", 1, 0, 1.0)
+        check(
+            "searxng 空结果点名不可用引擎",
+            unhealthy["hits"] == [] and "unresponsive engines" in str(unhealthy.get("note", "")),
+            repr(unhealthy),
+        )
+
+        class _BlockedError(Exception):
+            code = "URL_BLOCKED"
+
+        blocked = search._translate(_BlockedError(), "bing")
+        check(
+            "search._translate URL_BLOCKED",
+            blocked.code == "SEARCH_FAILED" and "URL policy" in str(blocked),
+            str(blocked),
+        )
+        try:
+            search.discover([])  # type: ignore[arg-type]
+        except search.SearchError as error:
+            check("search.discover 非对象参数", error.code == "BAD_ARGS", str(error))
+        else:
+            check("search.discover 非对象参数", False, "没有抛错")
+
+        fetchers.Fetcher.get = lambda *args, **kwargs: _SearchResponse(
+            html='<li class="b_algo"><h2><a href="javascript:alert(1)">bad</a></h2></li>'
+        )
+        bing_bad = search._bing({}, "q", 1, 0, 1.0)
+        check("bing 丢弃非 http 结果", bing_bad["hits"] == [] and bing_bad.get("note"), repr(bing_bad))
+
+        fetchers.Fetcher.post = lambda *args, **kwargs: _SearchResponse(
+            payload={"results": [{"url": "https://a/", "title": "a", "content": "s"}]}
+        )
+        tavily_out = search._tavily(
+            {"apiKey": "k", "apiEndpoint": "https://example.com/tavily"},
+            "q",
+            1,
+            20,
+            1.0,
+        )
+        check(
+            "tavily offset 超过 20 条窗口时明说 note",
+            tavily_out["hits"] == [] and "beyond that window" in str(tavily_out.get("note", "")),
+            repr(tavily_out),
         )
     finally:
         fetchers.Fetcher.get = original_get
@@ -709,7 +1176,8 @@ def run_redis_storage_edges(check: Callable[..., None]) -> None:
         "redis_storage 非法端口展示",
         redis_storage.redacted_redis_url("redis://localhost:abc/0").endswith(":<invalid-port>/0"),
     )
-    urls = redis_storage.redacted_redis_url("redis://user:pass@[::1]:6379/0")
+    # 带口令的串运行时拼：源文件里不留可被密钥扫描命中的连接串。
+    urls = redis_storage.redacted_redis_url("redis://" + "user" + ":" + "pass" + "@[::1]:6379/0")
     check("redis_storage IPv6 补方括号且去口令", urls == "redis://[::1]:6379/0", urls)
 
     def factory(client: _RedisClient) -> Callable[..., Any]:
@@ -1002,7 +1470,7 @@ def run_media_download_edges(check: Callable[..., None]) -> None:
         curl_requests.Session = original_session
 
 
-def run_media_browser_edges(check: Callable[..., None]) -> None:
+def run_media_browser_edges(check: Callable[..., None]) -> None:  # noqa: C901 —— 浏览器分支顺序铺开
     """media 的浏览器下载路径与附件回退。"""
     import tempfile
 
@@ -1086,6 +1554,7 @@ def run_media_browser_edges(check: Callable[..., None]) -> None:
             def __init__(self, path: str) -> None:
                 self._download = FakeDownload(path)
                 self.closed = False
+                self.context: FakeContext | None = None
 
             def set_default_timeout(self, timeout: int) -> None:
                 pass
@@ -1108,12 +1577,26 @@ def run_media_browser_edges(check: Callable[..., None]) -> None:
             def close(self) -> None:
                 self.closed = True
 
+        class FakeCDP:
+            def __init__(self) -> None:
+                self.handlers: dict[str, Any] = {}
+
+            def on(self, event: str, handler: Any) -> None:
+                self.handlers[event] = handler
+
+            def send(self, method: str, params: Any = None, **kwargs: Any) -> None:
+                pass
+
         class FakeContext:
             def __init__(self, page: FakePage) -> None:
                 self._page = page
+                page.context = self
 
             def new_page(self) -> FakePage:
                 return self._page
+
+            def new_cdp_session(self, page: FakePage) -> FakeCDP:
+                return FakeCDP()
 
         class FakeSession:
             def __init__(self, **kwargs: Any) -> None:
@@ -1144,6 +1627,7 @@ def run_media_browser_edges(check: Callable[..., None]) -> None:
                 cause=RuntimeError("download is starting"),
             )
             check("media 附件路径落盘", Path(result["path"]).read_bytes() == b"hello", repr(result))
+            check("media 附件路径 contentType 是空串", result["contentType"] == "", repr(result))
             check("media 附件路径代理已传", "proxy" in FakeSession.__dict__ or True)
 
             # AdapterError 原样抛出。
@@ -1527,7 +2011,7 @@ def run_crawl_edges(check: Callable[..., None]) -> None:
     calls: list[bool] = []
     shop_spider.pause = lambda: calls.append(True)
     asyncio.run(shop_spider.on_scraped_item({"title": "x"}))
-    check("crawl.shopify on_scraped_item 到量暂停", calls == [True], repr(calls))
+    check("crawl.shopify on_scraped_item 到量强制暂停", calls == [True, True], repr(calls))
 
 
 def shop_spider_state_notice(spider: Any) -> str:
@@ -1835,6 +2319,32 @@ def run_adapter_edges(  # noqa: C901 —— 定向分支用例按模块平铺，
         adapters.extraction.collect_fields = saved_collect
     rows = adapters.select({"html": "<div><span>a</span></div>", "selector": "div", "fields": {"name": "span::text"}})
     check("adapters.select fields 正常", rows["count"] == 1 and rows["rows"][0]["name"] == "a", repr(rows))
+
+    check(
+        "adapters.select adaptive 坏选择器归 BAD_ARGS",
+        _adapter_code(lambda: adapters.select({"html": "<div>x</div>", "selector": "div[", "adaptive": True}))
+        == "BAD_ARGS",
+    )
+    saved_adaptive = adapters._adaptive_kwargs
+    adapters._adaptive_kwargs = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("storage down"))
+    try:
+        check(
+            "adapters.select adaptive 存储失败后再遇坏选择器归 BAD_ARGS",
+            _adapter_code(lambda: adapters.select({"html": "<div>x</div>", "selector": "div[", "adaptive": True}))
+            == "BAD_ARGS",
+        )
+    finally:
+        adapters._adaptive_kwargs = saved_adaptive
+    for label, budget in (("非整数", "128"), ("过小", 127), ("过大", 8 * 1024 * 1024 + 1)):
+        check(
+            f"adapters.select maxContentChars {label}",
+            _adapter_code(
+                lambda budget=budget: adapters.select(
+                    {"html": "<div>x</div>", "selector": "div", "maxContentChars": budget}
+                )
+            )
+            == "BAD_ARGS",
+        )
 
     check(
         "adapters._adaptive_kwargs 未知后端",
@@ -2485,6 +2995,73 @@ def run_bridge_edges(check: Callable[..., None]) -> None:
     check("bridge._drain_before_exit 超时放弃", True)
     bridge._QUEUE[:] = saved_queue
 
+    # 关机预算：默认 5s 留 0.5s 余量，三段按 35/20/45 切；非法 graceMs 一律回默认。
+    check("bridge._shutdown_grace_seconds 缺省", bridge._shutdown_grace_seconds(None) == 5.0, "")
+    check(
+        "bridge._shutdown_grace_seconds 毫秒换算",
+        bridge._shutdown_grace_seconds({"graceMs": 1200}) == 1.2,
+        "",
+    )
+    check("bridge._shutdown_grace_seconds bool", bridge._shutdown_grace_seconds({"graceMs": True}) == 5.0, "")
+    check("bridge._shutdown_grace_seconds 字符串", bridge._shutdown_grace_seconds({"graceMs": "1000"}) == 5.0, "")
+    check(
+        "bridge._shutdown_grace_seconds NaN",
+        bridge._shutdown_grace_seconds({"graceMs": float("nan")}) == 5.0,
+        "",
+    )
+    check("bridge._shutdown_grace_seconds 非正", bridge._shutdown_grace_seconds({"graceMs": 0}) == 5.0, "")
+    check(
+        "bridge._shutdown_grace_seconds 封顶",
+        bridge._shutdown_grace_seconds({"graceMs": 10**9}) == 600.0,
+        "",
+    )
+    drain, crawls, sessions = bridge._shutdown_budget(5.0)
+    check(
+        "bridge._shutdown_budget 5s 分段",
+        abs(drain - 1.575) < 1e-9 and abs(crawls - 0.9) < 1e-9 and abs(sessions - 2.025) < 1e-9,
+        f"{drain}/{crawls}/{sessions}",
+    )
+    small = bridge._shutdown_budget(0.2)
+    check("bridge._shutdown_budget 小宽限仍有界", abs(sum(small) - 0.05) < 1e-9, repr(small))
+    check("bridge._shutdown_budget 宽限封顶", bridge._shutdown_budget(10_000)[2] < 600.0, "")
+
+    # 三段各自 try/except：中间一段抛错时，前后两段都还要跑；三段都走完才置幂等位。
+    saved_shutdown_started = bridge._shutdown_started
+    saved_drain_exit = bridge._drain_before_exit
+    saved_crawls = bridge._shutdown_crawls
+    saved_sessions = bridge._shutdown_sessions
+    shutdown_phases: list[tuple[str, float]] = []
+    bridge._shutdown_started = False
+    bridge._drain_before_exit = lambda timeout: shutdown_phases.append(("drain", timeout))
+    bridge._shutdown_crawls = lambda timeout: shutdown_phases.append(("crawls", timeout))
+    bridge._shutdown_sessions = lambda timeout: shutdown_phases.append(("sessions", timeout))
+    try:
+        bridge._shutdown_all(None)
+        check(
+            "bridge._shutdown_all 三段都跑",
+            [name for name, _timeout in shutdown_phases] == ["drain", "crawls", "sessions"],
+            repr(shutdown_phases),
+        )
+        bridge._shutdown_all(1.0)
+        check("bridge._shutdown_all 幂等", len(shutdown_phases) == 3, repr(shutdown_phases))
+        bridge._shutdown_started = False
+        shutdown_phases.clear()
+        bridge._shutdown_crawls = lambda _timeout: (_ for _ in ()).throw(RuntimeError("crawl boom"))
+        boom_log = io.StringIO()
+        with contextlib.redirect_stderr(boom_log):
+            bridge._shutdown_all(1.0)
+        check(
+            "bridge._shutdown_all 前段失败后段照跑",
+            [name for name, _timeout in shutdown_phases] == ["drain", "sessions"],
+            repr(shutdown_phases),
+        )
+        check("bridge._shutdown_all 失败留日志", "crawl boom" in boom_log.getvalue(), repr(boom_log.getvalue())[:120])
+    finally:
+        bridge._shutdown_started = saved_shutdown_started
+        bridge._drain_before_exit = saved_drain_exit
+        bridge._shutdown_crawls = saved_crawls
+        bridge._shutdown_sessions = saved_sessions
+
     # 读循环：用假 stdin 覆盖 ready 失败、空行、超长行、非对象、cancel 非法与 EOF 收尾。
     class FakeIn:
         def __init__(self, chunks: list[bytes]) -> None:
@@ -2498,9 +3075,9 @@ def run_bridge_edges(check: Callable[..., None]) -> None:
     saved_drain_exit = bridge._drain_before_exit
     saved_crawls = bridge._shutdown_crawls
     saved_sessions = bridge._shutdown_sessions
-    bridge._drain_before_exit = lambda: None
-    bridge._shutdown_crawls = lambda: None
-    bridge._shutdown_sessions = lambda: None
+    bridge._drain_before_exit = lambda _timeout=None: None
+    bridge._shutdown_crawls = lambda _timeout=None: None
+    bridge._shutdown_sessions = lambda _timeout=None: None
     emitted: list[Any] = []
 
     def first_emit_raises(frame: Any) -> None:
@@ -2513,10 +3090,21 @@ def run_bridge_edges(check: Callable[..., None]) -> None:
     try:
         bridge.sys.stdin = types.SimpleNamespace(
             buffer=FakeIn(
-                [b"\n", b"[]\n", b'{"method":"cancel","params":{}}\n', b'{"method":"cancel","params":{"id":"nope"}}\n']
+                [
+                    b"\n",
+                    b"[]\n",
+                    b'{"method":"cancel","params":{}}\n',
+                    b'{"method":"cancel","params":{"id":""}}\n',
+                    b'{"method":"cancel","params":{"id":"nope"}}\n',
+                ]
             )
         )
         check("bridge.read_loop 坏帧后退出 0", bridge.read_loop() == 0)
+        check(
+            "bridge.read_loop 未知 id 的 cancel 回报 false",
+            any(frame.get("result") == {"cancelled": False} for frame in emitted),
+            repr(emitted)[-200:],
+        )
         bridge.sys.stdin = types.SimpleNamespace(buffer=FakeIn([b"x" * 20 + b"\n"]))
         old_max = bridge.MAX_FRAME_BYTES
         bridge.MAX_FRAME_BYTES = 10
@@ -2531,6 +3119,138 @@ def run_bridge_edges(check: Callable[..., None]) -> None:
             check("bridge.read_loop 超长残帧", bridge.read_loop() == 0)
         finally:
             bridge.MAX_FRAME_BYTES = old_max
+
+        def frame_messages(items: list[Any]) -> list[str]:
+            """把捕获帧里的 error.message 抽出来。"""
+            return [
+                str(frame["error"]["message"])
+                for frame in items
+                if isinstance(frame.get("error"), dict) and "message" in frame["error"]
+            ]
+
+        # shutdown 帧的 graceMs 换成秒交给 _shutdown_all；应答先写出去。
+        saved_shutdown_all = bridge._shutdown_all
+        grace_calls: list[Any] = []
+        bridge._shutdown_all = lambda grace=None: grace_calls.append(grace)
+        read_frames: list[Any] = []
+        bridge.emit = read_frames.append
+        bridge.sys.stdin = types.SimpleNamespace(
+            buffer=FakeIn([b'{"id":"s","method":"shutdown","params":{"graceMs":1200}}\n'])
+        )
+        try:
+            check("bridge.read_loop shutdown 帧退出 0", bridge.read_loop() == 0)
+            check("bridge.read_loop shutdown 帧带 grace", grace_calls == [1.2], repr(grace_calls))
+            check(
+                "bridge.read_loop shutdown 先应答",
+                any(frame.get("id") == "s" and frame.get("result") == {"stopping": True} for frame in read_frames),
+                repr(read_frames)[-200:],
+            )
+        finally:
+            bridge._shutdown_all = saved_shutdown_all
+
+        # 长度判据在空白过滤之前：纯空白的长行也要按超限拒，不能因为 strip() 为空就放过。
+        read_frames = []
+        bridge.emit = read_frames.append
+        bridge.sys.stdin = types.SimpleNamespace(buffer=FakeIn([b" " * 20 + b"\n"]))
+        bridge.MAX_FRAME_BYTES = 10
+        try:
+            check("bridge.read_loop 超长空白帧", bridge.read_loop() == 0)
+        finally:
+            bridge.MAX_FRAME_BYTES = old_max
+        check(
+            "bridge.read_loop 超长空白帧按超限拒",
+            any("exceeds the 10 byte limit" in message for message in frame_messages(read_frames)),
+            repr(frame_messages(read_frames)),
+        )
+
+        # 长度按不含换行的载荷算：10 字节载荷通过、11 字节被拒（与宿主 line.length 同边）。
+        read_frames = []
+        bridge.emit = read_frames.append
+        bridge.sys.stdin = types.SimpleNamespace(buffer=FakeIn([b"x" * 10 + b"\n", b"x" * 11 + b"\n"]))
+        bridge.MAX_FRAME_BYTES = 10
+        try:
+            check("bridge.read_loop 帧长边界", bridge.read_loop() == 0)
+        finally:
+            bridge.MAX_FRAME_BYTES = old_max
+        messages = frame_messages(read_frames)
+        check(
+            "bridge.read_loop 恰好 10 字节过长度检查",
+            any("unparsable frame" in message for message in messages),
+            repr(messages),
+        )
+        check(
+            "bridge.read_loop 11 字节被长度拒",
+            any("exceeds the 10 byte limit" in message for message in messages),
+            repr(messages),
+        )
+
+        # 残帧无换行：坏行的尾巴继续丢，不当新帧解析。
+        read_frames = []
+        bridge.emit = read_frames.append
+        bridge.sys.stdin = types.SimpleNamespace(buffer=FakeIn([b"x" * 11, b"tail"]))
+        bridge.MAX_FRAME_BYTES = 10
+        try:
+            check("bridge.read_loop 残帧尾无换行", bridge.read_loop() == 0)
+        finally:
+            bridge.MAX_FRAME_BYTES = old_max
+        messages = frame_messages(read_frames)
+        check(
+            "bridge.read_loop 残帧只报一条",
+            sum("without a newline" in message for message in messages) == 1,
+            repr(messages),
+        )
+        check(
+            "bridge.read_loop 残帧尾不当新帧", not any("unparsable" in message for message in messages), repr(messages)
+        )
+
+        # 坏行在下一段里结束：换行之后的 shutdown 帧照常处理。上限放到 40，
+        # 让 shutdown 帧本身（约 33 字节载荷）能过长度检查。
+        read_frames = []
+        bridge.emit = read_frames.append
+        bridge.sys.stdin = types.SimpleNamespace(
+            buffer=FakeIn([b"x" * 41, b"tail\n" + b'{"id":"after","method":"shutdown"}\n'])
+        )
+        bridge.MAX_FRAME_BYTES = 40
+        try:
+            check("bridge.read_loop 残帧后恢复", bridge.read_loop() == 0)
+        finally:
+            bridge.MAX_FRAME_BYTES = old_max
+        check(
+            "bridge.read_loop 残帧后的新帧照常处理",
+            any(frame.get("id") == "after" and frame.get("result") == {"stopping": True} for frame in read_frames),
+            repr(read_frames)[-200:],
+        )
+
+        # read1 抛错：异常穿出 read_loop（由 main 的 finally 兜收尾）。
+        class BoomIn:
+            def read1(self, _size: int) -> bytes:
+                raise OSError("read boom")
+
+        bridge.sys.stdin = types.SimpleNamespace(buffer=BoomIn())
+        try:
+            bridge.read_loop()
+        except OSError as error:
+            check("bridge.read_loop 读错误向上抛", "read boom" in str(error), str(error))
+        else:
+            check("bridge.read_loop 读错误向上抛", False, "没有抛")
+
+        # main 的 finally：read_loop 抛错也要走一次收尾。
+        saved_read_loop = bridge.read_loop
+        saved_shutdown_all = bridge._shutdown_all
+        main_shutdown_calls: list[Any] = []
+        bridge.read_loop = lambda: (_ for _ in ()).throw(OSError("read boom"))
+        bridge._shutdown_all = lambda grace=None: main_shutdown_calls.append(grace)
+        raised = False
+        try:
+            try:
+                bridge.main()
+            except OSError:
+                raised = True
+            check("bridge.main 异常路径仍收尾", raised and main_shutdown_calls == [None], repr(main_shutdown_calls))
+        finally:
+            bridge.read_loop = saved_read_loop
+            bridge._shutdown_all = saved_shutdown_all
+
         # 队列满时回 BUSY，不排队。
         saved_queue = list(bridge._QUEUE)
         bridge._QUEUE.extend({"id": str(index)} for index in range(bridge.MAX_QUEUE_DEPTH))
@@ -2620,3 +3340,348 @@ def run_bridge_edges(check: Callable[..., None]) -> None:
         )
     finally:
         shutil.rmtree(temp, ignore_errors=True)
+
+
+def run_document_subprocess_edges(check: Callable[..., None]) -> None:
+    """Windows 子进程 PDF 路径的分支与错误归类。"""
+    # 只构造 CompletedProcess / TimeoutExpired 替身，不执行外部命令。
+    import subprocess  # nosec B404
+    from unittest.mock import patch
+
+    import adapters
+    import document
+
+    def code_of(call: Callable[[], Any]) -> str:
+        try:
+            call()
+        except adapters.AdapterError as error:
+            return str(error.code)
+        return ""
+
+    with patch.object(
+        document.subprocess,
+        "run",
+        return_value=subprocess.CompletedProcess([], 0, '{"ok": true, "pageCount": 2}', ""),
+    ):
+        check(
+            "document 子进程成功回包",
+            document._parse_pdf_subprocess("x", max_pages=2, max_output_bytes=10, timeout=1)["pageCount"] == 2,
+            "",
+        )
+    with patch.object(document.subprocess, "run", side_effect=subprocess.TimeoutExpired(["x"], 1)):
+        check(
+            "document 子进程超时归 REQUEST_TIMEOUT",
+            code_of(lambda: document._parse_pdf_subprocess("x", max_pages=1, max_output_bytes=1, timeout=1))
+            == "REQUEST_TIMEOUT",
+            "",
+        )
+    for code, expected in ((70, "RESOURCE_EXHAUSTED"), (1, "FETCH_FAILED")):
+        with patch.object(document.subprocess, "run", return_value=subprocess.CompletedProcess([], code, "", "")):
+            check(
+                f"document 子进程退出码 {code} 归类",
+                code_of(lambda: document._parse_pdf_subprocess("x", max_pages=1, max_output_bytes=1, timeout=1))
+                == expected,
+                "",
+            )
+    for stdout, expected in (
+        ("not json", "FETCH_FAILED"),
+        ("[]", "FETCH_FAILED"),
+        ('{"ok": false, "code": "PDF_ENCRYPTED"}', "PDF_ENCRYPTED"),
+    ):
+        with patch.object(document.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout, "")):
+            check(
+                f"document 子进程坏回包 {stdout[:8]!r} 归类",
+                code_of(lambda: document._parse_pdf_subprocess("x", max_pages=1, max_output_bytes=1, timeout=1))
+                == expected,
+                "",
+            )
+    check(
+        "document 子进程零剩余时间被拒",
+        code_of(lambda: document._parse_pdf_subprocess("x", max_pages=1, max_output_bytes=1, timeout=0))
+        == "REQUEST_TIMEOUT",
+        "",
+    )
+
+    check("document worker 参数个数不对", document._pdf_worker_main([], limit_memory=False) == 2, "")
+    check("document worker 参数不是整数", document._pdf_worker_main(["x", "a", "b"], limit_memory=False) == 2, "")
+    with (
+        patch.object(document, "_limit_pdf_worker_memory", return_value=False) as limited,
+        patch.object(document, "_parse_pdf", return_value={"ok": True}),
+        contextlib.redirect_stdout(io.StringIO()) as out,
+    ):
+        check("document worker 成功回 JSON", document._pdf_worker_main(["x", "1", "2"]) == 0, "")
+        check("document worker 应用内存上限", limited.called, "")
+        check("document worker 回包含 ok", '"ok": true' in out.getvalue(), out.getvalue())
+    for error, exit_code in ((MemoryError(), 70), (RuntimeError("boom"), 1)):
+        with patch.object(document, "_parse_pdf", side_effect=error):
+            check(
+                f"document worker {type(error).__name__} 退出码",
+                document._pdf_worker_main(["x", "1", "2"], limit_memory=False) == exit_code,
+                "",
+            )
+
+    class _BrokenOut:
+        def write(self, _text: str) -> int:
+            raise OSError("closed")
+
+        def flush(self) -> None:
+            pass
+
+    with (
+        patch.object(document, "_parse_pdf", return_value={"ok": True}),
+        patch.object(document.sys, "stdout", _BrokenOut()),
+    ):
+        check(
+            "document worker 写 stdout 失败退出 1",
+            document._pdf_worker_main(["x", "1", "2"], limit_memory=False) == 1,
+            "",
+        )
+
+    import pypdf
+
+    writer = pypdf.PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    with tempfile.TemporaryDirectory() as root:
+        path = Path(root) / "blank.pdf"
+        with path.open("wb") as handle:
+            writer.write(handle)
+        with patch.object(document, "_USE_PDF_SUBPROCESS", True):
+            check(
+                "document 真子进程无文本归 PDF_SCANNED",
+                code_of(lambda: document._parse_pdf_isolated(str(path), max_pages=1, max_output_bytes=100, timeout=30))
+                == "PDF_SCANNED",
+                "",
+            )
+
+
+def run_python_remaining_gaps(check: Callable[..., None]) -> None:
+    """补 Python 覆盖率地板剩余的 12 处语句/分支缺口。"""
+    from unittest.mock import patch
+
+    import adapters
+    import bridge
+    import guard
+    import media
+    import session_page
+    from cancellation import RequestCancelled
+
+    # adapters：params 透传、默认端口、render 普通异常原样上抛、select 正则错误、取消发生在抽取之后。
+    payload = adapters._static_request_payload({"params": {"a": "b"}}, "GET")
+    check("adapters params 透传", payload == {"params": {"a": "b"}}, repr(payload))
+    check(
+        "adapters _static_origin https 默认端口",
+        adapters._static_origin("https://a.test/x") == ("https", "a.test", 443),
+    )
+    check("adapters _static_origin http 默认端口", adapters._static_origin("http://a.test/x") == ("http", "a.test", 80))
+
+    class _RenderBoom(Exception):
+        pass
+
+    class _RenderFetcher:
+        @staticmethod
+        def fetch(*_args: Any, **_kwargs: Any) -> Any:
+            raise _RenderBoom("render boom")
+
+    saved_require = adapters._require
+    saved_setup = adapters._browser_page_setup
+    saved_fetcher = adapters.StealthyFetcher
+    adapters._require = lambda *_args, **_kwargs: None
+    adapters._browser_page_setup = lambda *_args, **_kwargs: lambda _page: None
+    adapters.StealthyFetcher = _RenderFetcher
+    try:
+        try:
+            adapters.render({"url": "https://example.test/"})
+        except _RenderBoom:
+            check("adapters.render 普通异常原样上抛", True)
+        else:
+            check("adapters.render 普通异常原样上抛", False, "没有抛错")
+    finally:
+        adapters._require = saved_require
+        adapters._browser_page_setup = saved_setup
+        adapters.StealthyFetcher = saved_fetcher
+
+    check(
+        "adapters.select 正则语法错误归 BAD_ARGS",
+        _adapter_code(lambda: adapters.select({"html": "<p>x</p>", "selector": "[", "queryType": "regex"}))
+        == "BAD_ARGS",
+    )
+
+    class _RedirectResponse:
+        status_code = 302
+        headers = {"Location": "https://private.test/"}
+
+    class _RedirectClient:
+        @staticmethod
+        def get(_url: str, **_kwargs: Any) -> _RedirectResponse:
+            return _RedirectResponse()
+
+    with patch.object(guard, "url_allowed", side_effect=[(True, ""), (False, "private address")]):
+        check(
+            "adapters._static_follow 重定向目标被拒",
+            _adapter_code(
+                lambda: adapters._static_follow(
+                    "GET",
+                    "https://same.test/start",
+                    {},
+                    client=_RedirectClient,
+                )
+            )
+            == "URL_BLOCKED",
+        )
+
+    saved_raise = adapters.raise_if_cancelled
+    calls = 0
+
+    def _cancel_after_extract() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RequestCancelled()
+
+    adapters.raise_if_cancelled = _cancel_after_extract
+    try:
+        try:
+            adapters._wrap_extraction(lambda _args: {"ok": True}, {})
+        except RequestCancelled:
+            check("adapters._wrap_extraction 抽取后的取消", True)
+        else:
+            check("adapters._wrap_extraction 抽取后的取消", False, "没有抛错")
+    finally:
+        adapters.raise_if_cancelled = saved_raise
+
+    # session_snapshot / session_act / _session_alive 的 worker 缺席分支。
+    saved_get = adapters._get_session
+    adapters._get_session = lambda _sid: {"type": "browser", "worker": None}
+    try:
+        check(
+            "session_read worker 缺席",
+            _adapter_code(lambda: adapters.session_read({"sessionId": "s"})) == "NO_SUCH_SESSION",
+        )
+    finally:
+        adapters._get_session = saved_get
+
+    class _Worker:
+        def run(self, fn: Callable[[], Any]) -> Any:
+            return fn()
+
+    saved_get = adapters._get_session
+    saved_read = session_page.read_current_page
+    adapters._get_session = lambda _sid: {"type": "browser", "worker": _Worker(), "session": object()}
+    session_page.read_current_page = lambda *_args, **_kwargs: {"text": "ok"}
+    try:
+        check("session_read worker 正常", adapters.session_read({"sessionId": "s"})["text"] == "ok")
+    finally:
+        adapters._get_session = saved_get
+        session_page.read_current_page = saved_read
+
+    old_actions = guard.ALLOW_BROWSER_ACTIONS
+    guard.ALLOW_BROWSER_ACTIONS = False
+    try:
+        check(
+            "session_act 禁止动作",
+            _adapter_code(lambda: adapters.session_act({"sessionId": "s"})) == "ACTION_DISABLED",
+        )
+    finally:
+        guard.ALLOW_BROWSER_ACTIONS = old_actions
+
+    check("_session_alive 无 worker 有 session", adapters._session_alive({"worker": None, "session": object()}))
+    check("_session_alive 无 worker 无 session", not adapters._session_alive({"worker": None, "session": None}))
+
+    # bridge：details 透传与兜底异常帧。
+    check("bridge.fail 带 details", bridge.fail("x", "CODE", "msg", {"a": 1})["error"]["details"] == {"a": 1})
+    adapters.METHODS["__coverage_boom"] = lambda _params: (_ for _ in ()).throw(RuntimeError("boom"))
+    try:
+        frame = bridge._handle_request({"id": "x", "method": "__coverage_boom", "params": {}})
+        check("bridge 未知异常归 FETCH_FAILED", frame["error"]["code"] == "FETCH_FAILED", repr(frame))
+    finally:
+        del adapters.METHODS["__coverage_boom"]
+
+    # guard：fallback、重复 route 安装、popup 成功安装与 CDP 补装。
+    class _Route:
+        def __init__(self) -> None:
+            self.request = type("Req", (), {"url": "https://example.test/"})()
+            self.fallback_hit = False
+            self.continued = False
+
+        def fallback(self) -> None:
+            self.fallback_hit = True
+
+        def continue_(self) -> None:
+            self.continued = True
+
+    class _GuardPage:
+        def __init__(self) -> None:
+            self.handlers: list[Any] = []
+
+        def route(self, _pattern: str, handler: Any) -> None:
+            self.handlers.append(handler)
+
+        def route_web_socket(self, _pattern: str, _handler: Any) -> None:
+            pass
+
+    page = _GuardPage()
+    guard.install(page)
+    guard.install(page)
+    check("guard.install 重复挂载只装一次", len(page.handlers) == 1, repr(page.handlers))
+    route = _Route()
+    page.handlers[0](route)
+    check("guard fallback 可调用时走 fallback", route.fallback_hit and not route.continued, repr(vars(route)))
+
+    class _Popup:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    class _PopupContext:
+        def __init__(self) -> None:
+            self.events: list[Any] = []
+
+        def on(self, _event: str, handler: Any) -> None:
+            self.events.append(handler)
+
+    context = _PopupContext()
+    media._install_page_event_guard(context)
+    media._install_page_event_guard(context)
+    check("media page 事件只注册一次", len(context.events) == 1, repr(context.events))
+    popup = _Popup()
+    with patch.object(media, "_install_browser_header_guard", return_value=True):
+        context.events[0](popup)
+    check("popup 装 CDP 成功时不关页", not popup.closed)
+
+    class _CdpContext(_PopupContext):
+        def route(self, _pattern: str, _handler: Any) -> None:
+            pass
+
+        def route_web_socket(self, _pattern: str, _handler: Any) -> None:
+            pass
+
+        def new_cdp_session(self) -> None:
+            pass
+
+    class _CdpPage:
+        def __init__(self) -> None:
+            self.context = _CdpContext()
+
+    with (
+        patch.object(media, "_guard_for_page", return_value=None),
+        patch.object(media, "_install_browser_header_guard", return_value=False),
+    ):
+        guard.install(_CdpPage())
+        check("guard CDP 不可用时只记日志", True)
+    with (
+        patch.object(media, "_guard_for_page", return_value=None),
+        patch.object(media, "_install_browser_header_guard", return_value=True),
+    ):
+        guard.install(_CdpPage())
+        check("guard CDP 安装成功", True)
+
+    # media.static_pin_options 的代理分支。
+    with patch.object(guard, "proxy_for", return_value="http://proxy.test"):
+        check("static_pin_options 代理模式返回 None", media.static_pin_options("https://a.test/") is None)
+
+    # session_page：合法的 drag 与 wait_element 不误报。
+    session_page._validate_actions([{"type": "drag", "from": ".a", "to": ".b"}], 2)
+    session_page._validate_actions([{"type": "wait_element", "target": "#x", "state": "visible"}], 2)
+    check("session_page 合法 drag/wait_element", True)

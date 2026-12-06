@@ -53,3 +53,8 @@ _env/.venv/
 .pytest_cache/
 *.egg-info/
 
+
+# 装配冒烟证据：每次门禁现场起宿主生成，不随仓库走。
+# 基线 .gates/baseline.json 仍入库；证据绑的是「这次装配文件的字节」，
+# 入库之后只会变成一份过期的历史读数，改一次 host.ts 就十仓集体判无证据。
+/.gates/assembly.json

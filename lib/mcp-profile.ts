@@ -188,7 +188,7 @@ function portOf(entry: ProfileEntry): string | undefined {
         port = explicitPort;
       }
     } catch {
-      // 不是完整 URL（手写的半截值）时退回冒号匹配，至少保留旧行为。
+      // gates-allow: 不是完整 URL（手写的半截值）时退回冒号匹配，至少保留旧行为。
       port = URL_PORT.exec(url)?.groups?.["port"];
     }
   }

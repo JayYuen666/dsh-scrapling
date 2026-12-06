@@ -56,11 +56,11 @@ const CRAWL_POLL_MS = 500;
  * @param sidecar - sidecar 客户端
  * @param crawlId - 爬虫 id
  */
-async function stopCrawl(sidecar: SidecarClient, crawlId: string): Promise<void> {
+async function stopCrawl(sidecar: SidecarClient, crawlId: string, owner?: string): Promise<void> {
   try {
-    await sidecar.call("crawl.stop", { crawlId });
+    await sidecar.call("crawl.stop", owner === undefined ? { crawlId } : { crawlId, owner });
   } catch {
-    // 已经没人可停了：sidecar 拆掉时爬虫线程跟着退出，这里无事可做。
+    // gates-allow: 已经没人可停了：sidecar 拆掉时爬虫线程跟着退出，这里无事可做。
   }
 }
 
@@ -95,27 +95,36 @@ function appendFinalNotes(status: Record<string, unknown>, sink: CrawlSink): voi
  * @param crawlId - 爬虫 id
  * @param sink - 输出出口
  * @param signal - 取消信号
- * @param seen - 已经输出过多少页，跨轮次累积
+ * @param cursor - 已读页数与 owner
  * @returns 结束时一共输出过多少页
  */
+interface DrainCursor {
+  /** 已经输出过多少页，跨轮次累积。 */
+  seen: number;
+  /** 调用 crawl.run 时生成的 owner；Python 侧 status/stop 会校验它。 */
+  owner?: string | undefined;
+}
+
 async function drainOnce(
   sidecar: SidecarClient,
   crawlId: string,
   sink: CrawlSink,
   signal: AbortSignal,
-  seen: number,
+  cursor: DrainCursor,
 ): Promise<number> {
+  const { seen, owner } = cursor;
   // 只取 seen 之后新增的那一段：整份 pages 每轮重发是 O(n²)。
   // status 是受 MAX_STATUS_BYTES 封顶的短回包，沿用 sidecar 的默认请求超时：
   // 对端卡死但不退出时，没有超时的轮询会让作业既无进度也无失败原因。
-  const raw = await sidecar.call("crawl.status", { crawlId, since: seen }, { signal });
+  const raw = await sidecar.call(
+    "crawl.status",
+    owner === undefined ? { crawlId, since: seen } : { crawlId, since: seen, owner },
+    { signal },
+  );
   // 协议层 decodeFrame 已拒绝非对象帧；这里的守卫只防第三方 SidecarClient 实现
   // 不按协议回包（测试覆盖非对象分支）。
   const status = isRecord(raw) ? raw : {};
   const failure = typeof status["error"] === "string" ? status["error"] : "";
-  if (failure !== "") {
-    throw new Error(`crawl failed: ${failure}`);
-  }
   // 对端形状异常时按空数组处理，并过滤非对象项；正常路径每轮都会走到这里，
   // 非数组分支由 malformed 回包用例覆盖。
   const allPages = Array.isArray(status["pages"]) ? status["pages"] : [];
@@ -129,6 +138,12 @@ async function drainOnce(
     sink.append(rowToText(row));
   }
   const total = seen + pages.length + rows.length;
+  // error 必须在已经把这一轮的 pages/rows 交出去之后再抛：Python 侧的错误可能是在
+  // 收完若干页之后才写进 state 的，先 throw 会把已经收下的页面整批吞掉，模型只看到
+  // 「crawl failed」而看不到此前已经拿到的结果。
+  if (failure !== "") {
+    throw new Error(`crawl failed: ${failure}`);
+  }
   if (status["more"] === true) {
     if (total === seen) {
       // 对端说还有，却一个可消费条目都没给：继续递归既不等待也不校验 signal，
@@ -138,7 +153,7 @@ async function drainOnce(
     // 对端按字节预算只回了一段（见 py/crawl.py 的 MAX_STATUS_BYTES）：紧接着取下一段，
     // 一页都不丢。这里不睡那一拍 —— 睡眠的意思是「还没跑完，等它攒点新页」，而现在是有
     // 现成的页等着读。
-    return drainOnce(sidecar, crawlId, sink, signal, total);
+    return drainOnce(sidecar, crawlId, sink, signal, { seen: total, owner });
   }
   appendFinalNotes(status, sink);
   // 页数比 maxPages 少时，模型该能看出是「整体截止到了点」而不是站点就这么大；挂在收尾
@@ -156,7 +171,7 @@ async function drainOnce(
   await sleep(CRAWL_POLL_MS, undefined, { signal });
   // 自己递归而不是回调 drainCrawl：叫停只在最外层那一个 try 里做一次，
   // 每层各停一遍会让一次 job_kill 打出 N 帧 crawl.stop。
-  return drainOnce(sidecar, crawlId, sink, signal, total);
+  return drainOnce(sidecar, crawlId, sink, signal, { seen: total, owner });
 }
 
 /**
@@ -172,22 +187,23 @@ async function drainOnce(
  * @param crawlId - 爬虫 id
  * @param sink - 输出出口
  * @param signal - 取消信号
- * @param seen - 已经输出过多少页，跨轮次累积
+ * @param cursor - 已读页数与 owner
  */
 export async function drainCrawl(
   sidecar: SidecarClient,
   crawlId: string,
   sink: CrawlSink,
   signal: AbortSignal,
-  seen: number,
+  cursor: Partial<DrainCursor> = {},
 ): Promise<number> {
+  const { seen = 0, owner } = cursor;
   try {
-    return await drainOnce(sidecar, crawlId, sink, signal, seen);
+    return await drainOnce(sidecar, crawlId, sink, signal, { seen, owner });
   } catch (error: unknown) {
     // 轮询断了（job_kill、本轮超时、sidecar 崩了）不等于爬虫停了：Python 侧的 Spider 跑在
     // 自己的线程里，Node 侧的取消它根本看不见。先叫停再抛，否则作业显示已杀、爬虫还在
     // 后台跑，Python 进程也一直被一个没人管的蜘蛛占着。
-    await stopCrawl(sidecar, crawlId);
+    await stopCrawl(sidecar, crawlId, owner);
     throw error;
   }
 }

@@ -2,11 +2,11 @@
   "darwinArm64": {
     "platform": "darwin",
     "arch": "arm64",
-    "pythonVersion": "3.14.9",
-    "release": "20261021",
-    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261021/cpython-3.14.9%2B20261021-aarch64-apple-darwin-install_only.tar.gz",
-    "sha256": "226d696642a8a53d03b4d5b255b1c319b1575a6d44bd723a953c9f507755e36a",
-    "sizeBytes": 26834117
+    "pythonVersion": "3.14.10",
+    "release": "20261201",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.14.10%2B20261201-aarch64-apple-darwin-install_only.tar.gz",
+    "sha256": "ade4bddbbe48904b26c1ac6fd2f54e68e6a33c90ff8dc3f2d45e441a8a950937",
+    "sizeBytes": 27068227
   },
   "documents": {
     "requirements": "py/documents-requirements.txt",
@@ -17,6 +17,6 @@
   "unsupported": {
     "darwin-x64": "not verified on this host",
     "linux-x64": "not verified on this host",
-    "win32-x64": "not verified on this host"
+    "win32-x64": "pending CI verification"
   }
 }

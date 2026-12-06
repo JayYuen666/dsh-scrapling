@@ -44,7 +44,7 @@ select = [
 ]
 ignore = ["ANN401"]
 
-# 以当前最高复杂度为棘轮；新增函数不得更复杂，收紧前先拆现有函数。
+# 以当前最高复杂度为上限；新增函数不得更复杂，收紧前先拆现有函数。
 [tool.ruff.lint.mccabe]
 max-complexity = 28
 

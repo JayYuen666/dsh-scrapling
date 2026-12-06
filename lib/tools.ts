@@ -12,9 +12,11 @@
 //     关掉它的开关（官方 MCP 在 `mainContentOnly=false` 时会绕过清洗，本插件不重复）。
 
 import { defineTool } from "@deepseek-ai/dsh-tools";
+import { randomUUID } from "node:crypto";
+import type { ToolSettings } from "./tool-settings.ts";
 import type { ToolDefinition, ToolRunContext } from "@deepseek-ai/dsh-tools";
 import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
-import type { AttachmentSaver } from "./browser-tools.ts";
+import type { AttachmentSaver } from "./attachment-saver.ts";
 import { anySignal, drainCrawl } from "./crawl-support.ts";
 import type { CrawlJobStarter } from "./crawl-support.ts";
 import {
@@ -57,102 +59,13 @@ import { toolTimeoutOf } from "./tool-timeout.ts";
 
 export { messagesOf } from "./messages.ts";
 export { toolTimeoutOf } from "./tool-timeout.ts";
-export { createDocumentTool } from "./document-tool.ts";
-export type { DocumentResult } from "./document-tool.ts";
 
 /** 抽取形态；与 Scrapling 的 extraction_types 一致。 */
-export type ExtractionType = "markdown" | "html" | "text" | "json";
 
-export type { AttachmentSaver } from "./browser-tools.ts";
+export type { AttachmentSaver } from "./attachment-saver.ts";
+export type { ExtractionType, ToolSettings, WaitSelectorState } from "./tool-settings.ts";
 
 /** 工具共用的一份「已解析的设置」。 */
-export interface ToolSettings {
-  /** 抽取形态。 */
-  readonly extractionType: ExtractionType;
-  /** 是否只取 body 内容。 */
-  readonly mainContentOnly: boolean;
-  /** 单个工具结果的字节预算。 */
-  readonly maxOutputBytes: number;
-  /** 单次 sidecar 请求的协同超时（毫秒）。**这是内层的数**：注册给宿主的
-   *  `ToolDefinition.timeoutMs` 由 `toolTimeoutOf` 在此基础上加一份余量，理由见那里的注释。 */
-  readonly timeoutMs: number;
-  /** 浏览器是否无头运行。 */
-  readonly headless: boolean;
-  /** 是否等到网络静默；SPA 场景下不打开就会只拿到加载占位。 */
-  readonly networkIdle: boolean;
-  /** 浏览器侧的导航超时（毫秒），与工具的协同超时是两层。 */
-  readonly pageTimeoutMs: number;
-  /** 等待的选择器状态。 */
-  readonly waitSelectorState: WaitSelectorState;
-  /** 是否把 open shadow root 的内容并进正文。 */
-  readonly pierceShadow: boolean;
-  /** 下载位置（dataDir/downloads）。 */
-  readonly downloadDir: string;
-  /** 单次下载的字节上限。 */
-  readonly downloadMaxBytes: number;
-  /** PDF 读取的部署上限；模型参数只能向下收。 */
-  readonly documentMaxBytes: number;
-  readonly documentMaxPages: number;
-  /** Python 侧单次请求的硬上限（秒）。与 timeoutMs 是两层：后者管宿主等多久，前者管子进程
-   *  自己何时放弃——只设前者，一个卡死的子进程会一直占着宿主的协同超时。 */
-  readonly requestTimeoutSeconds: number;
-  /** 浏览器侧是否拦截广告与追踪资源。 */
-  readonly blockAds: boolean;
-  /** crawl 一次最多抓多少条。 */
-  readonly crawlMaxItems: number;
-  /**
-   * 一次爬虫的整体截止（秒）。
-   *
-   * 页数上限管不了慢站点：1000 页、每页等一分钟的爬取能跑十几个小时，而爬虫是没人看的
-   * 后台线程。到点由 Python 侧按引擎自己的停机通道收尾，不需要谁来杀它。
-   */
-  readonly crawlMaxRuntimeSeconds: number;
-  /** 页面创建时注入的 JS 文件绝对路径。部署级，模型改不了。 */
-  readonly browserInitScript: string;
-  /** CDP 浏览器端点；留空不暴露 remote 会话。部署级，模型改不了。 */
-  readonly browserCdpUrl: string;
-  /** remote 会话复用远端默认 context（已有登录态）；默认 false 即新建隔离 context。部署级。 */
-  readonly browserRemoteReuseLogin: boolean;
-  /** 是否改用本机安装的 Google Chrome（而不是自带 Chromium）。部署级。 */
-  readonly browserRealChrome: boolean;
-  /** 是否让浏览器走 DNS-over-HTTPS（配代理时防 DNS 泄露）。部署级。 */
-  readonly browserDnsOverHttps: boolean;
-  /** 会话是否默认记录网络历史；模型可在 session_open 上按次打开。部署级默认值。 */
-  readonly recordRequests: boolean;
-  /** 每个会话最多保留多少条网络记录。部署级。 */
-  readonly maxRecordedRequests: number;
-  /** 会话登录态文件的存放目录；空表示禁用这对工具。部署级，模型改不了。 */
-  readonly sessionStateDir: string;
-  /** adaptive 指纹库后端；与 `redisUrl` 一起经 deployment 命名空间下传给 sidecar。 */
-  readonly adaptiveStorage: "sqlite" | "redis";
-  readonly redisUrl: string;
-  /** 爬虫是否遵守 robots.txt。部署级。 */
-  readonly crawlRespectRobots: boolean;
-  /** 爬虫两次请求之间的间隔（毫秒）。部署级。 */
-  readonly crawlDownloadDelayMs: number;
-  /** 爬虫的并发请求数。部署级。 */
-  readonly crawlConcurrentRequests: number;
-  /** 爬虫是否启用自适应限速（按站点响应自动放慢）。部署级。 */
-  readonly crawlAutothrottle: boolean;
-  /** 爬虫的抓取顺序：bfs 先进先出 / dfs 后进先出。部署级。 */
-  readonly crawlStrategy: "bfs" | "dfs";
-  /** 爬虫断点目录；空表示不落断点。部署级。 */
-  readonly crawlCheckpointDir: string;
-  /**
-   * 部署有没有开放**写方法**（POST/PUT/DELETE 与 `body`）。
-   *
-   * 关的时候这两个入参根本不出现在 `scrapling_fetch` 的参数表里 —— 模型看不见一个用了也没
-   * 用的旋钮，比给了它再在运行时报错更诚实。Python 侧按同一份环境独立硬拒，两侧不互相依赖。
-   */
-  readonly allowWriteMethods: boolean;
-  /**
-   * 是否剥掉正文里内嵌的 `data:` URI 图片（只留 alt 文本）。
-   *
-   * 走 deployment 命名空间而不是模型入参：它改的是**所有**抓取的输出形态，属于部署侧的
-   * 取舍，不该由被 prompt 注入的模型逐次决定。
-   */
-  readonly stripInlineImages: boolean;
-}
 
 /**
  * 把注册级墙钟挂成**活属性**，让 `fetchTimeoutMs` 改完不必重启也生效。
@@ -184,7 +97,6 @@ export function bindLiveTimeout<Tool extends ToolDefinition>(
 }
 
 /** CSS 选择器的等待状态；与 Playwright 的同名概念一致。 */
-export type WaitSelectorState = "attached" | "detached" | "hidden" | "visible";
 
 /** 起问答的回调；由 host.ts 用 `ctx.llm` 实现（实现见 lib/answer.ts）。 */
 export type AnswerStarter = (request: AnswerRequest) => Promise<AnswerResult>;
@@ -278,24 +190,24 @@ export interface LocateResult {
   notice?: string;
 }
 
-/** links 返回的一条 URL。 */
-interface LinkEntry {
-  url: string;
-}
-
 /** links 返回的分页候选。 */
 interface NextCandidate {
   url: string;
   text: string;
   reason: string;
+  unfiltered?: boolean;
+  autoFollowable?: boolean;
 }
 
 /** links 的结果。 */
 export interface LinksResult {
   count: number;
   truncated: boolean;
-  links: LinkEntry[];
+  links: { url: string }[];
   nextCandidates: NextCandidate[];
+  nextCandidatesTruncated: boolean;
+  rawNextCandidates: NextCandidate[];
+  rawNextCandidatesTruncated: boolean;
 }
 
 /**
@@ -354,6 +266,11 @@ function boolOf(value: unknown, field: string): boolean {
     throw new TypeError(`sidecar result is missing a boolean field: ${field}`);
   }
   return value[field];
+}
+
+/** 新字段的兼容读法：旧 sidecar 没这一位时退到 false，而不是把整次 links 判成坏包。 */
+function boolOr(value: unknown, field: string, fallback: boolean): boolean {
+  return isRecord(value) && typeof value[field] === "boolean" ? value[field] : fallback;
 }
 
 /**
@@ -639,8 +556,8 @@ function toLocateMatches(raw: unknown): LocateMatch[] {
  * @param raw - 回包里的 result
  * @returns URL 列表
  */
-function toLinkEntries(raw: unknown): LinkEntry[] {
-  const out: LinkEntry[] = [];
+function toLinkEntries(raw: unknown): { url: string }[] {
+  const out: { url: string }[] = [];
   for (const item of arrayOf(raw, "links")) {
     if (!isRecord(item) || typeof item["url"] !== "string") {
       throw new Error("sidecar link entry is not an object with a string url");
@@ -654,21 +571,32 @@ function toLinkEntries(raw: unknown): LinkEntry[] {
  * 归一 nextCandidates；非对象项丢弃。
  *
  * @param raw - 回包里的 result
+ * @param field - 候选数组字段名
  * @returns 候选列表
  */
-function toNextCandidates(raw: unknown): NextCandidate[] {
-  const out: NextCandidate[] = [];
-  for (const item of arrayOf(raw, "nextCandidates")) {
+function toNextCandidates(raw: unknown, field: string): NextCandidate[] {
+  // oxlint-disable-next-line oxc/no-map-spread -- 条件字段要按位展开，先建对象再逐位赋值反而更长
+  return arrayOf(raw, field).map((item) => {
     if (!isRecord(item) || typeof item["url"] !== "string") {
-      throw new Error("sidecar next candidate is not an object with a string url");
+      throw new Error(
+        `sidecar ${field === "nextCandidates" ? "next candidate" : `${field} entry`} is not an object with a string url`,
+      );
     }
-    out.push({
+    return {
       url: item["url"],
       text: typeof item["text"] === "string" ? item["text"] : "",
       reason: typeof item["reason"] === "string" ? item["reason"] : "",
-    });
-  }
-  return out;
+      ...(typeof item["unfiltered"] === "boolean" ? { unfiltered: item["unfiltered"] } : {}),
+      ...(typeof item["autoFollowable"] === "boolean"
+        ? { autoFollowable: item["autoFollowable"] }
+        : {}),
+    };
+  });
+}
+
+/** 新字段的兼容读法：旧 sidecar 没有 rawNextCandidates 时给空列表。 */
+function optionalNextCandidates(raw: unknown, field: string): NextCandidate[] {
+  return isRecord(raw) && Array.isArray(raw[field]) ? toNextCandidates(raw, field) : [];
 }
 
 /**
@@ -735,11 +663,9 @@ function selectOutputPayload(
     limit: args["limit"] ?? 200,
     attribute: args["attribute"] ?? null,
     includeAttributes: args["includeAttributes"] === true,
-    // 调用值优先，缺省仍用部署的抽取结果上限：给模型一个「这一段我只要多少字」的旋钮，
-    // 但不给时行为与旧载荷逐字一致。
-    // 单位在这里是错开的：这一位按**字符**截断（Python 侧 clip），settings.maxOutputBytes
-    // 按**字节**计（宿主侧 capText）。同一个数值对 CJK 内容意味着对端可以交出约 3 倍的字节量，
-    // 最终模型可见长度仍由字节那一档统一处理，所以这一位只决定「对端白攒多少」，不决定给出去多少。
+    // 调用值优先，缺省仍用部署的抽取结果上限。这一位现在由 Python bridge 在**最终响应帧**
+    // 上执行（含 attributes/html 与外壳），不再由 select 按正文 clip；settings.maxOutputBytes
+    // 仍是宿主侧按字节的 capText，两者口径不同，不能互相替代。
     maxContentChars: callNumber(args["maxContentChars"], settings.maxOutputBytes),
   };
 }
@@ -1009,11 +935,18 @@ function fetchPresentation(
  * @param deps - 依赖
  * @returns 工具定义
  */
+/** 只按 URL / 参数出站、不读调用方机器上的文件与 cwd 的工具：登记为与执行环境无关，
+ *  远端环境会话里也能直接调用（alpha.4 的 `ToolEnvironmentMode`）。B 组的 session_open /
+ *  close / list / state_save / state_load / crawl 仍省略该字段——它们读写宿主本机
+ *  cwd 相对路径或会话状态目录，声明成 independent 等于让远端会话拿到错误的机器。 */
+const ENVIRONMENT_INDEPENDENT = "independent" as const;
+
 export function createFetchTool(deps: ToolDeps): ToolDefinition {
   const { sidecar, settings } = deps;
   const messages = messagesOf(deps);
   return defineTool({
     name: "scrapling_fetch",
+    environment: ENVIRONMENT_INDEPENDENT,
     description: messages.fetchToolDescription,
     parameters: {
       url: { type: "string", required: true, description: messages.fetchUrlDescription },
@@ -1146,6 +1079,7 @@ export function createExtractTool(deps: ToolDeps): ToolDefinition {
   const messages = messagesOf(deps);
   return defineTool({
     name: "scrapling_extract",
+    environment: ENVIRONMENT_INDEPENDENT,
     description: messages.extractToolDescription,
     parameters: extractParameters(messages),
     output: {
@@ -1292,6 +1226,7 @@ const linksParameters = (messages: ScraplingMessages) =>
     keepFragment: { type: "boolean", description: messages.linksKeepFragmentDescription },
     denyExtensions: { type: "json", description: messages.linksDenyExtensionsDescription },
     limit: { type: "integer", description: messages.linksLimitDescription },
+    maxContentChars: { type: "integer", description: messages.linksMaxContentCharsDescription },
     findNext: { type: "boolean", description: messages.linksFindNextDescription },
   }) as const;
 
@@ -1326,6 +1261,23 @@ const LINKS_OUTPUT_SCHEMA = {
         },
       },
     },
+    nextCandidatesTruncated: { type: "boolean", required: true },
+    rawNextCandidates: {
+      type: "array",
+      required: true,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          url: { type: "string", required: true },
+          text: { type: "string", required: true },
+          reason: { type: "string", required: true },
+          unfiltered: { type: "boolean" },
+          autoFollowable: { type: "boolean" },
+        },
+      },
+    },
+    rawNextCandidatesTruncated: { type: "boolean", required: true },
   },
 } as const;
 
@@ -1381,6 +1333,7 @@ export function createLocateTool(deps: ToolDeps): ToolDefinition {
   const messages = messagesOf(deps);
   return defineTool({
     name: "scrapling_locate",
+    environment: ENVIRONMENT_INDEPENDENT,
     description: messages.locateToolDescription,
     parameters: locateParameters(messages),
     output: {
@@ -1423,7 +1376,7 @@ export function createLocateTool(deps: ToolDeps): ToolDefinition {
           limit: args["limit"] ?? 200,
           includeAncestors: args["includeAncestors"] !== false,
           generateSelectors: args["generateSelectors"] !== false,
-          // 上限单位与 selectOutputPayload 那一处一致（字符截断与字节预算两套规则），说明写在那里。
+          // 与 selectOutputPayload 同一套整帧预算（不是按正文 clip），说明写在那里。
           maxContentChars: callNumber(args["maxContentChars"], settings.maxOutputBytes),
         },
         { signal: exec.signal, timeoutMs: settings.timeoutMs },
@@ -1456,6 +1409,7 @@ export function createLinksTool(deps: ToolDeps): ToolDefinition {
   const messages = messagesOf(deps);
   return defineTool({
     name: "scrapling_links",
+    environment: ENVIRONMENT_INDEPENDENT,
     description: messages.linksToolDescription,
     parameters: linksParameters(messages),
     output: {
@@ -1491,6 +1445,7 @@ export function createLinksTool(deps: ToolDeps): ToolDefinition {
             ? {}
             : { denyExtensions: args["denyExtensions"] }),
           limit: args["limit"] ?? 200,
+          maxContentChars: args["maxContentChars"] ?? settings.maxOutputBytes,
           findNext: args["findNext"] !== false,
         },
         { signal: exec.signal, timeoutMs: settings.timeoutMs },
@@ -1499,7 +1454,10 @@ export function createLinksTool(deps: ToolDeps): ToolDefinition {
         count: intOf(raw, "count"),
         truncated: boolOf(raw, "truncated"),
         links: toLinkEntries(raw),
-        nextCandidates: toNextCandidates(raw),
+        nextCandidates: toNextCandidates(raw, "nextCandidates"),
+        nextCandidatesTruncated: boolOr(raw, "nextCandidatesTruncated", false),
+        rawNextCandidates: optionalNextCandidates(raw, "rawNextCandidates"),
+        rawNextCandidatesTruncated: boolOr(raw, "rawNextCandidatesTruncated", false),
       };
     },
     presentCall: (args) => ({
@@ -1867,6 +1825,7 @@ function createBrowserTool(deps: ToolDeps, options: BrowserToolOptions): ToolDef
   const messages = messagesOf(deps);
   return defineTool({
     name: options.name,
+    environment: ENVIRONMENT_INDEPENDENT,
     description: options.description,
     parameters: {
       ...browserParamsText(messages),
@@ -2013,6 +1972,7 @@ export function createAnswerTool(deps: ToolDeps): ToolDefinition {
   const messages = messagesOf(deps);
   return defineTool({
     name: "scrapling_answer",
+    environment: ENVIRONMENT_INDEPENDENT,
     description: messages.answerToolDescription,
     parameters: {
       url: { type: "string", required: true, description: messages.urlDescription },
@@ -2272,6 +2232,7 @@ export function createSessionFetchTool(deps: ToolDeps): ToolDefinition {
   const messages = messagesOf(deps);
   return defineTool({
     name: "scrapling_session_fetch",
+    environment: ENVIRONMENT_INDEPENDENT,
     description: messages.sessionFetchToolDescription,
     parameters: {
       sessionId: { type: "string", required: true, description: messages.sessionIdDescription },
@@ -2399,6 +2360,7 @@ export function createSessionNetworkTool(deps: ToolDeps): ToolDefinition {
   const messages = messagesOf(deps);
   return defineTool({
     name: "scrapling_session_network",
+    environment: ENVIRONMENT_INDEPENDENT,
     description: messages.sessionNetworkToolDescription,
     parameters: {
       sessionId: { type: "string", required: true, description: messages.sessionIdDescription },
@@ -2773,6 +2735,9 @@ export function createCrawlTool(deps: ToolDeps): ToolDefinition {
       // crawlId 只在作业体内部拿得到（作业是异步调度的，execute 返回时它还不存在），
       // 所以它是纯内部变量，不进返回值也不进 schema。
       let crawlId = "";
+      // 每次爬取一枚只在这条作业里用的 owner：Python 侧 status/stop 会校验它。
+      // 12 位 crawlId 不是授权凭证，同一个 sidecar 里的另一条会话猜到 id 也不能读/停。
+      const owner = randomUUID();
       const jobId = await startCrawlJob(`crawl ${url} (max ${maxPages})`, async (sink) => {
         // 工具执行上下文与作业取消都要生效：前者是本轮超时，后者是 job_kill。
         const signal = anySignal([sink.signal, exec.signal]);
@@ -2782,6 +2747,7 @@ export function createCrawlTool(deps: ToolDeps): ToolDefinition {
           {
             url,
             maxPages,
+            owner,
             maxDurationMs: settings.crawlMaxRuntimeSeconds * 1000,
             // 单页正文预算。不给的话 Python 落回它写死的默认值，设置卡上「渲染输出上限」
             // 这一档对爬虫就完全无效 —— 而 job_output 里读到的正是每页正文。
@@ -2827,7 +2793,7 @@ export function createCrawlTool(deps: ToolDeps): ToolDefinition {
         // crawlId 一个归属键。
         sink.track?.(crawlId);
         sink.progress(`crawling ${url} (max ${maxPages})`);
-        await drainCrawl(sidecar, crawlId, sink, signal, 0);
+        await drainCrawl(sidecar, crawlId, sink, signal, { owner });
       });
       return { jobId, url, maxPages };
     },
