@@ -15,7 +15,7 @@ try {
   // oxlint-disable-next-line node/no-top-level-await -- ESM CLI 入口的顶层执行
   process.exitCode = await runCli(process.argv.slice(2));
 } catch (error) {
-  // 与 `lib/cli.ts` 的 `reportFailure` 同一句式和同一个退出码：走到这里的是装配期失败
+  // gates-allow: 与 `lib/cli.ts` 的 `reportFailure` 同一句式和同一个退出码：走到这里的是装配期失败
   // （默认数据目录取不到、参数解析器自己抛），用户看到的仍是「command failed: …」加退 1，
   // 而不是一段与本命令无关的 Node 堆栈。
   console.error(`command failed: ${String(error)}`);

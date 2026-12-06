@@ -2,7 +2,7 @@
   <title id="dsh-rt-title">DSH plugin · Runtime: two sources, seven packs</title>
   <desc id="dsh-rt-desc">
     Scrapling's runtime uses a supplied Python 3.14+ interpreter with Scrapling (pythonBin) or optional capability packs installed in dataDir/runtime. Nothing downloads at load, and the plugin does not modify system Python.
-    Core provides CPython 3.14.9, Scrapling 0.5.2 and pinned wheels. Browser installs Chromium in dataDir/runtime/browsers; the manual command is python -m patchright install chromium. Documents adds pypdf 7.2.0 for PDF text, limited to 20 MiB, 200 pages and 200k characters. MCP and adaptive-redis share the core venv and provide official scrapling-mcp and a Redis client. Search and media have no separate venv and follow core. Packs are available only on macOS arm64; other platforms report blocked and require a supplied interpreter.
+    Core provides CPython 3.14.10, Scrapling 0.5.2 and pinned wheels. Browser installs Chromium in dataDir/runtime/browsers; the manual command is python -m patchright install chromium. Documents adds pypdf 7.2.0 for PDF text, limited to 20 MiB, 200 pages and 200k UTF-8 bytes. MCP and adaptive-redis share the core venv and provide official scrapling-mcp and a Redis client. Search and media have no separate venv and follow core. Packs are available only on macOS arm64; other platforms report blocked and require a supplied interpreter.
     The five pack states are ready, missing, corrupt, installing and blocked. The --offline option uses a local Python archive and pinned wheels. Missing assets report INSTALL_OFFLINE_ASSETS.
     Search tries Tavily, then SearXNG, then public engines only when searchPublicFallback is enabled. Tavily, Brave and Serper use keys; SearXNG uses a URL; Bing and DDG are public; DeepSeek uses host auth. Failure names are SIDECAR_*, INSTALL_*, SEARCH_AUTH, JOBS_UNAVAILABLE, SESSION_STATE_DISABLED, OFFICIAL_MCP_DISABLED and RISK_NOT_ACCEPTED.
   </desc>
@@ -56,9 +56,9 @@
   </g>
   <g fill="#d6deec" fill-opacity=".82">
     <g transform="translate(64 0)">
-      <text y="244">CPython 3.14.9 · Scrapling 0.5.2 · pinned wheels</text>
+      <text y="244">CPython 3.14.10 · Scrapling 0.5.2 · pinned wheels</text>
       <text y="314">Into <tspan font-family="Menlo, Consolas, 'Liberation Mono', monospace">dataDir/runtime/browsers</tspan>; <tspan x="0" dy="17">or install via patchright</tspan></text>
-      <text y="384">PDF text; 20 MiB / 200 pages / 200k chars</text><text y="454">Official scrapling-mcp; Redis client</text><text y="524">No separate venv; state follows core</text>
+      <text y="384">PDF text; 20 MiB / 200 pages / 200k bytes</text><text y="454">Official scrapling-mcp; Redis client</text><text y="524">No separate venv; state follows core</text>
     </g>
     <g transform="translate(620 0)">
       <text y="244">Into <tspan font-family="Menlo, Consolas, 'Liberation Mono', monospace">dataDir/runtime</tspan>; never touches system Python</text>

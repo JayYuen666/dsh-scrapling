@@ -13,10 +13,9 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
-import { chmod, lstat, mkdir, open, readFile, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, symlink, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
@@ -168,6 +167,7 @@ const ARCHIVE_NAME = "python.tar.gz";
 const NEW_PYTHON = "new-python\n";
 const DOCUMENTS_REQUIREMENTS_FILE = "documents-requirements.txt";
 const DOCUMENTS_MARKER = "pypdf-7.2.0.dist-info";
+const RUNTIME_REQUIREMENTS = "runtime-requirements.txt";
 const PYTHON_VERSION_DIR = "python3.14";
 const DOCUMENTS_SITE = path.join("lib", PYTHON_VERSION_DIR, "site-packages");
 const DOCUMENTS_REQUIREMENTS =
@@ -222,6 +222,7 @@ function thrownBy(run: () => unknown): unknown {
   try {
     run();
   } catch (error_: unknown) {
+    // gates-allow: 用例要收抛出物再断言，不在这里重抛
     thrown = error_;
   }
   return thrown;
@@ -333,7 +334,7 @@ function venvSpawner(calls: string[][], pip: SpawnResult): InstallerIO["spawn"] 
 function requirementsRepoRoot(): string {
   const repoRoot = tempDir();
   mkdirSync(path.join(repoRoot, "py"), { recursive: true });
-  writeFileSync(path.join(repoRoot, "py", "runtime-requirements.txt"), "scrapling==0.5\n");
+  writeFileSync(path.join(repoRoot, "py", RUNTIME_REQUIREMENTS), "scrapling==0.5\n");
   writeFileSync(path.join(repoRoot, "py", DOCUMENTS_REQUIREMENTS_FILE), DOCUMENTS_REQUIREMENTS);
   return repoRoot;
 }
@@ -780,7 +781,7 @@ describe("installPython", () => {
     });
     const result = await installPython(asset, dataDir, io);
 
-    // 契约是「清单里的版本被原样带进结果」，不是「版本等于某个数」：写死 3.14.9 时清单升级
+    // 契约是「清单里的版本被原样带进结果」，不是「版本等于某个数」：写死 3.14.10 时清单升级
     // 会以「安装器坏了」的形态红。形状再单独钉一次，防止两边同时空掉还判过。
     expect(result).toMatchObject({ version: asset.pythonVersion });
     expect(result.version).toMatch(/^\d+\.\d+\.\d+$/u);
@@ -1054,51 +1055,6 @@ describe("withInstallLock", () => {
     await expect(holding).resolves.toBe("first");
   });
 
-  // `lockFd` 抛的是「锁不可读」而不是「锁被占」，句柄那时已经开了：不关就每次失败漏一个 fd，
-  // 反复重试会把进程 fd 用尽，之后所有安装都以 EMFILE 失败，而报错说的是锁不可读。
-  it.skipIf(process.platform === "win32")("加锁失败不漏 fd（反复重试也不会耗尽）", async () => {
-    const dataDir = tempDir();
-    await mkdir(path.join(dataDir, "runtime"), { recursive: true });
-    const lockPath = path.join(dataDir, "runtime", INSTALL_LOCK);
-    const broken: NativeLock = {
-      tryLock: () => {
-        throw new Error("native module exploded");
-      },
-      unlock: (_fd) => {
-        /* 夹具只需形状：这条路径永远走不到释放。 */
-      },
-    };
-    const before = readdirSync("/dev/fd").length;
-    // 二十次串够看漏不漏：一次失败漏一个 fd，二十次就是二十个。
-    await Promise.all(
-      Array.from({ length: 20 }, () => acquireLock(lockPath, broken).catch(() => null)),
-    );
-
-    expect(readdirSync("/dev/fd").length - before).toBeLessThanOrEqual(1);
-  });
-
-  // runtime 目录要求 0700。取锁是建 runtime 目录最常见的入口，量这一条即可
-  // 覆盖目录收权；Windows 没有这组权限位（chmod 只改只读位），整条用例跳过而不是断假值。
-  it.skipIf(process.platform === "win32")("runtime 目录建出来就是 0700", async () => {
-    const dataDir = tempDir();
-    await withInstallLock(dataDir, async () => "locked");
-
-    // mode 的高位是文件类型（目录 = 0o040000），取低 12 位就是权限位本身。
-    expect(statSync(path.join(dataDir, "runtime")).mode % 0o1000).toBe(0o700);
-  });
-
-  // 早期版本按 umask 建目录（典型 0755）；只在建目录那一刻 chmod，等于让老用户的目录永远修不好。
-  it.skipIf(process.platform === "win32")("已存在的宽权限 runtime 目录会被重收紧", async () => {
-    const dataDir = tempDir();
-    const runtimeDir = path.join(dataDir, "runtime");
-    await mkdir(runtimeDir, { recursive: true });
-    await chmod(runtimeDir, 0o755);
-    await withInstallLock(dataDir, async () => "locked");
-
-    expect(statSync(runtimeDir).mode % 0o1000).toBe(0o700);
-  });
-
-  // Windows 上没有这组权限位（chmod 只改只读位）：跳过 chmod 而不是假装收到 0700。
   it("win32 上跳过收权但目录照建", async () => {
     const restore = mockPlatform("win32", "x64");
     try {
@@ -1150,6 +1106,33 @@ describe("loadNativeLock", () => {
     }
   });
 
+  it("加锁失败时先关句柄再抛：不让每次失败漏一个 fd", async () => {
+    // 这条与平台无关，因此不住 test/platform/posix/**：坏掉的是原生模块那一层，
+    // 不是文件权限语义。句柄开着却不关，用户反复重试会把进程 fd 用尽，之后所有安装
+    // 连带别的文件操作都以 EMFILE 失败，而报错还说是「锁不可读」——现场完全对不上。
+    // 父目录必须先建出来：open(..., "a+") 自己失败会走另一条 catch（连 fd 都没有，谈不上漏），
+    // 这里要的是「fd 已开、加锁那一步炸」，所以先把 runtime 目录造好。
+    const runtimeDir = path.join(tempDir(), "runtime");
+    mkdirSync(runtimeDir, { recursive: true });
+    const lockPath = path.join(runtimeDir, INSTALL_LOCK);
+    const exploded = new Error("native lock module exploded");
+    const lock: NativeLock = {
+      tryLock: () => {
+        throw exploded;
+      },
+      unlock: () => {
+        /* 解锁不会被走到：加锁就已经失败。 */
+      },
+    };
+
+    await expect(acquireLock(lockPath, lock)).rejects.toBeInstanceOf(InstallError);
+    // 句柄真被关掉的正相证据：同一个路径可以被再次以排他方式取用；
+    // 没关的话 Windows 上这里会因占用而 EPERM/EACCES（POSIX 上删除仍会成功，所以要两判据）。
+
+    const probe = await open(lockPath, "a+");
+    await probe.close();
+  });
+
   it("原生模块缺席时 acquireLock 与 lockFd 都报不可读", async () => {
     const lockPath = path.join(tempDir(), "runtime", INSTALL_LOCK);
 
@@ -1191,31 +1174,6 @@ describe("installBrowser", () => {
     ]);
     expect(calls[0]?.argv).not.toContain("--only-shell");
     expect(calls[0]?.env?.["PLAYWRIGHT_BROWSERS_PATH"]).toBe(result.browsersPath);
-  });
-
-  // 原地 truncate+write 会保留 inode，rename 替换必然换一个新 inode —— 这就是
-  // 「读者要么看到旧整份、要么看到新整份」的可记录点，也是半截 JSON 的来源被堵住的证据。
-  it.skipIf(process.platform === "win32")("state.json 用改名替换，不留半截文件", async () => {
-    const dataDir = tempDir();
-    const runtimeDir = path.join(dataDir, "runtime");
-    const statePath = path.join(runtimeDir, STATE_FILE);
-    writePackState(dataDir, { core: "ready" });
-    const before = statSync(statePath).ino;
-    await installBrowser({
-      pythonPath: MANAGED_PYTHON,
-      dataDir,
-      io: fakeIO({ spawn: browserSpawner() }),
-    });
-
-    expect(statSync(statePath).ino).not.toBe(before);
-
-    const state = await readRuntimeState(dataDir);
-
-    expect(state["packs"]).toStrictEqual({ core: "ready", browser: "ready" });
-    // 临时文件必须被清掉，别把 runtime 变成垃圾场。
-    expect(readdirSync(runtimeDir).filter((name) => name.startsWith(STATE_FILE))).toStrictEqual([
-      STATE_FILE,
-    ]);
   });
 
   it("非零退出报 INSTALL_BROWSER_FAILED", async () => {
@@ -1892,6 +1850,50 @@ describe("packStates", () => {
 
     expect(states.core).toBe("corrupt");
     expect(states.browser).toBe("corrupt");
+  });
+
+  it("core 的 venv 版本与 runtime-requirements 钉版不一致时判 corrupt，dist-info 齐了才 ready", async () => {
+    const dataDir = tempDir();
+    readyCore(dataDir);
+    writePackState(dataDir, { core: "ready" });
+    const repoRoot = tempDir();
+    mkdirSync(path.join(repoRoot, "py"), { recursive: true });
+    writeFileSync(
+      path.join(repoRoot, "py", RUNTIME_REQUIREMENTS),
+      "lxml==6.2.1 \\\nscrapling==0.5.2 \\\n",
+    );
+    const site = path.join(dataDir, "runtime", "venv", DOCUMENTS_SITE);
+
+    const before = await packStates(dataDir, undefined, repoRoot);
+
+    expect(before.core).toBe("corrupt");
+
+    mkdirSync(path.join(site, "scrapling-0.5.2.dist-info"), { recursive: true });
+    const partial = await packStates(dataDir, undefined, repoRoot);
+
+    expect(partial.core).toBe("corrupt");
+
+    mkdirSync(path.join(site, "lxml-6.2.1.dist-info"), { recursive: true });
+    const after = await packStates(dataDir, undefined, repoRoot);
+
+    expect(after.core).toBe("ready");
+  });
+
+  it("core：runtime-requirements 读不到或缺钉版时判 corrupt", async () => {
+    const dataDir = tempDir();
+    readyCore(dataDir);
+    writePackState(dataDir, { core: "ready" });
+
+    const missing = await packStates(dataDir, undefined, tempDir());
+
+    expect(missing.core).toBe("corrupt");
+
+    const repoRoot = tempDir();
+    mkdirSync(path.join(repoRoot, "py"), { recursive: true });
+    writeFileSync(path.join(repoRoot, "py", RUNTIME_REQUIREMENTS), "lxml==6.2.1 \\\n");
+    const incomplete = await packStates(dataDir, undefined, repoRoot);
+
+    expect(incomplete.core).toBe("corrupt");
   });
 
   it("documents 标 ready 但 pypdf 不在时是 corrupt，dist-info 在场才 ready", async () => {

@@ -91,6 +91,14 @@ export class FrameSplitter {
   #buffer = "";
 
   /**
+   * 丢弃态：无换行的超长残帧之后，后续字节要丢到下一个换行，不能当新帧切。
+   *
+   * 残帧被清空时，坏行其实还没有结束；它的尾巴只要凑巧是一段合法 JSON，就会变成一帧
+   * 凭空多出来的请求。完整行超限不走这一态：行边界已知，丢那一行、后面的行照常切。
+   */
+  #discarding = false;
+
+  /**
    * 超长帧的上报口。
    *
    * 给了它，超长就只丢那一行、后面的行照常切出来（与 Python 侧 `handle_raw` 同解：
@@ -114,7 +122,8 @@ export class FrameSplitter {
    *
    * 残片设上限：没有上限时，对端只要一直吐不带换行的内容，这里就是一个无界增长的字符串，
    * 整条链路的内存都被它吃光。超限时丢弃残帧并抛 FrameError（或经 `onOversize` 上报），
-   * 由调用方按「对端协议坏了」处理 —— 继续无脑攒下去才是真正的故障。
+   * 由调用方按「对端协议坏了」处理 —— 继续无脑攒下去才是真正的故障。丢掉残帧后进入
+   * 丢弃态：坏行还没结束，后续字节要到下一个换行才重新当帧切。
    *
    * @param chunk - 任意长度的文本片段
    * @returns 完整的帧文本列表
@@ -122,6 +131,17 @@ export class FrameSplitter {
    */
   public push(chunk: string): string[] {
     this.#buffer += chunk;
+    if (this.#discarding) {
+      const boundary = this.#buffer.indexOf("\n");
+      if (boundary === -1) {
+        // 还没到坏行的行尾，整段都是尾巴。
+        this.#buffer = "";
+        return [];
+      }
+      // 坏行在这一行结束：丢掉它（含换行），后面的内容才是新帧。
+      this.#buffer = this.#buffer.slice(boundary + 1);
+      this.#discarding = false;
+    }
     // 一次 split 收完全部完整行，剩下的末段回填缓冲：每切一行就 slice 一次剩余缓冲会放大拷贝量，
     // 一个 chunk 里有 k 行时拷贝量是 O(k·L)。帧多时（批量回包）那是实打实的 CPU / GC 热点。
     const parts = this.#buffer.split("\n");
@@ -145,6 +165,9 @@ export class FrameSplitter {
     }
     if (this.#buffer.length > MAX_FRAME_CHARS) {
       this.#buffer = "";
+      // 先置丢弃态再上报：`#oversized` 在没有上报口时会抛，抛出去之后这条切帧器
+      // 仍要记得「坏行还没结束」，否则下一次 push 会把尾巴当新帧。
+      this.#discarding = true;
       // 长度超限按独立的分类报，而不是「不是合法 JSON」：下游若按 kind 决定丢弃连接或
       // 重试，把限流一类当成对端协议损坏会走向完全相反的行动。
       this.#oversized(
@@ -173,11 +196,17 @@ export class FrameSplitter {
   /**
    * 收尾：把缓冲区里剩下的内容当成最后一帧吐出来。
    *
-   * 对端异常退出而不补换行时，靠它不至于丢掉最后一帧。
+   * 对端异常退出而不补换行时，靠它不至于丢掉最后一帧。丢弃态下不吐：那段残尾属于
+   * 已经报过的超长坏行，不是一帧。
    *
    * @returns 残留的帧文本；没有则空数组
    */
   public flush(): string[] {
+    if (this.#discarding) {
+      this.#buffer = "";
+      this.#discarding = false;
+      return [];
+    }
     const rest = this.#buffer;
     this.#buffer = "";
     return isBlank(rest) ? [] : [rest.trim()];
@@ -186,6 +215,7 @@ export class FrameSplitter {
   /** 丢弃缓冲区里的残片。调用方已经收摊时用，避免残片一直占着内存。 */
   public clear(): void {
     this.#buffer = "";
+    this.#discarding = false;
   }
 }
 
@@ -221,7 +251,7 @@ export function pumpFrames(
     try {
       onError(error);
     } catch {
-      // onError 自己抛了也不能再往上抛：这里已经在事件回调的栈上，再抛就是未捕获异常。
+      // gates-allow: onError 自己抛了也不能再往上抛：这里已经在事件回调的栈上，再抛就是未捕获异常。
     }
   };
 
@@ -242,7 +272,7 @@ export function pumpFrames(
       try {
         onFrame(line);
       } catch (error) {
-        // 单帧回调的异常只影响这一帧：它已经离开 splitter，不会重放；中断整个循环
+        // gates-allow: 单帧回调的异常只影响这一帧：它已经离开 splitter，不会重放；中断整个循环
         // 会把同一个 chunk 里后面的帧一起静默丢掉（state.stopped 还是 false，泵照旧
         // 活着），那种丢帧在消费方看来无从发现。
         report(error);
@@ -251,8 +281,8 @@ export function pumpFrames(
   };
 
   const handleEnd = (): void => {
-    // flush() 只做 trim + 清空，没有会抛的路径，所以不套 try/catch：套一层永远进不去的
-    // catch 只会给覆盖率留一条假分支。加抛错路径时记得在这里补回 try/catch。
+    // flush() 只做 trim + 清空（丢弃态下直接回空），没有会抛的路径，所以不套 try/catch：
+    // 套一层永远进不去的 catch 只会给覆盖率留一条假分支。加抛错路径时记得在这里补回 try/catch。
     const frames = splitter.flush();
     // 这里不再判 state.stopped：stop() 会把 handleEnd 一起摘掉（见下面 off("end")），
     // 所以能进到这里的流一定还没停；多一个构造上不可达的守卫只会给覆盖率留假分支。
@@ -261,6 +291,7 @@ export function pumpFrames(
       try {
         onFrame(line);
       } catch (error) {
+        // gates-allow: 单帧处理器的失败交给 report 记一条，循环要继续读下一帧
         report(error);
       }
     }

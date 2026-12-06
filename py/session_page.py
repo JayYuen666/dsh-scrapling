@@ -157,6 +157,9 @@ def read_current_page(
                 include_metadata=include_metadata,
             )
     finally:
+        from media import _reset_browser_header_guard
+
+        _reset_browser_header_guard(page)
         _finish_page(session.page_pool, page_info)
     if payload is None:
         return {
@@ -417,6 +420,9 @@ def run_actions(
         # 少了它页面永久 PAGE_BUSY、后续请求全被拒。所以先逐条摘并收集失败，
         # 让收尾先跑完，再把失败一次性说出去 —— 不静默吞，也不 try/except/continue。
         release_failures = [_release_or_error(page, handler) for handler in dialog_handlers]
+        from media import _reset_browser_header_guard
+
+        _reset_browser_header_guard(page)
         _finish_page(session.page_pool, page_info)
         # 收尾跑完之后再一次性上报：失败有可读出口，但不会挡住把页还给池子。
         first_failure = next((item for item in release_failures if item is not None), None)

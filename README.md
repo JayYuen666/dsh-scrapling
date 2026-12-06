@@ -11,8 +11,8 @@
   <a href="https://www.npmjs.com/package/@jayyuen66/dsh-scrapling"><img src="https://img.shields.io/npm/d18m/@jayyuen66/dsh-scrapling?style=flat-square" alt="npm downloads (total)" /></a>
   <a href="https://github.com/JayYuen666/dsh-scrapling/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/JayYuen666/dsh-scrapling/ci.yml?branch=main&style=flat-square&label=ci" alt="ci" /></a>
   <img src="https://img.shields.io/badge/license-MIT-4c1?style=flat-square" alt="MIT" />
-  <img src="https://img.shields.io/badge/node-%5E24.22.3%7C%7C%3E%3D26.13.1-4c1?style=flat-square&logo=nodedotjs&logoColor=white" alt="node" />
-  <img src="https://img.shields.io/badge/dsh-%5E0.2.3--alpha.3-658EFF?style=flat-square" alt="dsh" />
+  <img src="https://img.shields.io/badge/node-%3E%3D24.22.3-4c1?style=flat-square&logo=nodedotjs&logoColor=white" alt="node" />
+  <img src="https://img.shields.io/badge/dsh-%5E0.2.3--alpha.4-658EFF?style=flat-square" alt="dsh" />
   <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/powered_by_dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white" alt="powered by dsh" /></a>
 </p>
 
@@ -24,26 +24,6 @@
 </p>
 
 **A web-scraping extension for [dsh](https://github.com/deepseek-ai/deepseek-harness): [Scrapling](https://github.com/D4Vinci/Scrapling) as agent tools — JavaScript rendering, CSS/XPath extraction with self-healing selectors, sessions with login state, a background crawler and page Q&A. You supply the interpreter and the browser engine; everything runs in one resident Python process.**
-
-## Contents
-
-- [What it does](#what-it-does)
-- [Install](#install)
-- [Runtime packs (macOS arm64)](#runtime-packs-macos-arm64)
-- [Verify it is live](#verify-it-is-live)
-- [What it does not provide](#what-it-does-not-provide)
-- [Enabling it in dsh](#enabling-it-in-dsh)
-- [The tools](#the-tools)
-- [Replacing the built-in fetch and search](#replacing-the-built-in-fetch-and-search)
-- [MCP mode](#mcp-mode)
-- [Settings](#settings)
-- [Proxies](#proxies)
-- [Security](#security)
-- [Data and privacy](#data-and-privacy)
-- [Known boundaries](#known-boundaries)
-- [Development](#development)
-- [Feedback](#feedback)
-- [License](#license)
 
 ## What it does
 
@@ -73,8 +53,8 @@ dsh plugin --profile web add @jayyuen66/dsh-scrapling
 
 Remove with `dsh plugin --profile web remove @jayyuen66/dsh-scrapling`. The package is on the public npm registry, so installation needs no credentials and no scoped-registry line.
 
-- **Requires Node.js `^24.22.3 || >=26.13.1`.** The declared range is the host floor, not the Node 22.18 type-stripping line: `0.2.3` hosts declare that range (Node 25 sits outside it), and a host below it never starts.
-- **Requires host `dsh` at the `0.2.3-alpha.3` line or later.** The requirement the host actually reads is `engines.dsh` (`^0.2.3-alpha.3`), and it decides alone; a host on a later line is refused and needs the explicit risk grant `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`. The support window rolls, so the version number in this bullet is not a standing promise.
+- **Requires Node.js `>=24.22.3`.** The declared range is this package's uniform floor, not the Node 22.18 type-stripping line; a runtime below it is outside the support window. The host's own range still governs whether the host starts.
+- **Requires host `dsh` at the `0.2.3-alpha.4` line or later.** The requirement the host actually reads is `engines.dsh` (`^0.2.3-alpha.4`), and it decides alone; a host on a later line is refused and needs the explicit risk grant `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`. The support window rolls, so the version number in this bullet is not a standing promise.
 - **Requires Python 3.14+ with Scrapling installed** — named by `pythonBin`, or found by the fixed chain (managed venv on macOS arm64 → repository `_env/.venv` in a source checkout → `python3`/`python` on `PATH`). Whichever one is chosen is logged at load time, and a missing Scrapling reports an error carrying the install line to copy:
 
 ```sh
@@ -87,9 +67,12 @@ python -m patchright install chromium
 - **Without the installer, the browser engine is yours.** The optional CLI can install the verified macOS arm64 set; the plugin itself downloads nothing at load time. Without a browser it simply does not register the browser-dependent tools.
 - **No `@deepseek-ai/*` under `dependencies`.** Consumer profiles install with `nodeLinker: hoisted` and `autoInstallPeers: false`, so a host package there becomes a real second copy whose module-level state splits from the running host's. The host packages the artifact imports for value are required peers and stay externalized; `test/publish-manifest.test.ts` asserts that no host package body is inlined.
 - **The artifact is ESM-only and never committed** — `prepack` rebuilds it, so what ships is always what the current source produces.
-- If your profile pins `@jayyuen66/dsh-plugin-shared` with a pnpm `overrides` entry, that pin must be at least the version this package declares: a lower pin installs a copy without the names the sources use, and the host reports `N entries did not activate` with `does not provide an export named ...` at boot — the package installs fine and never loads.
 
-- Bundle order decides it too: from alpha.3 on, when several bundles insert the same `dsh-plugin-shared` row, the first bundle in `dsh.profile.bundles` that declares the dependency decides which copy loads. Keep that copy at or above the version this package declares, and upgrade mixed old/new plugin sets together. From this release on, the client stylesheets (`meta.stylesheets`), `ProgressBar` and the save-path `useInvalidFields.clear({ guard })` require shared `0.3.3` or later; the `^0.3.1` / `^0.3.2` ranges only keep older plugins compatible, so treat `0.3.3` as the effective floor for releases and single-repository CI.
+### Shared version floor
+
+This package declares `^0.3.4`. A lower `overrides` pin installs a copy without the names the sources import, and the host reports `N entries did not activate` with `does not provide an export named ...` at boot — the package installs fine and never loads, and single-repository CI cannot see it.
+
+Bundle order decides it too: when several bundles insert the same `dsh-plugin-shared` row, the first bundle in `dsh.profile.bundles` that declares the dependency decides which copy loads. Keep that copy at or above the declared version, and upgrade mixed old/new plugin sets together. From this release on, the client stylesheets (`meta.stylesheets`), `ProgressBar` and the save-path `useInvalidFields.clear({ guard })` need `0.3.4` or later, and `./tool/gates` used by `scripts/gates.mjs` is not in `0.3.3`.
 
 ## Runtime packs (macOS arm64)
 
@@ -101,11 +84,11 @@ dsh-scrapling setup --feature browser --apply
 dsh-scrapling setup --status
 ```
 
-- `core` installs managed Python 3.14.9, Scrapling 0.5.2 and its pinned wheels; `browser` adds the full Chromium build. `search`, `media`, `documents`, `mcp` and `adaptive-redis` ride on `core`'s venv: `documents` adds pinned pypdf 7.2.0, `mcp` brings the official `scrapling-mcp` server that `official-mcp` mode needs, and `adaptive-redis` brings the `redis` client. The settings card reports each pack as `ready`, `missing`, `corrupt` or `installing` and can start the same install / repair / cancel actions as a background job.
+- `core` installs managed Python 3.14.10, Scrapling 0.5.2 and its pinned wheels; `browser` adds the full Chromium build. `search`, `media`, `documents`, `mcp` and `adaptive-redis` ride on `core`'s venv: `documents` adds pinned pypdf 7.2.0, `mcp` brings the official `scrapling-mcp` server that `official-mcp` mode needs, and `adaptive-redis` brings the `redis` client. The settings card reports each pack as `ready`, `missing`, `corrupt` or `installing` and can start the same install / repair / cancel actions as a background job.
 - `--feature` is a dry run by default; `--apply` writes. `--repair` re-installs without touching user data, and `--uninstall <pack> [--purge]` removes runtime files.
 - **After upgrading this plugin from an older release, repair the `core` pack** (`dsh-scrapling setup --feature core --repair --apply`): an existing venv keeps the Scrapling version it was built with, and the pack status only checks that the interpreter exists.
 - `--offline <dir>` installs with no network at all (Python archive + a hash-locked `wheels/` directory); a missing asset fails as `INSTALL_OFFLINE_ASSETS` instead of silently going online. `setup --status --profile <dir>` reads that profile's `pythonBin` / `dataDir` and reports the packs for that directory.
-- Only **macOS arm64** is verified. Windows, Linux and macOS x64 are blocked: every pack reports `blocked` and the installer refuses rather than guessing an asset path.
+- Only **macOS arm64** ships a managed interpreter. Windows is supported at the plugin level and falls back to the PATH interpreter; its managed pack is pending CI verification. Linux and macOS x64 are still blocked: every pack reports `blocked` and the installer refuses rather than guessing an asset path.
 
 ## Verify it is live
 
@@ -146,7 +129,7 @@ Twenty tools, behind sixteen settings switches (the nine session tools share fiv
 | `scrapling_session_read` | current DOM text or AI-mode ARIA snapshot of a browser session page | yes | serialised |
 | `scrapling_session_act` | structured actions, including selector/coordinate drag, on a session page (deployment gate) | yes | serialised |
 | `scrapling_download` | byte download into `dataDir/downloads` (deployment gate) | no | concurrent |
-| `scrapling_read_document` | streamed PDF text via optional pypdf | no | concurrent; defaults to 20 MiB / 200 pages / 200000 characters |
+| `scrapling_read_document` | streamed PDF text via optional pypdf | no | concurrent; defaults to 20 MiB / first 200 pages (truncated) / 200000 UTF-8 bytes |
 | `scrapling_screenshot` | PNG/JPEG screenshot handed to the attachment service | yes | serialised |
 | `scrapling_crawl` | Scrapling Spider framework (`content` / `sitemap` / `feed` / `shopify`) as a job | no | serialised |
 | `scrapling_answer` | any fetch path plus `ctx.llm` | with `render: true` | serialised |
@@ -158,6 +141,15 @@ Twenty tools, behind sixteen settings switches (the nine session tools share fiv
 - **Quotas.** At most 8 open sessions (3 of them browser sessions), 2 crawls in flight, per-page bodies clipped by `*MaxOutputChars`, 8 MB per protocol frame, 16 queued frames. A ceiling answers with a specific code (`SESSION_LIMIT` / `CRAWL_BUSY` / `BAD_FRAME`) the model can back off from.
 - **`scrapling_crawl` returns a job id immediately.** Watch it with `job_list`, read it with `job_output`, stop it with `job_kill`; a profile without a jobs registry simply does not register it. The crawl has a wall-clock ceiling (`crawlMaxRuntimeSeconds`) and never leaves the start domain.
 - **`scrapling_answer` fetches the page first, then hands the text plus your question to a model.** It follows the model the current session is already using by default; pin `answerProvider` / `answerModel` to route page-reading elsewhere. When the host exposes a model catalog and that catalog is non-empty without your pinned route, the call is refused up front with `ANSWER_MODEL_UNKNOWN` naming the provider and model; an empty, unreachable or throwing catalog never blocks a request. Page text is **untrusted input** — the prompt frames it explicitly as data, but that defence is prompt-level: it lowers the risk, it does not remove it.
+
+### Extraction and budget contract
+
+- `maxContentChars` on `scrapling_extract` / `scrapling_locate` / `scrapling_links` measures the **whole sidecar response frame** (`id` / `ok` / `result` envelope and punctuation included), range 128–8 MiB. Over budget it shortens the longest strings first, then drops items from `rawNextCandidates → nextCandidates → links → matches → rows → hits` from the tail and sets `truncated`; if it still does not fit, it answers `RESULT_TOO_LARGE`. The same whole-frame gate also applies to `search.discover` under its default budget; the MCP search call has no separate `maxContentChars`.
+- Field selectors are **relative to the current record** by default. Document-level XPath starting with `/` or `//` must opt in with `selectorType: "xpath-document"`; `.//` / `./` is relative XPath. Lists from `all: true` keep their indices with `null` placeholders.
+- `links` filters `nextCandidates` with the same rules as the main link list. `rawNextCandidates` contains every pagination-looking link on the page with `unfiltered: true` / `autoFollowable: false`, so it must not be followed automatically. Filtered and raw arrays have separate `*Truncated` flags. Reasons cover `rel=next`, `aria-label`, `area[alt]`, `class`, Chinese pagination words and URL patterns.
+- `limit` caps returned items, not the selector engine's work: Scrapling materializes matches before the slice. Very large HTML should be narrowed with a selector or split before the call; `maxContentChars` controls the response frame, not parsing memory.
+- Selector/regex syntax errors are `BAD_ARGS`; fetch or storage failures stay `FETCH_FAILED` (adaptive storage failures degrade with a notice).
+- Outside those three methods, a successful response larger than the 8 MiB protocol frame returns `FRAME_TOO_LARGE`; it is never silently shortened to an `ok: true` payload. Event frames may trim only their `text` and add an explicit truncation marker.
 
 ### Browser sessions, ARIA and drag
 
@@ -190,7 +182,7 @@ A configured id wins over auto-selection, which is why step 2 is required — wi
 - **If the sidecar cannot start, the built-in `web_fetch` reports `WEB_PROVIDER_CONFIGURED_UNAVAILABLE`** rather than quietly falling back to plain HTTP; if you remove the plugin but leave the line in, the built-in tools report `WEB_PROVIDER_CONFIGURED_MISSING` — go back and remove `fetchProvider` / `searchProvider` too.
 - **The fetch provider really applies the output budget** and carries the sidecar error-code prefix (`URL_BLOCKED`, `SIDECAR_TIMEOUT`, `SIDECAR_UNAVAILABLE`), so a policy refusal is distinguishable from a crash or a timeout.
 
-Search is split in two: **discovery** uses `searchBackend` (Tavily, Bing HTML, Brave, Serper, DuckDuckGo HTML, SearXNG, or DeepSeek's direct Search API through optional `ctx.deepseekAuth`); **reading** stays this plugin's — the first `searchRenderTopN` results are fetched according to `webFetchStrategy`. `auto` keeps the Tavily → SearXNG → explicitly allowed public-engine order. Source URLs are canonicalized (fragments and tracking parameters removed) and deduplicated before citation, successful discovery is cached in memory for 300 seconds with at most 128 entries (cache keys never contain key values), and every returned URL goes through the same gate as a fetch; a page that fails to read is skipped alone.
+Search is split in two: **discovery** uses `searchBackend` (Tavily, Bing HTML, Brave, Serper, DuckDuckGo HTML, SearXNG, or DeepSeek's direct Search API through optional `ctx.deepseekAuth`); **reading** stays this plugin's — the first `searchRenderTopN` results are fetched according to `webFetchStrategy`. `offset` is always an item offset: fixed-page backends fetch whole pages and skip within them, and a window that cannot be filled sets `truncated` (plus a note where the backend can explain why) instead of returning the wrong page. `auto` keeps the Tavily → SearXNG → explicitly allowed public-engine order. Source URLs are canonicalized (fragments and tracking parameters removed) and deduplicated before citation, successful discovery is cached in memory for 300 seconds with at most 128 entries (cache keys never contain key values), and every returned URL goes through the same gate as a fetch; a page that fails to read is skipped alone.
 
 ## MCP mode
 
@@ -208,10 +200,10 @@ Search is split in two: **discovery** uses `searchBackend` (Tavily, Bing HTML, B
 
 - **`mcp` mode** runs the server inside the plugin's own host process and calls the same sidecar — the URL guard, sessions, jobs and adaptive storage are the same ones the native tools use. Endpoint `http://127.0.0.1:<mcpPort>/mcp` (default `39217`), loopback only; a declared body over 1 MiB gets `413`, any other path gets `404`. Auth: set `DSH_SCRAPLING_MCP_TOKEN` and every request must carry `Authorization: Bearer <token>`; the token is only ever read from the environment. Tools are the same `ToolDefinition` objects native registers; `scrapling_answer` is not served (an external client has no session model), and a `search` tool exists only on this surface. MCP raw names drop the `scrapling_` prefix (`mcp__scrapling__fetch`, …).
 - **On a host exposing `mcpManager`** (mounted by the `web-app` and `sdk-app` bundles) the plugin registers its server at load: no `dsh-mcp-client` install and no profile entry needed. If an upgraded profile still carries a manual entry, remove it when relying on dynamic registration — otherwise the manager refuses the duplicate server name.
-- **Manual hookup (CLI/headless)** needs `@deepseek-ai/dsh-mcp-client` pinned to the host's exact build (`0.2.3-alpha.3` by default; `0.2.2-rc.5` / `0.2.2-rc.1` for exempted old hosts, `next` tracks the beta line):
+- **Manual hookup (CLI/headless)** needs `@deepseek-ai/dsh-mcp-client` pinned to the host's exact build (`0.2.3-alpha.4` by default; `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1` for exempted old hosts, `next` tracks the beta line):
 
 ```bash
-dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.2.3-alpha.3
+dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.2.3-alpha.4
 ```
 
 ```yaml
@@ -265,7 +257,10 @@ What the card cannot tell you is the **split that decides when a change takes ef
 | `tavilyApiEndpoint` / `bingEndpoint` / `duckduckgoEndpoint` / `deepseekSearchEndpoint` | vendor defaults | Discovery endpoints, overridable for tests or proxies; HTTPS only |
 | `searchRenderTopN` | `3` | How many search results are actually read according to `webFetchStrategy` (`0` = link list only) |
 | `allowBrowserActions` / `allowFileDownloads` / `downloadMaxBytes` | `false` / `false` / `10485760` | Deployment-only gates for structured actions and persistent downloads, plus the per-download byte cap. Both gates default off and also hide their tools from the model |
-| `documentMaxBytes` / `documentMaxPages` | `20971520` / `200` | Hard ceilings for PDF reads. Model arguments may only lower them |
+| `screenshotMaxBytes` | `6291456` | Per-screenshot raw-byte cap. Base64 is 4/3 the raw size; 6 MiB is the largest value that still fits the host's 8 MiB JSONL frame after the envelope |
+| `documentMaxBytes` / `documentMaxPages` | `20971520` / `200` | Hard ceilings for PDF reads. Page overrun is truncated to the first N pages. Model arguments may only lower them |
+
+The per-read output cap is a card field: `documentMaxOutputChars` (UTF-8 bytes, `200000` by default). It is not a deployment knob.
 
 ## Proxies
 
@@ -295,7 +290,8 @@ Where a fetch goes out, resolved in this order — **first hit wins**:
 
 ## Security
 
-- **SSRF.** Scrapling itself has no SSRF protection; this package adds a URL policy on the host side — scheme allowlist, embedded-credential rejection, length cap, DNS resolution with a whole-answer-set public-address check, IPv4-mapped and NAT64 addresses reclassified — and enforces it again on the Python side. **What is judged is what gets sent**: the gate decides on the WHATWG-normalised form and the sidecar forwards that same string. It screens every URL the model hands over as something to fetch, across every tool and the `web_fetch` provider alike, with a rejection throwing `URL_BLOCKED` before the request reaches the pipe; the `web_search` provider runs the same gate over the URLs it is about to return. The browser-side guard covers navigation, subresources, XHR and WebSocket handshakes. Known gaps, stated in the open: connection pinning is unavailable (a TOCTOU window remains, mitigated by curl_cffi's safe redirects and the Python route handler), NAT64 prefixes beyond the two standard ones must be declared via `nat64Prefixes`, there is no port allowlist (matching dsh's own provider), and WebSocket coverage depends on the Playwright version (reported as `websocketGuard` in the handshake capabilities rather than degrading silently).
+- **SSRF.** Scrapling itself has no SSRF protection; this package adds a URL policy on the host side — scheme allowlist, embedded-credential rejection, length cap, DNS resolution with a whole-answer-set public-address check, IPv4-mapped and NAT64 addresses reclassified — and enforces it again on the Python side. **What is judged is what gets sent**: the gate decides on the WHATWG-normalised form and the sidecar forwards that same string. It screens every URL the model hands over as something to fetch, across every tool and the `web_fetch` provider alike, with a rejection throwing `URL_BLOCKED` before the request reaches the pipe; the `web_search` provider runs the same gate over the URLs it is about to return. The browser-side guard covers navigation, subresources, XHR and WebSocket handshakes. Known gaps, stated in the open: file downloads, static `scrapling_fetch` and the Spider sessions behind `scrapling_crawl` pin the guard-resolved addresses with `CURLOPT_RESOLVE`; their redirects are followed manually and rechecked at every hop, with cross-origin credentials stripped. Async Playwright pages are rejected fail-closed: the synchronous guard refuses an awaitable `route` / `route_web_socket` / `new_cdp_session` result instead of running with a route that was never installed. NAT64 prefixes beyond the standard `64:ff9b::/96` must be declared via `nat64Prefixes` (the RFC 8215 local-use `/48` is rejected by default; only an explicit more-specific `/96` is reduced), there is no port allowlist (matching dsh's own provider), and WebSocket coverage depends on the Playwright version: `websocketGuard` is reported in the handshake capabilities, and browser requests are refused when the runtime cannot install `route_web_socket`.
+- **Browser custom headers are origin-scoped per hop.** `extraHeaders` on `scrapling_render` / `scrapling_capture_xhr` / `scrapling_session_fetch` goes through the CDP `Fetch` filter: kept for same-origin requests, stripped on cross-origin redirects, and never left behind when a session page is reused. The same CDP filter also enforces the URL guard on every hop; service workers are blocked, and a popup that cannot get the guard is closed instead of being left with only a first-hop route check. Without CDP, or when the safety callback cannot be installed, the browser path is refused (fail closed) rather than silently downgraded.
 - **No code execution from model input.** `page_action`, `page_setup`, `selector_config`, `proxy` and `executablePath` never appear in any tool schema, and the browser-side network guard is installed by plugin code.
 - **Write verbs are off by default.** With `allowWriteMethods` off, `method` and `body` are absent from `scrapling_fetch`'s parameter surface, and the sidecar independently refuses a non-GET with `WRITE_DISABLED` — two halves that do not rely on each other. The gate bounds **where** a request goes, not **what it does once there**; turn it on only where the task really is to submit data.
 - **Prompt-injection scrubbing runs unconditionally** on all three extraction paths; there is no model-facing switch to turn it off.
@@ -305,7 +301,7 @@ Where a fetch goes out, resolved in this order — **first hit wins**:
 | Aspect | Content |
 | --- | --- |
 | On disk | Under the sidecar working directory (`dataDir`, default `~/.dsh-scrapling`): the `adaptive` fingerprint database (SQLite by default; with `adaptiveStorage: redis` it goes to the Redis at `redisUrl` instead), `downloads/`, the managed runtime installed by `setup`, and the MCP entry written by `setup --mode … --apply`. Crawl queue only when `crawlCheckpointDir` is set; login-state files under `sessionStateDir`; screenshots go to the host attachment service |
-| Network | Fetches go to the URLs the model supplies, through the configured proxy if any. Search queries go to the one backend `searchBackend` selects — Tavily (`api.tavily.com`, key in the request body), Bing (`www.bing.com`, no key), Brave (`api.search.brave.com`, `X-Subscription-Token`), Serper (`google.serper.dev`, `X-API-KEY`), DuckDuckGo (`html.duckduckgo.com`, no key), the SearXNG instance at `searxngEndpoint`, or DeepSeek's direct Search API at `deepseekSearchEndpoint`. A backend receives only its own credential plus the query string; keys are never logged. `scrapling_answer` sends page text and the question through the host `llm` service — that content leaves the machine when the routed model is remote |
+| Network | Fetches go to the URLs the model supplies, through the configured proxy if any. Search queries go to the one backend `searchBackend` selects — Tavily (`api.tavily.com`, `Authorization: Bearer`), Bing (`www.bing.com`, no key), Brave (`api.search.brave.com`, `X-Subscription-Token`), Serper (`google.serper.dev`, `X-API-KEY`), DuckDuckGo (`html.duckduckgo.com`, no key), the SearXNG instance at `searxngEndpoint`, or DeepSeek's direct Search API at `deepseekSearchEndpoint`. A backend receives only its own credential plus the query string; keys are never logged. `scrapling_answer` sends page text and the question through the host `llm` service — that content leaves the machine when the routed model is remote |
 | Logs | The chosen interpreter, the probed capabilities, and the proxy summary (`scheme://host:port` plus which rung answered — never credentials) |
 | In memory | Sessions, cookies and recorded network history live in the sidecar process and disappear with it |
 | Telemetry | None |
@@ -332,14 +328,22 @@ Registered honestly, one entry per class.
 
 ```sh
 pnpm install
-pnpm run check     # typecheck → lint → client build → host build → tests → EOL gate → format, then the Python chain
+pnpm run check     # check:pre (gates, source only) → client build → host build → tests → EOL gate, then the Python chain, then check:post (coverage, assembly)
+pnpm run check:ci  # same chain without the trailing check:post — what CI runs; assembly evidence needs a real host (721M) and is recorded locally
 pnpm run test:py   # end-to-end check of the Python sidecar
 ```
 
+- **The suite refuses to run without three prerequisites, and says which one is missing.** `test/global-setup.ts` checks them before a single case is collected: the repository `_env/.venv` interpreter, `py/bridge.py`, and the Chromium executable that the same interpreter reports through `patchright` (a shim whose target is gone counts as missing). Any one missing fails the whole run with exit 1 and zero cases — there is no in-test skip anywhere. `pnpm py:setup` at the umbrella root builds the venv but **does not** install a browser, so a machine that only ran it still needs:
+
+```sh
+node py-launcher.mjs -m patchright install chromium
+```
+
 - **The Python half is gated like the TypeScript half.** `check` ends with `check:py`: an interpreter report, a face count, a dependency consistency check, ruff check/format, mypy, bandit (all severities), and a coverage floor measured **only over the modules that ship**.
+- **The Python suite has a wall-clock ceiling, and every Python command can be capped.** `py/tests/test_bridge.py` arms a 20-minute `faulthandler` watchdog (`DSH_TEST_DEADLINE_SECONDS` overrides it; `0` disables) that dumps every thread's stack and exits instead of hanging. `py-launcher.mjs` defaults to 25 minutes for all Python commands, kills the whole process group on expiry and exits `124`; `--timeout=<seconds>` overrides it (`0` disables). Test output is dots plus full failure detail, and `DSH_TEST_VERBOSE=1` restores the per-check lines.
 - **The Python 3.14 floor is one fact stated in several places:** both READMEs, the ruff target, the mypy target, a runtime gate in `py/bridge.py` (exits before any Scrapling import — stdout is protocol frames), plus the `python-version` pin in CI.
 - Sources are TypeScript. `host.js` and `client.js` are **build artifacts** and deliberately `.js`: Node refuses to strip types for packages inside `node_modules`, which is exactly where dsh loads the plugin from.
-- **The build orchestration lives in shared's four facets; this repository keeps three thin scripts.** All three artifacts (`host.js`, `client.js`, `bin/dsh-scrapling.mjs`) are **not tracked**; `test/artifact-freshness.test.ts` compares existing artifacts byte for byte and skips explicitly when absent.
+- **The build orchestration lives in shared's four facets; this repository keeps three thin scripts.** All three artifacts (`host.js`, `client.js`, `bin/dsh-scrapling.mjs`) are **not tracked**; `test/artifacts/*-artifact.test.ts` compares them byte for byte when present, and `vitest.config.ts` excludes that file from collection when the artifact is absent (there is no in-test skip). The same file also decides the platform split: `test/platform/posix/**` is collected only where executable bits, modes and POSIX rename semantics actually hold, and `test/platform/win32/**` only on Windows — each side drops the other's directory from collection rather than skipping cases inside it.
 - `host.js` keeps shared **external**; `bin/dsh-scrapling.mjs` inlines the whole dependency set (a CLI must be self-contained), with a structural assertion that no `@deepseek-ai/*` package ends up inside.
 - Gates that pin the published shape: `test/publish-manifest.test.ts` and `test/readme-parity.test.ts` (the two READMEs name every tool and every deployment knob, keep their section structures in step, and the detail document's images all exist).
 - Publishing runs through [`.github/workflows/publish.yml`](./.github/workflows/publish.yml) (manual, OIDC trusted publishing plus `--provenance`).

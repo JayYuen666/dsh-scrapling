@@ -431,6 +431,7 @@ async function readWith(options: {
     name: "probe-reader",
     inject: options.inject,
     apply: (ctx: Context) => {
+      // type-escape: 契约用例要按任意服务名读 ctx 上的桩值，宿主 Context 没有按名字索引的静态面
       const bag = ctx as unknown as Record<string, { marker: string } | undefined>;
       try {
         outcome = `value:${String(bag[options.read]?.marker)}`;

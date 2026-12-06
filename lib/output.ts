@@ -271,10 +271,24 @@ function renderLinks(value: LinksResult, messages: ScraplingMessages): string {
   for (const candidate of value.nextCandidates) {
     lines.push(`next: ${candidate.text} -> ${candidate.url} (${candidate.reason})`);
   }
+  if (value.rawNextCandidates.length > 0) {
+    lines.push(messages.outputRawNextHeading);
+    for (const candidate of value.rawNextCandidates) {
+      lines.push(`raw-next: ${candidate.text} -> ${candidate.url} (${candidate.reason})`);
+    }
+  }
   const body = lines.length === 0 ? messages.outputNoLinks : lines.join("\n");
-  // links 的截断只来自 `limit`：它没有 maxContentChars 这个参数，照搬选择器那条文案会让
-  // 模型去调一个不存在的键。
-  return value.truncated ? `${body}\n\n${messages.linksTruncationHint}` : body;
+  const hints: string[] = [];
+  if (value.truncated) {
+    hints.push(messages.linksTruncationHint);
+  }
+  if (value.nextCandidatesTruncated) {
+    hints.push(messages.linksNextCandidatesTruncationHint);
+  }
+  if (value.rawNextCandidatesTruncated) {
+    hints.push(messages.linksRawNextCandidatesTruncationHint);
+  }
+  return hints.length > 0 ? `${body}\n\n${hints.join("\n")}` : body;
 }
 
 /**

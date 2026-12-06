@@ -407,21 +407,19 @@ function FieldGroup(props: {
       ? createElement(
           ToggleGrid,
           null,
-          group.fields.map((field) => {
-            const error = invalidText(field);
-            return createElement(ToggleCell, {
+          group.fields.map((field) =>
+            createElement(ToggleCell, {
               key: field.key,
               label: t(`field.${field.key}.label`),
               ...splitHint(t(`field.${field.key}.hint`)),
               field: field.key,
               disabled,
               checked: shown(field) === "true",
-              ...(error === undefined ? {} : { invalidText: error }),
               onChange: (next: boolean) => {
                 onChange(field, String(next));
               },
-            });
-          }),
+            }),
+          ),
         )
       : rows;
   return createElement(
@@ -519,8 +517,8 @@ interface RuntimeState {
   failure: string;
   /** 状态读取的失败：与动作失败分开，卡面文案不同（不是「安装失败」）。 */
   readFailure: string;
-  act: (pack: RuntimePack, mode: "install" | "repair") => void;
-  cancel: () => void;
+  act: (reader: RuntimeReader, pack: RuntimePack, mode: "install" | "repair") => void;
+  cancel: (reader: RuntimeReader, jobId: string) => void;
 }
 
 /**
@@ -540,14 +538,11 @@ function useRuntime(reader: RuntimeReader | undefined): RuntimeState {
   // 读取接口的请求序号：轮询、动作后的回读与初始装载会同时在途，晚返回的**旧**响应不能覆盖
   // 新快照（作业状态会因此倒退）。只认最后发出的那一笔。
   const requestSeq = useRef(0);
-  const refresh = useCallback(async (): Promise<void> => {
-    if (reader === undefined) {
-      return;
-    }
+  const refresh = useCallback(async (source: RuntimeReader): Promise<void> => {
     requestSeq.current += 1;
     const seq = requestSeq.current;
     try {
-      const next = await reader.status();
+      const next = await source.status();
       if (seq !== requestSeq.current) {
         return;
       }
@@ -559,19 +554,19 @@ function useRuntime(reader: RuntimeReader | undefined): RuntimeState {
       }
       setReadFailure(String(error));
     }
-  }, [reader]);
+  }, []);
   const running = snapshot?.job?.status === "running" || snapshot?.job?.status === "stopping";
   useEffect(() => {
     if (reader === undefined) {
       return;
     }
-    void refresh();
+    void refresh(reader);
   }, [reader, refresh]);
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | undefined;
     if (reader !== undefined && running) {
       timer = setInterval(() => {
-        void refresh();
+        void refresh(reader);
       }, 2000);
     }
     return (): void => {
@@ -581,51 +576,49 @@ function useRuntime(reader: RuntimeReader | undefined): RuntimeState {
     };
   }, [reader, running, refresh]);
   const act = useCallback(
-    (pack: RuntimePack, mode: "install" | "repair"): void => {
-      if (reader === undefined) {
-        return;
-      }
+    (source: RuntimeReader, pack: RuntimePack, mode: "install" | "repair"): void => {
       setBusy(pack);
       setFailure("");
       void (async (): Promise<void> => {
         try {
-          const result = mode === "repair" ? await reader.repair(pack) : await reader.install(pack);
+          const result = mode === "repair" ? await source.repair(pack) : await source.install(pack);
           if (result.ok) {
-            await refresh();
+            await refresh(source);
           } else {
             setFailure(result.error);
           }
         } catch (error) {
+          // gates-allow: 安装/修复失败已经显示在卡片上；finally 还要清 busy
           setFailure(String(error));
         } finally {
           setBusy("");
         }
       })();
     },
-    [reader, refresh],
+    [refresh],
   );
-  const cancel = useCallback((): void => {
-    const job = snapshot?.job;
-    if (reader === undefined || job === null || job === undefined) {
-      return;
-    }
-    setBusy("cancel");
-    setFailure("");
-    void (async (): Promise<void> => {
-      try {
-        const result = await reader.cancel(job.id);
-        if (result.ok) {
-          await refresh();
-        } else {
-          setFailure(result.error);
+  const cancel = useCallback(
+    (source: RuntimeReader, jobId: string): void => {
+      setBusy("cancel");
+      setFailure("");
+      void (async (): Promise<void> => {
+        try {
+          const result = await source.cancel(jobId);
+          if (result.ok) {
+            await refresh(source);
+          } else {
+            setFailure(result.error);
+          }
+        } catch (error) {
+          // gates-allow: 取消失败已经显示在卡片上；finally 还要清 busy
+          setFailure(String(error));
+        } finally {
+          setBusy("");
         }
-      } catch (error) {
-        setFailure(String(error));
-      } finally {
-        setBusy("");
-      }
-    })();
-  }, [reader, refresh, snapshot]);
+      })();
+    },
+    [refresh],
+  );
   return { snapshot, busy, failure, readFailure, act, cancel };
 }
 
@@ -721,7 +714,7 @@ function renderPackRow(props: {
   readonly running: boolean;
   readonly activePack: RuntimePack | null;
   readonly onAct: (pack: RuntimePack, mode: "install" | "repair") => void;
-  readonly onCancel: () => void;
+  readonly onCancel: (() => void) | undefined;
 }): ReactNode {
   const { pack, state, t, disabled, running, activePack, onAct, onCancel } = props;
   const stateText = state === null ? t("statusLoading") : t(packStateKey(state));
@@ -764,7 +757,7 @@ function renderPackRow(props: {
       t("runtimeRepair"),
     ),
   ];
-  if (running && activePack === pack) {
+  if (running && activePack === pack && onCancel !== undefined) {
     actions.push(
       createElement(
         "button",
@@ -805,10 +798,9 @@ function renderRuntime(props: {
   readonly busy: string;
   readonly failure: string;
   readonly readFailure: string;
-  readonly onAct: (pack: RuntimePack, mode: "install" | "repair") => void;
-  readonly onCancel: () => void;
+  readonly runtime: RuntimeState;
 }): ReactNode {
-  const { reader, t, snapshot, busy, failure, readFailure, onAct, onCancel } = props;
+  const { reader, t, snapshot, busy, failure, readFailure, runtime } = props;
   const command = createElement(
     LogPanel,
     {
@@ -875,8 +867,15 @@ function renderRuntime(props: {
       disabled,
       running,
       activePack: job?.pack ?? null,
-      onAct,
-      onCancel,
+      onAct: (actPack, mode): void => {
+        runtime.act(reader, actPack, mode);
+      },
+      onCancel:
+        job === null
+          ? undefined
+          : (): void => {
+              runtime.cancel(reader, job.id);
+            },
     }),
   );
   const jobsMissingText = t("runtimeJobsMissing");
@@ -907,7 +906,7 @@ function renderRuntime(props: {
 }
 
 /** 一次保存：把草稿按 revision 围栏写回宿主，并把结果落到卡片状态。 */
-async function commitDraft(args: {
+export async function commitDraft(args: {
   readonly form: FormSource;
   readonly draft: Draft;
   readonly ops: readonly PathOp[];
@@ -935,6 +934,7 @@ async function commitDraft(args: {
       );
     }
   } catch (error) {
+    // gates-allow: 保存失败已经显示在卡片上；finally 还要清 saving
     setFailure(t("failed", { reason: String(error) }));
   } finally {
     setSaving(false);
@@ -1056,8 +1056,7 @@ export function SettingsCard(props: CardProps): ReactNode {
       busy: runtime.busy,
       failure: runtime.failure,
       readFailure: runtime.readFailure,
-      onAct: runtime.act,
-      onCancel: runtime.cancel,
+      runtime,
     }),
     actions,
   );

@@ -338,10 +338,10 @@ export const SETTINGS_GROUPS: readonly GroupSpec[] = [
       {
         key: "documentMaxOutputChars",
         kind: "number",
-        label: { zh: "PDF 正文字符上限", en: "PDF text cap" },
+        label: { zh: "PDF 正文 UTF-8 字节上限", en: "PDF text byte cap" },
         hint: {
-          zh: "scrapling_read_document 的输出上限；模型只能用更小的值。",
-          en: "Output cap for scrapling_read_document; the model may only lower it.",
+          zh: "scrapling_read_document 的输出预算，按 UTF-8 字节计；参数名 maxOutputChars 为兼容保留，模型只能用更小的值。",
+          en: "Output budget for scrapling_read_document in UTF-8 bytes; the maxOutputChars parameter name is kept for compatibility, and the model may only lower it.",
         },
         fallback: 200_000,
       },

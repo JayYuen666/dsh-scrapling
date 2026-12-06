@@ -7,6 +7,7 @@ import { capText } from "./output.ts";
 import { format, messagesOf } from "./messages.ts";
 import { callSidecar, SidecarError } from "./sidecar.ts";
 import { toolTimeoutOf } from "./tool-timeout.ts";
+import { redactUrlSecrets } from "./url-policy.ts";
 import type { ToolDeps } from "./tools.ts";
 
 /** PDF 文本读取结果。 */
@@ -95,6 +96,11 @@ export function createDocumentTool(deps: ToolDeps): ToolDefinition {
         typeof args["maxOutputChars"] === "number"
           ? args["maxOutputChars"]
           : settings.maxOutputBytes;
+      const requestedTimeout = args["timeoutSeconds"];
+      const timeoutSeconds =
+        typeof requestedTimeout === "number" && Number.isFinite(requestedTimeout)
+          ? Math.min(requestedTimeout, settings.requestTimeoutSeconds)
+          : (requestedTimeout ?? settings.requestTimeoutSeconds);
       const raw = await callSidecar(
         sidecar,
         "document.read",
@@ -106,7 +112,7 @@ export function createDocumentTool(deps: ToolDeps): ToolDefinition {
           headers: args["headers"] ?? null,
           cookies: args["cookies"] ?? null,
           impersonate: args["impersonate"] ?? "",
-          timeoutSeconds: args["timeoutSeconds"] ?? settings.requestTimeoutSeconds,
+          timeoutSeconds,
           deployment: {
             documentMaxBytes: settings.documentMaxBytes,
             documentMaxPages: settings.documentMaxPages,
@@ -131,7 +137,7 @@ export function createDocumentTool(deps: ToolDeps): ToolDefinition {
         );
       }
       return {
-        url: documentText(raw, "url"),
+        url: redactUrlSecrets(documentText(raw, "url")),
         bytes: documentInt(raw, "bytes"),
         pageCount: documentInt(raw, "pageCount"),
         pagesRead: documentInt(raw, "pagesRead"),
@@ -139,6 +145,10 @@ export function createDocumentTool(deps: ToolDeps): ToolDefinition {
         truncated: truncated || capped.truncated,
       };
     },
-    presentCall: (args) => ({ card: "generic", title: args["url"], kind: "fetch" }),
+    presentCall: (args) => ({
+      card: "generic",
+      title: redactUrlSecrets(args["url"]),
+      kind: "fetch",
+    }),
   });
 }

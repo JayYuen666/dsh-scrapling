@@ -27,21 +27,23 @@ import json
 import os
 import queue
 import re
+import shutil
 import sys
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from functools import cache
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, TypeVar
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import document
 import extraction
 import guard as guard  # 显式重导出：测试要替换 adapters.guard
 import media as media  # 显式重导出：测试要替换 adapters.media
 import search
-from cancellation import RequestCancelled, raise_if_cancelled
+from cancellation import RequestCancelled, current_token, raise_if_cancelled
 from redact import redact_url_secrets as redact_url_secrets  # 显式重导出：测试要替换它
 
 # Scrapling 缺失时不要让整个 sidecar 起不来：桥接层会把它报成能力缺失，
@@ -58,6 +60,9 @@ SCRAPLING_AVAILABLE = Fetcher is not None
 DEFAULT_EXTRACTION = "markdown"
 DEFAULT_TIMEOUT_SECONDS = 120.0
 DEFAULT_TIMEOUT_MS = 30_000
+# Playwright 的 timeoutMs 是单个操作的等待上限；模型给一个天数级的数字没有意义，
+# 只会让一次调用永久占住 worker。10 分钟是「慢页面 + 慢截图」的宽上限。
+MAX_TIMEOUT_MS = 600_000
 DEFAULT_MAX_CONTENT_CHARS = 200_000
 # 一次读网络历史的条目数、单条正文与总正文三条上限。上游为每条响应体存下的是 1 MiB
 # 量级，而这份摘要是给模型看的 —— 三条预算都由本包定，不由上游存了多少决定。
@@ -127,12 +132,95 @@ def _positive_number(value: Any, field: str, default: float) -> float:
 
 
 def _string_map(value: Any, field: str) -> dict[str, str] | None:
-    """把一个对象参数字典压成 ``dict[str, str]``；不是对象则报错。"""
+    """把一个对象参数字典压成 ``dict[str, str]``；不是对象则报错。
+
+    key/value 里出现 CR/LF/NUL 时直接拒绝：HTTP 头注入不需要完整的头名校验就能成立，
+    而 cookies 与 headers 共用这一层，先把控制字符挡在所有落点之前。
+    """
     if value is None:
         return None
     if not isinstance(value, dict):
         raise AdapterError("BAD_ARGS", f"{field} must be an object or null")
-    return {str(key): str(item) for key, item in value.items()}
+    mapped: dict[str, str] = {}
+    for key, item in value.items():
+        name = str(key)
+        text = str(item)
+        for part in (name, text):
+            if "\r" in part or "\n" in part or "\x00" in part:
+                raise AdapterError("BAD_ARGS", f"{field} contains a control character")
+        mapped[name] = text
+    return mapped
+
+
+def _cookie_map(value: Any, field: str) -> dict[str, str] | None:
+    """Cookie 名值表：值里的 ``;`` / ``,`` 会拼出调用方没声明的额外 Cookie。
+
+    ``_string_map`` 只挡控制字符；Cookie 请求头用 ``; `` 分隔键值对，名字或值里出现
+    分号就能注入另一条 Cookie（例如 ``session=abc; admin=1``），逗号在部分解析器里
+    同义。``=`` 是值的一部分（base64/JSON 常见），不在这里拒。
+    """
+    cookies = _string_map(value, field)
+    if cookies is None:
+        return None
+    for name, text in cookies.items():
+        if any(separator in part for part in (name, text) for separator in (";", ",")):
+            raise AdapterError("BAD_ARGS", f"{field} contains a cookie separator")
+    return cookies
+
+
+# RFC 9110 的 field-name 是 token；这里按最保守的 ASCII token 校验。非 ASCII 头名在
+# curl 里会被按字节送出去，服务端与中间件对它的解释并不一致，不能当成「用户自己的事」。
+_HEADER_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+# 头值里除 HTAB 之外的 C0 控制字符都会被拒绝；CR/LF 是请求夹带的核心，其余是协议噪声。
+_HEADER_VALUE_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
+# 这些头由传输层自己生成，或能改变请求边界/路由。让模型直接写它们，等于把 Host
+# 覆盖、请求走私与代理凭据注入的入口重新打开；需要鉴权请用 Authorization/Bearer。
+_FORBIDDEN_HEADERS = frozenset(
+    {
+        "connection",
+        "content-length",
+        "cookie",
+        "expect",
+        "host",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    }
+)
+
+
+def _url_blocked_error(url: str, reason: str) -> AdapterError:
+    """构造一条已脱敏的 URL_BLOCKED。
+
+    URL 里的 userinfo 与查询串 token 属于凭据面：错误信息会原样回给模型与工具卡，
+    任何一条都不能把 ``user:pass@`` 或 ``?token=`` 带出去。``redact_url_secrets``
+    是 guard 与网络摘要已经在用的同一份实现，这里不再写第二套规则。
+    """
+    return AdapterError("URL_BLOCKED", f"{redact_url_secrets(url)}: {reason}")
+
+
+def _header_map(value: Any, field: str) -> dict[str, str] | None:
+    """取一份可安全交给 HTTP 客户端的头表。
+
+    这是不可信输入的白名单闸门：头名必须是 token、头值不得含控制字符、传输层头与
+    Host 一律拒绝。它同时服务一次性抓取、会话抓取、document 与 download —— 四个入口
+    共用一份判据，避免「一个入口修了、另一个入口还开着」。
+    """
+    headers = _string_map(value, field)
+    if headers is None:
+        return None
+    for name, text in headers.items():
+        if _HEADER_NAME.fullmatch(name) is None:
+            raise AdapterError("BAD_ARGS", f"{field} contains an invalid header name: {name!r}")
+        if name.lower() in _FORBIDDEN_HEADERS:
+            raise AdapterError("BAD_ARGS", f"{field} must not set the {name!r} header")
+        if _HEADER_VALUE_CONTROL.search(text) is not None:
+            raise AdapterError("BAD_ARGS", f"{field} contains a control character in {name!r}")
+    return headers
 
 
 def clip(text: str, limit: int) -> tuple[str, bool]:
@@ -298,6 +386,76 @@ def _extraction(args: dict[str, Any]) -> tuple[str, str | None, bool, int]:
     )
 
 
+_HIDDEN_ATTRIBUTE_WARNED = threading.Event()
+
+
+def _drop_hidden_elements(page: Any) -> Any:
+    """去掉 HTML 里明确声明为不可见的节点。
+
+    Scrapling 0.5 / 0.5.1 的 ``_HIDDEN_XPATH`` 只选 ``[@style]``、``aria-hidden``、
+    ``slot[hidden]`` 和 ``template``；它**不选** ``[hidden]`` 属性，也不选
+    ``input[type=hidden]``。这两个是标准 HTML 的隐藏方式，未过滤时 ``<div hidden>`` 的正文
+    会原样进入 markdown/html/text。这里在已经 sanitize 过的副本上补这一刀。
+
+    class 对应的 CSS 隐藏不在本函数的判定范围：它需要解析样式表或计算样式，只靠 DOM
+    属性无法可靠判断；上游的 inline style 分支仍由 ``_sanitize_for_ai`` 处理。
+
+    :param page: 已清洗的页面树
+    :returns: 同一个页面树（``_root`` 已就地删掉隐藏节点）
+    """
+    root = getattr(page, "_root", None)
+    if root is None or not hasattr(root, "iter"):
+        if not _HIDDEN_ATTRIBUTE_WARNED.is_set():
+            _HIDDEN_ATTRIBUTE_WARNED.set()
+            print(
+                "[adapters] page._root has no iter(); [hidden] elements were not stripped",
+                file=sys.stderr,
+                flush=True,
+            )
+        return page
+    # 逆序遍历：先删深层节点，再删外层节点。反过来时，外层 drop_tree() 会把内层从
+    # 文档里摘掉，后面的内层再 drop_tree() 就在操作一棵已脱离的子树。
+    for element in reversed(list(root.iter())):
+        # lxml 的 attrib 是 _Attrib，不是 dict 子类 —— 这里只能鸭子类型判断。
+        attrib = getattr(element, "attrib", None)
+        if attrib is None or not hasattr(attrib, "get"):
+            continue
+        tag = str(getattr(element, "tag", "") or "").lower()
+        hidden_attribute = attrib.get("hidden") is not None
+        hidden_input = tag == "input" and str(attrib.get("type") or "").strip().lower() == "hidden"
+        if not (hidden_attribute or hidden_input):
+            continue
+        if element is root:
+            # 根节点（例如 <html hidden>）不能被 drop_tree()，否则页面树本身没了；
+            # 清空它的内容与属性，效果同样是「这一页不可见」。
+            element.clear()
+        else:
+            element.drop_tree()
+    return page
+
+
+def _has_hidden_ancestor(page: Any) -> bool:
+    """页面树的祖先链上是否有 ``[hidden]``。
+
+    ``main_content_only=True`` 会先选中 ``<body>``；若隐藏的是 ``<html hidden>``，它不在
+    body 子树里，``_drop_hidden_elements`` 看不到。浏览器对整页隐藏的判定必须沿祖先链查，
+    否则默认路径仍会把 body 正文送进模型上下文。
+
+    :param page: 页面树（通常是 body Selector）
+    :returns: 祖先链上存在 hidden 属性时为真
+    """
+    root = getattr(page, "_root", None)
+    parent = getattr(root, "getparent", None)
+    while parent is not None:
+        ancestor = parent()
+        if ancestor is None:
+            break
+        if ancestor.get("hidden") is not None:
+            return True
+        parent = getattr(ancestor, "getparent", None)
+    return False
+
+
 def _sanitized_page(response: Any, *, main_content_only: bool) -> Any:
     """按 ``Response.markdown()`` 的口径拿到清洗过的树。
 
@@ -305,12 +463,32 @@ def _sanitized_page(response: Any, *, main_content_only: bool) -> Any:
     与 ``main_content_only`` 无关、无条件执行。直接取 ``response.html_content`` /
     ``get_all_text`` 就绕开了它，于是 script、display:none、aria-hidden、template、
     noscript 的内容会原样进模型上下文。这里对齐 markdown 的口径，顺带让 main_content_only
-    对三条路径含义一致。
+    对三条路径含义一致，并补上 Scrapling ``_HIDDEN_XPATH`` 漏掉的 ``[hidden]`` /
+    ``input[type=hidden]``。
     """
     from scrapling.core.shell import Convertor
 
     page = (response.css("body").first or response) if main_content_only else response
-    return Convertor._sanitize_for_ai(Convertor._strip_noise_tags(page))
+    hidden_ancestor = _has_hidden_ancestor(page)
+    sanitized = Convertor._sanitize_for_ai(Convertor._strip_noise_tags(page))
+    if hidden_ancestor:
+        sanitized._root.clear()
+    return _drop_hidden_elements(sanitized)
+
+
+def _markdown_page(response: Any, *, css_selector: str | None, main_content_only: bool) -> str:
+    """按 ``Response.markdown()`` 的转换口径输出，但先跑本仓的 ``_sanitized_page``。
+
+    不能直接调 ``response.markdown()``：它内部的 ``_sanitize_for_ai`` 只认
+    ``_HIDDEN_XPATH``，不认 ``[hidden]`` / ``input[type=hidden]``。这里复用
+    ``_sanitized_page`` 的 strip + sanitize + hidden 过滤，再按 Scrapling 0.5 / 0.5.1
+    ``Response.markdown`` 的三段式收尾（body 选择、CSS 收窄、``"\\n\\n".join`` 转换）。
+    """
+    from scrapling.core.shell import Convertor
+
+    page = _sanitized_page(response, main_content_only=main_content_only)
+    pages = [page] if not css_selector else page.css(css_selector)
+    return "\n\n".join(Convertor._convert_to_markdown(element.html_content) for element in pages)
 
 
 _ACTIVE_CONTENT_WARNED = threading.Event()
@@ -448,6 +626,23 @@ def _response_metadata(response: Any, redirects: int) -> dict[str, Any]:
     }
 
 
+def _protocol_text(content: Any, extraction_type: str) -> str:
+    """把提取结果转成协议文本；None 不能悄悄变成字符串 ``"None"``。
+
+    ``Response.markdown`` 的签名承诺 ``str``，但插件跨 Scrapling 版本运行，上游返回
+    ``None`` 时直接 ``str(None)`` 会把四个字节的假正文送进模型上下文。这里显式判失败，
+    让调用方拿到可归因的 ``EXTRACTION_FAILED``，而不是一条看起来正常的空/假结果。
+
+    :param content: 提取结果
+    :param extraction_type: 用于错误文案的提取类型
+    :returns: 协议文本
+    :raises AdapterError: 提取结果为 None
+    """
+    if content is None:
+        raise AdapterError("EXTRACTION_FAILED", f"{extraction_type} extraction returned None")
+    return str(content)
+
+
 def to_payload(
     response: Any,
     *,
@@ -461,8 +656,9 @@ def to_payload(
     """把 Scrapling 的 ``Response`` 归一成协议载荷。
 
     反注入清洗对三条提取路径都无条件发生（``Convertor._strip_noise_tags`` +
-    ``_sanitize_for_ai``）—— 这里**不提供关闭它的开关**。官方 MCP server 在
-    ``main_content_only=False`` 时会绕过清洗，本插件不重复这个错。
+    ``_sanitize_for_ai``，以及本仓补的 ``[hidden]`` / ``input[type=hidden]`` 过滤）
+    —— 这里**不提供关闭它的开关**。官方 MCP server 在 ``main_content_only=False`` 时
+    会绕过清洗，本插件不重复这个错。
 
     ``json`` 是数据而不是正文：直接解析并序列化，不过 markdown 反注入清洗；但序列化后的
     文本照旧剥 data URI（内联图片对模型不可读，还会白吃 ``maxContentChars`` 的额度）并受
@@ -496,8 +692,12 @@ def to_payload(
                 for element in _scoped_pages(page, css_selector)
             )
         else:
-            content = response.markdown(css_selector=css_selector, main_content_only=main_content_only)
-        text = str(content)
+            content = _markdown_page(
+                response,
+                css_selector=css_selector,
+                main_content_only=main_content_only,
+            )
+        text = _protocol_text(content, extraction_type)
         # 先剥再封顶：被剥掉的那几十 KB 不该占 max_content_chars 的额度，否则一页内联图就能把
         # 真正文挤出预算 —— 顺序反了等于白剥。
         if strip_inline_images:
@@ -539,8 +739,9 @@ def _strip_inline_images(args: dict[str, Any]) -> bool:
 def _static_params(args: dict[str, Any], url: str) -> dict[str, Any]:
     """静态抓取的公共参数。
 
-    ``follow_redirects="safe"`` 是关键：curl_cffi 会拒绝跳向私网的重定向，
-    这是 Host 侧预校验之外的第二道防线（两者之间仍有 TOCTOU 窗口，见 README）。
+    ``follow_redirects="safe"`` 仍是这层参数的兜底：任何绕过 ``_static_follow`` 的
+    直接调用都不会跟随到私网。正常路径一律由 ``_static_follow`` 手动逐跳，并在同一跳
+    判定后做连接钉扎（见 README）。
 
     ``proxies`` 只在用户配了代理或绕过清单时才出现（guard 那边返回 None 表示
     「本包不表态」），那时由本包决定走哪个出口；否则一个字都不传，让 curl_cffi
@@ -554,7 +755,7 @@ def _static_params(args: dict[str, Any], url: str) -> dict[str, Any]:
     proxies = guard.proxies_for(url)
     if proxies is not None:
         params["proxies"] = proxies
-    headers = _string_map(args.get("headers"), "headers")
+    headers = _header_map(args.get("headers"), "headers")
     if headers is not None:
         params["headers"] = headers
     return params
@@ -628,7 +829,7 @@ def _static_request_payload(args: dict[str, Any], method: str) -> dict[str, Any]
     payload: dict[str, Any] = {}
     if query is not None:
         payload["params"] = query
-    cookies = _string_map(args.get("cookies"), "cookies")
+    cookies = _cookie_map(args.get("cookies"), "cookies")
     if cookies is not None:
         payload["cookies"] = cookies
     if isinstance(default_encoding, str) and default_encoding:
@@ -691,6 +892,128 @@ def _static_method(args: dict[str, Any]) -> str:
     return method
 
 
+def _static_origin(raw: str) -> tuple[str, str, int]:
+    """静态重定向的同源判定：scheme + host + 有效端口。"""
+    parsed = urlparse(raw)
+    port = parsed.port
+    if port is None:
+        port = 443 if parsed.scheme.lower() == "https" else 80
+    return parsed.scheme.lower(), (parsed.hostname or "").lower(), port
+
+
+def _static_follow(
+    method: str,
+    url: str,
+    params: dict[str, Any],
+    *,
+    client: Any = None,
+) -> Any:
+    """静态抓取：手动逐跳，跨源立即丢弃凭据，并把同一批判定地址钉给 curl。
+
+    ``follow_redirects="safe"`` 只拦私网，不会在跨源时收走 ``X-Api-Key`` 这类自定义头
+    （libcurl 只自动剥 Authorization），也不做连接钉扎。把整条链交给它，等于把调用方
+    的鉴权头送到重定向目标；这里改为 ``follow_redirects=False``，每一跳自己判 guard、
+    自己决定是否继续携带 headers/cookies，并用同一跳判定交回的地址做
+    ``CURLOPT_RESOLVE``。
+
+    :param client: 实际发请求的会话或 ``Fetcher`` 类；默认用模块级 ``Fetcher``
+    """
+    import guard
+
+    target = Fetcher if client is None else client
+    allowed, reason = guard.url_allowed(url)
+    if not allowed:
+        raise _url_blocked_error(url, reason)
+    current_url = url
+    current_method = method
+    headers = params.get("headers")
+    cookies = params.get("cookies")
+    first_origin = _static_origin(url)
+    history: list[Any] = []
+    for _ in range(10):
+        request_params = dict(params)
+        request_params["follow_redirects"] = False
+        # 代理按**当前这一跳**重新选：初始 URL 命中代理、重定向目标命中 NO_PROXY 时，
+        # 不能继续把目标交给初始那台代理（反之亦然）。proxies_for 返回 {"all": ""}
+        # 表示明确直连，必须显式传给 curl 才能压掉环境里的代理。
+        request_params.pop("proxies", None)
+        hop_proxies = guard.proxies_for(current_url)
+        if hop_proxies is not None:
+            request_params["proxies"] = hop_proxies
+        # 钉扎只在 guard 刚刚判过的同一批地址上生成：``static_pin_options`` 读的是
+        # ``url_allowed`` 写进同上下文的那一份记录，不再解析第二次。没有记录（例如
+        # 调用方替换了 guard）就不钉，绝不拿旧地址去连。
+        pin_options = media.static_pin_options(current_url)
+        if pin_options is not None:
+            request_params["curl_options"] = pin_options
+        if headers is None:
+            request_params.pop("headers", None)
+        else:
+            request_params["headers"] = headers
+        if cookies is None:
+            request_params.pop("cookies", None)
+        else:
+            request_params["cookies"] = cookies
+        call = getattr(target, current_method.lower())
+        response = call(current_url, **request_params)
+        status = int(getattr(response, "status", getattr(response, "status_code", 0)))
+        location = _header_value(getattr(response, "headers", {}) or {}, "Location")
+        if 300 <= status < 400 and location:
+            next_url = urljoin(current_url, str(location))
+            allowed, reason = guard.url_allowed(next_url)
+            if not allowed:
+                raise _url_blocked_error(next_url, reason)
+            cross_origin = _static_origin(next_url) != first_origin
+            if cross_origin and current_method != "GET" and status in (307, 308):
+                # 307/308 要求原样重发请求体；跨源时那等于把调用方交给本站的正文
+                # 转给另一个站点。严格默认：拒绝这条重定向，不静默降级成 GET。
+                raise AdapterError(
+                    "FETCH_FAILED",
+                    "cross-origin 307/308 redirect would forward the request body; refusing it",
+                )
+            if cross_origin:
+                # 跨源后整份调用方凭据都不再转发；目标自己需要的头由它自己协商。
+                headers = None
+                cookies = None
+            # 重定向目标 URL 自带查询串，不能再把初始 URL 的 params 叠加到每一跳上；
+            # 否则 A?token=… 跳到 B 时，token 会跟着被送到 B。
+            params.pop("params", None)
+            if current_method != "GET" and status in (301, 302, 303):
+                current_method = "GET"
+                for key in ("data", "json", "content", "files", "multipart", "body"):
+                    params.pop(key, None)
+            history.append(response)
+            current_url = next_url
+            continue
+        with contextlib.suppress(AttributeError, TypeError):
+            response.history = history
+        return response
+    raise AdapterError("FETCH_FAILED", "static fetch exceeded 10 redirects")
+
+
+def static_request(
+    method: str,
+    url: str,
+    params: dict[str, Any],
+    *,
+    client: Any = None,
+) -> Any:
+    """公开给同进程其它网络路径复用的静态逐跳实现。
+
+    ``search.py`` 不能从模块顶层 import ``adapters``：``adapters`` 顶层已经
+    ``import search``，那会形成循环导入。搜索后端在真正发请求时才经这个薄入口
+    取同一份 ``_static_follow``，从而复用逐跳 guard、跨源凭据剥离、307/308
+    正文拒绝与 DNS 钉扎，而不是各自再写一套重定向策略。
+
+    :param method: ``GET`` / ``POST`` 等静态方法
+    :param url: 起始 URL
+    :param params: 交给 curl_cffi 的请求参数
+    :param client: 可替换的 Fetcher/Session；测试与注入点
+    :returns: 上游 ``Response``
+    """
+    return _static_follow(method, url, params, client=client)
+
+
 def fetch(args: dict[str, Any]) -> dict[str, Any]:
     """静态抓取（curl_cffi）。不需要浏览器。
 
@@ -722,10 +1045,13 @@ def fetch(args: dict[str, Any]) -> dict[str, Any]:
     # 部署表态（非 GET 一律拒），与目标地址无关，不该被一条 URL_BLOCKED 盖掉。
     allowed, reason = guard.url_allowed(url)
     if not allowed:
-        raise AdapterError("URL_BLOCKED", f"{url}: {reason}")
+        raise _url_blocked_error(url, reason)
     raise_if_cancelled()
     try:
-        response = getattr(Fetcher, method.lower())(url, **params)
+        # 所有静态抓取都走同一条手动逐跳：每一跳都复核 guard，并把同一批判定地址钉给
+        # curl。只对带凭据的请求做逐跳会留下「无凭据请求跟随 302 到另一台机器」的
+        # TOCTOU 窗口，而这条路径没有浏览器侧的逐请求路由可依赖。
+        response = _static_follow(method, url, params)
     except Exception as error:
         # 非法的 impersonate 不是「抓取失败」而是参数错误：curl_cffi 在**请求时**才
         # 校验它，抛的是 ``ImpersonateError``（构造 Session 那一层不校验，所以只能在
@@ -808,6 +1134,7 @@ FETCH_LEVEL_KEYS = frozenset(
 # 新增的两枚：它们**只**在构造期生效，逐次 fetch 传等于没传（这正是那个替代方案的核心）。
 SESSION_ONLY_KEYS = frozenset(
     {
+        "additional_args",
         "allow_webgl",
         "block_ads",
         "block_webrtc",
@@ -936,6 +1263,10 @@ def _browser_params(args: dict[str, Any], url: str, *, level: str = "session") -
         "headless": bool(args.get("headless", True)),
         "timeout": _positive_int(args.get("timeoutMs"), "timeoutMs", DEFAULT_TIMEOUT_MS),
         "block_ads": bool(args.get("blockAds", False)),
+        # Scrapling 在 _base.py 把 service_workers 硬编码成 "allow"；SW 接管的请求
+        # 不经过 page.route，只有关掉它才能保证逐跳守卫覆盖全部出网。additional_args
+        # 是上游公开的覆盖通道（见 _base.py __generate_context_options__）。
+        "additional_args": {"service_workers": "block"},
         # 这里刻意**不**预置 blocked_domains / disable_resources：见上方 docstring。模型
         # 显式给了才在下面按条件覆盖；没给就交给上游沿用会话配置。
     }
@@ -985,7 +1316,7 @@ def _browser_params(args: dict[str, Any], url: str, *, level: str = "session") -
     wait_ms = args.get("waitMs")
     if isinstance(wait_ms, (int, float)) and not isinstance(wait_ms, bool) and wait_ms > 0:
         params["wait"] = wait_ms
-    extra_headers = _string_map(args.get("extraHeaders"), "extraHeaders")
+    extra_headers = _header_map(args.get("extraHeaders"), "extraHeaders")
     if extra_headers is not None:
         params["extra_headers"] = extra_headers
     # 四条反检测参数只在浏览器那套的参数表里。solve_cloudflare 逐次 fetch 也认，其余三条
@@ -1037,9 +1368,24 @@ def render(args: dict[str, Any]) -> dict[str, Any]:
     extraction_type, css_selector, main_content_only, limit = _extraction(args)
 
     params = _browser_params(args, url)
-    params["page_setup"] = page_setup
+    setup_failure: list[AdapterError] = []
+    params["page_setup"] = _browser_page_setup(
+        url,
+        params.get("extra_headers"),
+        setup_failure,
+        action="render",
+    )
     raise_if_cancelled()
-    response = StealthyFetcher.fetch(url, **params)
+    try:
+        response = StealthyFetcher.fetch(url, **params)
+    except Exception as error:
+        if setup_failure:
+            raise setup_failure[0] from error
+        raise
+    if setup_failure:
+        # 上游吞掉 page_setup 异常却仍然返回了响应：这份响应没有 CDP 的逐跳头过滤，
+        # 不能当成成功结果交出去。
+        raise setup_failure[0]
     return to_payload(
         response,
         extraction_type=extraction_type,
@@ -1144,12 +1490,25 @@ def _capture_once(
     fetch_params = _browser_params(args, url, level="fetch")
     # 会话的代理在构造期就定死了，逐次 fetch 再给一次只会被上游丢掉。
     fetch_params.pop("proxy", None)
-    fetch_params["page_setup"] = page_setup
+    setup_failure: list[AdapterError] = []
+    fetch_params["page_setup"] = _browser_page_setup(
+        url,
+        fetch_params.get("extra_headers"),
+        setup_failure,
+        action="capture",
+    )
     session = StealthySession(**session_params)
     try:
         session.start()
         raise_if_cancelled()
-        response = session.fetch(url, **fetch_params)
+        try:
+            response = session.fetch(url, **fetch_params)
+        except Exception as error:
+            if setup_failure:
+                raise setup_failure[0] from error
+            raise
+        if setup_failure:
+            raise setup_failure[0]
         raise_if_cancelled()
         records = _network_summary(session.network, query=query)
         raise_if_cancelled()
@@ -1308,13 +1667,16 @@ def select(args: dict[str, Any]) -> dict[str, Any]:
         """
         if query_type in ("css", "xpath"):
             method = target.xpath if query_type == "xpath" else target.css
-            selected = method(
-                selector,
-                identifier=identifier or "",
-                adaptive=adaptive_relocate if use_adaptive else False,
-                auto_save=adaptive_save if use_adaptive else False,
-                percentage=percentage if percentage is not None else 40,
-            )
+            try:
+                selected = method(
+                    selector,
+                    identifier=identifier or "",
+                    adaptive=adaptive_relocate if use_adaptive else False,
+                    auto_save=adaptive_save if use_adaptive else False,
+                    percentage=percentage if percentage is not None else 40,
+                )
+            except Exception as error:  # noqa: BLE001 —— 只按类型名区分语法错误与运行故障
+                extraction._raise_if_bad_selector(error, selector, query_type)
             return selected, ""
         found, user_notice = extraction.query_nodes(
             target,
@@ -1344,17 +1706,29 @@ def select(args: dict[str, Any]) -> dict[str, Any]:
             nodes, notice = query_nodes(page, use_adaptive=True)
         except AdapterError:
             raise
+        except ValueError as error:
+            # 选择器/正则语法错误是调用方输入问题，不能降级成「存储失败」再试一次。
+            raise AdapterError("BAD_ARGS", str(error)) from error
         except Exception as error:  # noqa: BLE001 —— 存储后端的异常类型由它自己决定
             page = Selector(html, url=url or "")
-            nodes, notice = query_nodes(page, use_adaptive=False)
+            try:
+                nodes, notice = query_nodes(page, use_adaptive=False)
+            except ValueError as bad_input:
+                raise AdapterError("BAD_ARGS", str(bad_input)) from bad_input
             notice = f"ADAPTIVE_STORAGE_FAILED: {type(error).__name__}: {error}"
     else:
         page = Selector(html, url=url or "")
-        nodes, notice = query_nodes(page, use_adaptive=False)
+        try:
+            nodes, notice = query_nodes(page, use_adaptive=False)
+        except ValueError as error:
+            raise AdapterError("BAD_ARGS", str(error)) from error
 
     raise_if_cancelled()
-    limit = _positive_int(args.get("limit"), "limit", 200)
-    budget = _positive_int(args.get("maxContentChars"), "maxContentChars", DEFAULT_MAX_CONTENT_CHARS)
+    limit = _bounded_int(args.get("limit"), "limit", 200, extraction.MAX_LIMIT)
+    try:
+        extraction._content_budget(args.get("maxContentChars"))
+    except ValueError as error:
+        raise AdapterError("BAD_ARGS", str(error)) from error
     include_attributes = bool(args.get("includeAttributes", False))
     include_html = bool(args.get("includeHtml", False))
     resolve_urls = bool(args.get("resolveUrls", False))
@@ -1365,11 +1739,10 @@ def select(args: dict[str, Any]) -> dict[str, Any]:
             raise AdapterError("BAD_ARGS", "fields must be an object or null")
         raise_if_cancelled()
         try:
-            rows, fields_truncated = extraction.collect_fields(
-                list(nodes)[:limit],
+            rows = extraction.collect_fields(
+                nodes[:limit],
                 fields,
                 page=page,
-                max_content_chars=budget,
                 resolve_urls=resolve_urls,
             )
         except ValueError as error:
@@ -1377,43 +1750,30 @@ def select(args: dict[str, Any]) -> dict[str, Any]:
         raise_if_cancelled()
         return {
             "count": len(nodes),
-            "truncated": fields_truncated or len(nodes) > limit,
+            "truncated": len(nodes) > limit,
             "rows": _jsonable(rows),
             "notice": notice,
         }
 
     matches: list[dict[str, Any]] = []
-    spent = 0
-    clipped = False
     for node in nodes:
         raise_if_cancelled()
         if len(matches) >= limit:
             break
-        item = extraction.serialize_match(
-            node,
-            page=page,
-            attribute=attribute,
-            include_attributes=include_attributes,
-            include_html=include_html,
-            resolve_urls=resolve_urls,
+        matches.append(
+            extraction.serialize_match(
+                node,
+                page=page,
+                attribute=attribute,
+                include_attributes=include_attributes,
+                include_html=include_html,
+                resolve_urls=resolve_urls,
+            )
         )
-        field = "value" if attribute else "text"
-        value = str(item.get(field, ""))
-        # 先按剩余额度截再计入已花：一条超长正文不该把整份预算吃光，也不该在预算只剩
-        # 一位时还能整条通过。
-        room = max(0, budget - spent)
-        if len(value) > room:
-            value = value[:room]
-            clipped = True
-        item[field] = value
-        spent += len(value)
-        matches.append(item)
-        if spent >= budget:
-            clipped = True
-            break
+    raise_if_cancelled()
     return {
         "count": len(nodes),
-        "truncated": clipped or len(nodes) > len(matches),
+        "truncated": len(nodes) > len(matches),
         "matches": _jsonable(matches),
         "notice": notice,
     }
@@ -1428,6 +1788,53 @@ def page_setup(page: object) -> None:
     from guard import install
 
     install(page)
+
+
+def _browser_page_setup(
+    url: str,
+    headers: dict[str, str] | None,
+    setup_failure: list[AdapterError],
+    *,
+    action: str,
+) -> Callable[[object], None]:
+    """构造一次抓取的 ``page_setup``：先装 CDP 逐跳头拦截，再装网络守卫。
+
+    Scrapling 会吞掉 ``page_setup`` 的异常（``_stealth.py`` 只记日志后继续
+    ``page.goto``），所以任何失败都要先把页关掉，并把错误记进 ``setup_failure``；
+    调用方在 fetch 返回或抛错后复查这份记录，绝不能把没有按 origin 收头的响应交出去。
+
+    :param url: 本次抓取的初始 URL
+    :param headers: 已校验的自定义头
+    :param setup_failure: 调用方持有的失败记录
+    :param action: 错误文案里的动作名（render / capture / session fetch）
+    :returns: 可直接交给引擎的 page_setup
+    """
+
+    def setup(page: object) -> None:
+        """先 CDP 头拦截，后网络守卫。"""
+        # 无自定义头时也要调用：CDP 逐跳 SSRF 判定是主职，头只是副产物；会话页复用后
+        # 上一次的拦截状态也必须清空。装不上 CDP 时不能继续导航。
+        if not media._install_browser_header_guard(page, url, headers):
+            error = AdapterError(
+                "BAD_ARGS",
+                f"browser {action} cannot safely apply the per-request SSRF guard without CDP support",
+            )
+            setup_failure.append(error)
+            media._close_browser_page(page)
+            raise error
+        try:
+            page_setup(page)
+        except Exception as error:
+            wrapped = (
+                error
+                if isinstance(error, AdapterError)
+                else AdapterError("FETCH_FAILED", f"browser page setup failed: {type(error).__name__}: {error}")
+            )
+            setup_failure.append(wrapped)
+            media._close_browser_page(page)
+            raise wrapped from error
+
+    return setup
 
 
 def _scrapling_version() -> str:
@@ -1514,8 +1921,12 @@ def capabilities() -> dict[str, Any]:
     report["version"] = _scrapling_version()
     # 0.5 只剩 patchright 那一套浏览器，所以这一项就是「浏览器抓取能不能用」的全部答案 ——
     # 0.4.15 时代那两个「普通浏览器 / 反检测浏览器」各自探测的规则已经没有第二个引擎可标。
-    report["browser"] = _probe_browser("patchright.sync_api")
-    report["remote"] = _remote_session_available()
+    # 浏览器能力以「能起浏览器」且「能拦 WebSocket 握手」两项同时成立为准。旧版
+    # Playwright 起得来但拦不住 WS 时，不能把浏览器/远程工具注册成可用：那样调用方
+    # 会在安全的假象下拿到一条已知可绕过的路径。
+    browser_guard = _websocket_guard_capability()
+    report["browser"] = _probe_browser("patchright.sync_api") and browser_guard
+    report["remote"] = _remote_session_available() and browser_guard
     # 浏览器守卫覆盖面的那一半（WebSocket 握手）在这里报出：拦不住时 install 只会往 stderr
     # 记一行，而那要等第一个页面建起来才看得见 —— 排障的人得在装载阶段就知道。
     report["websocketGuard"] = _websocket_guard_capability()
@@ -1833,6 +2244,25 @@ def _enforce_session_limits(kind: str) -> None:
             )
 
 
+def _schedule_session_close(session_id: str) -> None:
+    """在取消回调里异步关闭一个会话。
+
+    回调由 bridge 的读线程执行，不能让它等属主线程的 browser close（那会阻塞后续
+    取消帧的阅读）；关会话本身仍走 ``_close_entry``，browser 的 close 会转交属主线程。
+    """
+
+    def close() -> None:
+        try:
+            _close_entry(session_id)
+        except Exception as error:  # noqa: BLE001 —— 清理失败留在 stderr，不拆 sidecar
+            print(
+                f"[session] cancel cleanup failed for {session_id}: {type(error).__name__}: {error}",
+                file=sys.stderr,
+            )
+
+    threading.Thread(target=close, daemon=True, name=f"session-cancel-{session_id}").start()
+
+
 def session_open(args: dict[str, Any]) -> dict[str, Any]:
     """开一个会话并登记。
 
@@ -1884,6 +2314,13 @@ def session_open(args: dict[str, Any]) -> dict[str, Any]:
             raise
         raise AdapterError("SESSION_OPEN_FAILED", f"{type(error).__name__}: {error}") from error
 
+    # 最终检查与注册之间还有一小段窗口：取消如果落在检查之后、_SESSIONS 写入之前，
+    # 旧路径会把会话登记进去而宿主已经拿不到 sessionId 去关。回调覆盖这段窗口；
+    # 它异步执行，避免阻塞读线程，且 _close_entry 会同时处理占位/已登记两种状态。
+    token = current_token()
+    if token is not None:
+        token.on_cancel(lambda: _schedule_session_close(session_id))
+
     try:
         # 构造可能耗时数百毫秒；返回后先复查，取消时刚建好的浏览器必须先关掉，绝不能
         # 插进注册表等一个永远不会到来的请求。清理任务在属主线程执行且不受取消影响。
@@ -1932,6 +2369,12 @@ def session_open(args: dict[str, Any]) -> dict[str, Any]:
             worker.stop()
         else:
             _release_entry(abandoned_entry)
+    # 注册临界区内收到的取消可能刚好落在最后一次 raise_if_cancelled 之后：此时
+    # 回调可能还没来得及跑，不能把一个已经关闭的 sessionId 当成成功返回。先把会话
+    # 关掉（回调与这里幂等），再按取消语义上抛。
+    if token is not None and token.cancelled:
+        _close_entry(session_id)
+        raise RequestCancelled("session.open was cancelled")
     return {
         "sessionId": session_id,
         "sessionType": kind,
@@ -1981,6 +2424,7 @@ def session_fetch(args: dict[str, Any]) -> dict[str, Any]:
     # 一次只服务一个线程，curl_cffi 的 Session 文档原话是「一个时刻一个会话」。表现是看不懂
     # 的崩溃，甚至是上下文串台 —— 所以在结构上就不给这个可能。
     raise_if_cancelled()
+    setup_failure: list[AdapterError] = []
     try:
         if entry["type"] == "static":
             with entry["lock"]:
@@ -1993,7 +2437,7 @@ def session_fetch(args: dict[str, Any]) -> dict[str, Any]:
                 # 少了这一道，「Host 判完 → curl_cffi 自己再解析」之间就是敞开的。
                 allowed, reason = guard.url_allowed(url)
                 if not allowed:
-                    raise AdapterError("URL_BLOCKED", f"{url}: {reason}")
+                    raise _url_blocked_error(url, reason)
                 # 方法与一次性 fetch 同源：显式 method 优先，没给时由 form/json/body
                 # 推 POST，显式 GET 带体会报错。只看 form/json 的两行写法会让
                 # session.fetch 的 method=PUT/DELETE 与只带 body 的请求静默落地（请求照发、
@@ -2009,13 +2453,15 @@ def session_fetch(args: dict[str, Any]) -> dict[str, Any]:
                 # extraHeaders 在浏览器那条路是请求头（上游的 extra_headers），static 这条路
                 # 没有同名旋钮 —— 不合并的话它会被静默丢掉：调用成功、对端却没收到那个头。
                 # 同名键以 extraHeaders 为准（它比 headers 更具体，也是浏览器侧的语义）。
-                extra_headers = _string_map(args.get("extraHeaders"), "extraHeaders")
+                extra_headers = _header_map(args.get("extraHeaders"), "extraHeaders")
                 if extra_headers is not None:
                     merged = dict(static_params.get("headers") or {})
                     merged.update(extra_headers)
                     static_params["headers"] = merged
                 static_params.update(_static_request_payload(args, static_method))
-                response = getattr(session, static_method.lower())(url, **static_params)
+                # 与一次性 fetch 同一套手动逐跳：session 的 follow_redirects="safe"
+                # 只判私网，不会在跨源时收走调用方的自定义头/Cookie，也不做连接钉扎。
+                response = _static_follow(static_method, url, static_params, client=session)
         else:
             # 浏览器会话的代理在开场时就定死了（见 _make_session），这里不再逐 URL
             # 覆盖 —— 覆盖的做法是新建 context，cookie 与登录态会随之清空。
@@ -2028,7 +2474,12 @@ def session_fetch(args: dict[str, Any]) -> dict[str, Any]:
             # 的假象。
             params = _browser_params(args, url, level="fetch")
             params.pop("proxy", None)
-            params["page_setup"] = page_setup
+            params["page_setup"] = _browser_page_setup(
+                url,
+                params.get("extra_headers"),
+                setup_failure,
+                action="session fetch",
+            )
             # headers / retries 只有 static 那条路读得懂（_static_params）：浏览器会话的请求头
             # 是 extra_headers，重试则是会话构造期的 config.retries。传错了不生效，而上游连
             # 一声都不抱怨 —— 这里替它抱怨，因为「拧了没反应」正是本包在消灭的那类故障，而
@@ -2056,7 +2507,16 @@ def session_fetch(args: dict[str, Any]) -> dict[str, Any]:
             if worker is None:  # pragma: no cover —— 浏览器条目必有属主线程
                 raise AdapterError("NO_SUCH_SESSION", "session has no owner thread")
             raise_if_cancelled()
-            response = worker.run(lambda: session.fetch(url, **params))
+            try:
+                response = worker.run(lambda: session.fetch(url, **params))
+            except Exception as error:
+                if setup_failure:
+                    raise setup_failure[0] from error
+                raise
+            if setup_failure:
+                # 上游吞掉 page_setup 异常后继续导航并返回页面：没有逐跳头过滤的
+                # 响应不能交回调用方，尤其不能把跨源请求当成成功。
+                raise setup_failure[0]
     except RequestCancelled:
         raise
     except AdapterError:
@@ -2135,12 +2595,85 @@ def session_act(args: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+_DOWNLOAD_TOKENS: dict[str, tuple[str, bool, float]] = {}
+_DOWNLOAD_TOKENS_LOCK = threading.Lock()
+_DOWNLOAD_TOKEN_TTL_SECONDS = 600.0
+_DOWNLOAD_TOKEN_LIMIT = 1024
+
+
+def _sweep_download_tokens(now: float) -> None:
+    """清掉过期与超量的 token；未提交的那一类连同文件一起删。
+
+    ``commit`` 只把条目标记成已提交、不立刻移除：Host 的 commit 请求可能已经
+    落盘却在回程超时，随后按协议发 ``abort``；此时 token 还在，abort 才能删掉
+    那份文件。已提交的条目过期后只清映射，文件保留（commit 已生效）。
+    """
+    for token, (path, committed, expires) in list(_DOWNLOAD_TOKENS.items()):
+        if expires > now:
+            continue
+        _DOWNLOAD_TOKENS.pop(token, None)
+        if not committed:
+            with contextlib.suppress(OSError):
+                Path(path).unlink(missing_ok=True)
+    while len(_DOWNLOAD_TOKENS) > _DOWNLOAD_TOKEN_LIMIT:
+        oldest = next(iter(_DOWNLOAD_TOKENS))
+        path, committed, _expires = _DOWNLOAD_TOKENS.pop(oldest)
+        if not committed:
+            with contextlib.suppress(OSError):
+                Path(path).unlink(missing_ok=True)
+
+
 def download(args: dict[str, Any]) -> dict[str, Any]:
-    """受门禁保护的下载入口。"""
-    return media.download(args)
+    """受门禁保护的下载入口；文件落盘后登记一个提交 token。
+
+    Host 侧拿到结果后必须先校验字段，再发 ``download.commit``；校验失败/取消/超时
+    发 ``download.abort`` 删掉这次写出的文件。token 到路径的映射只存在于本进程，
+    Host 不能指定路径，abort 只能删本次下载写出的那一个文件。
+    """
+    result = media.download(args)
+    token = uuid.uuid4().hex
+    now = time.monotonic()
+    with _DOWNLOAD_TOKENS_LOCK:
+        _sweep_download_tokens(now)
+        _DOWNLOAD_TOKENS[token] = (result["path"], False, now + _DOWNLOAD_TOKEN_TTL_SECONDS)
+    return {**result, "token": token}
 
 
-def document_read(args: dict[str, Any]) -> dict[str, Any]:
+def _download_token(args: dict[str, Any]) -> str:
+    token = args.get("token")
+    if not isinstance(token, str) or not token:
+        raise AdapterError("BAD_ARGS", "token is required")
+    return token
+
+
+def download_commit(args: dict[str, Any]) -> dict[str, Any]:
+    """确认一次下载：文件保留，token 标记为已提交（重复 commit 幂等）。
+
+    条目留在表里直到过期，是为了让「commit 已执行、回程超时、Host 改发 abort」
+    这一态仍然删得掉文件；已提交的条目过期时只清映射，不动文件。
+    """
+    token = _download_token(args)
+    with _DOWNLOAD_TOKENS_LOCK:
+        entry = _DOWNLOAD_TOKENS.get(token)
+        if entry is None:
+            raise AdapterError("BAD_ARGS", "unknown or expired download token")
+        path, _committed, expires = entry
+        _DOWNLOAD_TOKENS[token] = (path, True, expires)
+    return {"path": path}
+
+
+def download_abort(args: dict[str, Any]) -> dict[str, Any]:
+    """撤回一次下载：删掉刚写出的文件；token 未知时幂等返回。"""
+    token = _download_token(args)
+    with _DOWNLOAD_TOKENS_LOCK:
+        entry = _DOWNLOAD_TOKENS.pop(token, None)
+    if entry is not None:
+        with contextlib.suppress(OSError):
+            Path(entry[0]).unlink(missing_ok=True)
+    return {}
+
+
+def document_read(args: dict[str, Any]) -> document.DocumentReadResult:
     """PDF 文本读取入口。"""
     return document.read(args)
 
@@ -2157,7 +2690,15 @@ def screenshot(args: dict[str, Any]) -> dict[str, Any]:
     if selector is not None and not isinstance(selector, str):
         raise AdapterError("BAD_ARGS", "selector must be a string or null")
     quality = args.get("quality")
-    timeout_ms = _positive_int(args.get("timeoutMs"), "timeoutMs", DEFAULT_TIMEOUT_MS)
+    timeout_ms = _bounded_int(args.get("timeoutMs"), "timeoutMs", DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
+    # 部署侧的 screenshotMaxBytes 是硬上限；Host 已按 schema 收到 1..6 MiB，
+    # 这里再收一次，防协议直连绕过 Host 的 schema。
+    max_bytes = _bounded_int(
+        args.get("maxBytes"),
+        "maxBytes",
+        media.DEFAULT_SCREENSHOT_MAX_BYTES,
+        media.DEFAULT_SCREENSHOT_MAX_BYTES,
+    )
     worker: _SessionWorker | None = entry["worker"]
     if worker is None:  # pragma: no cover —— 浏览器条目必有属主线程
         raise AdapterError("NO_SUCH_SESSION", "session has no owner thread")
@@ -2169,6 +2710,7 @@ def screenshot(args: dict[str, Any]) -> dict[str, Any]:
             quality=quality,
             selector=selector,
             timeout_ms=timeout_ms,
+            max_bytes=max_bytes,
         )
     )
 
@@ -2404,42 +2946,79 @@ def _session_state(args: dict[str, Any], *, saving: bool) -> dict[str, Any]:
     entry = _get_session(session_id)
     if entry["type"] == "static":
         raise AdapterError("BAD_ARGS", "static sessions have no browser state")
-    target = _state_path(args)
+    raise_if_cancelled()
+    target_path = Path(_state_path(args))
     if saving:
         # Playwright 的 save_state 不创建父目录：目录缺失时抛 FileNotFoundError，落进下面的
         # 映射会被说成「文件不存在」。downloads/ 由 media.download 自建，登录态目录在这里
         # 补齐同一待遇；建不出来（权限、父级是文件等）让它以原始异常类型进 STATE_FAILED，
         # 文案里分得清是目录这一层的问题。
-        Path(target).parent.mkdir(parents=True, exist_ok=True)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
     worker: _SessionWorker | None = entry["worker"]
     if worker is None:  # pragma: no cover —— 浏览器条目必有属主线程
         raise AdapterError("NO_SUCH_SESSION", "session has no owner thread")
     session = entry["session"]
+    temporary: Path | None = None
+    backup: Path | None = None
     try:
         if saving:
-            worker.run(lambda: session.save_state(target))
+            # 先写同目录临时名，取消检查通过后再原子替换目标：这样取消发生在
+            # save_state 写盘途中时，旧状态文件仍原样保留，临时文件由 finally 清掉。
+            temporary = target_path.with_name(f".{target_path.name}.{uuid.uuid4().hex}.part")
+            worker.run(lambda: session.save_state(str(temporary)))
             # 登录态文件是凭据一类的东西（cookie / localStorage / IndexedDB），写到磁盘后
             # 收到 0600。Windows 上 chmod 只动只读位，失败也不该让存取整体失败。
             with contextlib.suppress(OSError):
-                Path(target).chmod(0o600)
+                temporary.chmod(0o600)
+            raise_if_cancelled()
+            # 替身/上游若不落文件，保持旧的「调用成功即成功」语义；真实 save_state 会写。
+            if temporary.exists():
+                if target_path.exists():
+                    backup = target_path.with_name(f".{target_path.name}.{uuid.uuid4().hex}.bak")
+                    shutil.copy2(target_path, backup)
+                    with contextlib.suppress(OSError):
+                        backup.chmod(0o600)
+                    raise_if_cancelled()
+                os.replace(temporary, target_path)
+                temporary = None
+                try:
+                    raise_if_cancelled()
+                except RequestCancelled:
+                    # 已替换但宿主已丢弃响应：有旧文件就恢复，没有就删掉这次新建的。
+                    if backup is not None:
+                        with contextlib.suppress(OSError):
+                            os.replace(backup, target_path)
+                        backup = None
+                    else:
+                        target_path.unlink(missing_ok=True)
+                    raise
+                if backup is not None:
+                    backup.unlink(missing_ok=True)
+                    backup = None
         else:
-            worker.run(lambda: session.load_state(target))
+            worker.run(lambda: session.load_state(str(target_path)))
+            raise_if_cancelled()
     except RequestCancelled:
         raise
     except FileNotFoundError as error:
         if saving:
             # save 路径的 FileNotFoundError 只能是目录在 mkdir 之后又不可用（竞态、权限）：
             # 与 load 的「文件还没存过」是两件事，采取的行动不同，不能共用一句文案。
-            raise AdapterError("STATE_FAILED", f"state directory is not usable: {Path(target).parent}") from error
+            raise AdapterError("STATE_FAILED", f"state directory is not usable: {target_path.parent}") from error
         # 上游的原文里带着**宿主绝对路径**（「[Errno 2] No such file or directory:
         # '/Users/…/login.json'」）：那是部署的信息，对模型既没用又是泄露。点名
         # 那个模型自己给的文件名就够了。
-        raise AdapterError("STATE_FAILED", f"state file does not exist: {Path(target).name}") from error
+        raise AdapterError("STATE_FAILED", f"state file does not exist: {target_path.name}") from error
     except json.JSONDecodeError as error:
-        raise AdapterError("STATE_FAILED", f"state file is not valid JSON: {Path(target).name}") from error
+        raise AdapterError("STATE_FAILED", f"state file is not valid JSON: {target_path.name}") from error
     except Exception as error:  # 上游的其余文件/JSON 错误一律翻成可路由的码
         raise AdapterError("STATE_FAILED", f"{type(error).__name__}: {error}") from error
-    return {"sessionId": session_id, "path": target, "saved": saving}
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        if backup is not None:
+            backup.unlink(missing_ok=True)
+    return {"sessionId": session_id, "path": str(target_path), "saved": saving}
 
 
 def session_state_save(args: dict[str, Any]) -> dict[str, Any]:
@@ -2482,6 +3061,8 @@ METHODS.update(
         "session.read": session_read,
         "session.act": session_act,
         "download": download,
+        "download.commit": download_commit,
+        "download.abort": download_abort,
         "screenshot": screenshot,
         "session.state_save": session_state_save,
         "session.state_load": session_state_load,

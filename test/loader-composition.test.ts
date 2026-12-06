@@ -271,6 +271,7 @@ async function load(dataDir: string, options: { readonly root?: RootKind } = {})
     // PTC 形状的根：`get()` 只认 `run_code`、`getAll()` 只列它，注册项一律不经它回答。
     // 真 PTC 根还要 `ptcRuntime`（未装进台架），这里只要它的**可见性形状** —— 本包
     // 要验的正是「段不靠根回答」。
+    // type-escape: 台架上的 tools 服务只露出 setRoot 这一面，真 ToolRuntime 的其余成员未装进台架
     const tools = ctx.get("tools") as unknown as {
       setRoot: (registry: PtcShapedRoot) => () => void;
     };
@@ -290,6 +291,7 @@ async function load(dataDir: string, options: { readonly root?: RootKind } = {})
   // 裸包名在 pnpm 布局下会从 loader 的 .pnpm 真路径解析而找不到本包；上游的宿主用
   // `loader.internal` 做同一件事（把名字按 baseUrl 去解析）。这里按同样的缝打桩。
   const internalImports: InternalImport[] = [];
+  // type-escape: 台架按内部缝打桩，loader 只保留被测的 internal/create 两面
   const loader = ctx.loader as unknown as {
     internal?: Pick<ModuleLoaderV2, "version"> & { import: ModuleLoaderV2["import"] };
     create: (options: {

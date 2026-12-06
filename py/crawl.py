@@ -10,6 +10,7 @@ daemon 线程**跑 spider，主线程立刻返回 crawl id；进度通过「没�
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import sys
@@ -17,13 +18,19 @@ import threading as threading  # 显式重导出：测试要注入 crawl.threadi
 import time
 import uuid
 from contextlib import suppress
-from typing import Any
-from urllib.parse import urlparse
+from typing import Any, cast
+from urllib.parse import urljoin, urlparse
 
+from cancellation import RequestCancelled, current_token, raise_if_cancelled
 from guard import proxies_for, url_allowed
+from redact import redact_url_fields, redact_url_secrets, redact_urls_in_text
 
 # 正在跑的爬虫：crawl id -> {"thread": Thread, "crawl_id": str, "state": dict}
 _CRAWLS: dict[str, dict[str, Any]] = {}
+
+# 关机收尾窗口：close_all_crawls 正在叫停时，新的 crawl_run 必须被拒绝，不能趁清表
+# 的间隙登记一只谁也叫不停的蜘蛛。窗口只覆盖 close_all 本身，结束后测试/新进程仍可再起。
+_CLOSING = threading.Event()
 
 # bridge 有多个 worker 线程，crawl_run 会并发进来。判名额与登记必须原子，否则两个调用
 # 各自数到「还没满」再各自起一条 Spider，MAX_CONCURRENT_CRAWLS 就名存实亡。判定与登记
@@ -34,9 +41,17 @@ _CRAWL_LOCK = threading.Lock()
 # —— 不设上限的话连续几次 crawl.run 就会叠起多个 Spider 线程与 FetcherSession。
 MAX_CONCURRENT_CRAWLS = 2
 
+# 取消回调由 bridge 的读线程执行：stop/pause 可能等在途请求，不能把后续 cancel 帧
+# 堵在它后面。这个引用在模块导入时捕获，测试注入 crawl.threading 不影响清理线程。
+_CANCEL_THREAD_FACTORY = threading.Thread
+
 # 登记表最多留几个已结束的爬虫条目。crawl.status 是唯一能读走结果的入口，所以条目不能一
 # 结束就删；但全留着就是内存泄漏，所以留一个上限，按最旧的淘汰。
 MAX_REMEMBERED_CRAWLS = 16
+
+# 已结束条目的淘汰冷静期（秒）。crawl.status 是分页读的，读者可能在两次轮询之间
+# 隔几十秒；太短仍会把读到一半的任务抽走，太长则历史会多留一段时间。
+EVICT_IDLE_SECONDS = 300.0
 
 # sidecar 收尾时给每只蜘蛛的等待预算（秒）。宿主那边的优雅关闭只有 sidecarGraceMs（默认
 # 5s）那么久，超了就把进程杀掉；这里必须比它小，否则「等蜘蛛停」自己会变成关机卡住的原因。
@@ -45,6 +60,18 @@ SHUTDOWN_JOIN_SECONDS = 2.0
 # 一次 crawl.status 回包的字节上界。Host 侧按 8 MiB 切帧，而一个快站点能在一个轮询间隔里
 # 落下几十页；留一半余量，越过切帧线的那一帧会把整个 sidecar 拆掉。回不完的由 `more` 交接。
 MAX_STATUS_BYTES = 4 * 1024 * 1024
+# Host 的切帧器按 **UTF-16 字符数** 计，而 JSON 会把 NUL/控制字符扩成 `\u0000` 六字符。
+# 只量 UTF-8 字节在 CJK 上会放过字符超限的帧，在控制字符上会反过来把字节数低估成字符数。
+# 因此状态回包必须同时满足字节与字符两条线；这里与 Host 的 8 MiB 保持一半余量。
+MAX_STATUS_CHARS = 4 * 1024 * 1024
+# crawl.status 的外壳（id/ok/result）与 pages/rows 分隔符、notice/error/stats 都要算在
+# 最终帧里，不能只给 page 数组本身留预算。先留一段余量，最后的 _fit_status 再做兜底。
+STATUS_ENVELOPE_RESERVE = 64 * 1024
+
+# 正则只做编译校验，但过长的 pattern 会让每一次链接匹配都变成可预期的 CPU 放大；
+# 这里先收一个输入长度上限，避免把任意长的 pattern 直接交给 re。真正的超时能力
+# 不在 Python re 里，复杂的 ReDoS 风险仍由调用方输入边界承担。
+MAX_CRAWL_PATTERN_CHARS = 2048
 
 # 一次爬虫的整体截止（毫秒）。页数上限管不了「一页等一分钟」：1000 页的慢站点能跑几个
 # 小时，而爬虫跑在没人看的后台线程里，没有任何外部计时器会来叫停它。部署侧可按次调小。
@@ -64,16 +91,27 @@ _STATS_KEYS = (
     "offsite_requests_count",
     "robots_disallowed_count",
     "items_scraped",
+    "items_dropped",
     "elapsed_seconds",
     "response_bytes",
     "response_status_count",
 )
 
 
-def _stats_projection(stats: Any) -> dict[str, Any]:
-    """把 ``CrawlStats`` 压成协议声明的子集。"""
+def _stats_projection(stats: Any, delivered: int = 0) -> dict[str, Any]:
+    """把 ``CrawlStats`` 压成协议声明的子集。
+
+    ``on_scraped_item`` 恒返回 ``None``，所以上游会把每一条都记成 ``items_dropped``；
+    这个计数不能直接当成「被丢弃的数据」交给模型。插件实际已收进 state 的数量是
+    ``delivered``，把它投影成 ``items_scraped``，两者的差额才是真正没有收下的条目。
+    """
     data = stats.to_dict()
-    return {key: data[key] for key in _STATS_KEYS if key in data}
+    projected = {key: data[key] for key in _STATS_KEYS if key in data}
+    if "items_scraped" in projected:
+        projected["items_scraped"] = delivered
+    if "items_dropped" in projected:
+        projected["items_dropped"] = max(0, int(data.get("items_dropped", 0)) - delivered)
+    return projected
 
 
 def _crawl_policy(args: dict[str, Any]) -> dict[str, Any]:
@@ -82,31 +120,57 @@ def _crawl_policy(args: dict[str, Any]) -> dict[str, Any]:
     全是部署级（不进设置卡、模型入参到不了这里）：它们决定的是「这台机器怎么对待别人的
     站点」—— 遵不遵守 robots.txt、隔多久发一个请求、同时开几条连接 —— 那是部署方的表态，
     不是某次会话的偏好。取值一律**报错而不夹**：一个写错的 0 被悄悄抬成 1，读日志的人
-    只会以为「配的就是这样」。
+    只会以为「配的就是这样」。Host schema 已经挡了一层类型，但协议层不能假设调用方一定
+    经过 Host：直接起 sidecar 的测试、未来别的调用方都要拿到同一个错误。
 
     :param args: 协议参数
     :returns: 交给 Spider 类属性与构造器的那一份
     :raises adapters.AdapterError: 取值非法
     """
+    import math
+
     from adapters import AdapterError, _positive_int
 
     deployment = args.get("deployment")
-    knobs: dict[str, Any] = deployment if isinstance(deployment, dict) else {}
+    if deployment is None:
+        knobs: dict[str, Any] = {}
+    elif isinstance(deployment, dict):
+        knobs = deployment
+    else:
+        raise AdapterError("BAD_ARGS", "deployment must be an object or null")
     strategy = knobs.get("crawlStrategy", "bfs")
     if strategy not in ("bfs", "dfs"):
         raise AdapterError("BAD_ARGS", f"crawlStrategy must be 'bfs' or 'dfs', got {strategy!r}")
     delay_ms = knobs.get("crawlDownloadDelayMs", 0)
-    if not isinstance(delay_ms, (int, float)) or isinstance(delay_ms, bool) or delay_ms < 0:
-        raise AdapterError("BAD_ARGS", "crawlDownloadDelayMs must be a non-negative number")
+    if (
+        isinstance(delay_ms, bool)
+        or not isinstance(delay_ms, (int, float))
+        or not math.isfinite(float(delay_ms))
+        or delay_ms < 0
+    ):
+        raise AdapterError("BAD_ARGS", "crawlDownloadDelayMs must be a finite non-negative number")
     checkpoint_dir = knobs.get("crawlCheckpointDir")
+    if checkpoint_dir is not None and not isinstance(checkpoint_dir, str):
+        raise AdapterError("BAD_ARGS", "crawlCheckpointDir must be a string or null")
+    obey_robots = knobs.get("crawlRespectRobots", False)
+    if not isinstance(obey_robots, bool):
+        raise AdapterError("BAD_ARGS", "crawlRespectRobots must be a boolean")
+    autothrottle = knobs.get("crawlAutothrottle", False)
+    if not isinstance(autothrottle, bool):
+        raise AdapterError("BAD_ARGS", "crawlAutothrottle must be a boolean")
+    concurrency = _positive_int(
+        knobs.get("crawlConcurrentRequests"), "crawlConcurrentRequests", DEFAULT_CONCURRENT_REQUESTS
+    )
+    # 并发是重量级资源：不设上限时一个部署值 1_000_000_000 会让 Spider 一次排满请求。
+    # 64 已经远高于 macOS arm64 上已验证的范围，同时保留一个明确的拒绝理由。
+    if concurrency > 64:
+        raise AdapterError("BAD_ARGS", "crawlConcurrentRequests must be at most 64")
     return {
         "strategy": strategy,
         "delay_seconds": float(delay_ms) / 1000.0,
-        "concurrency": _positive_int(
-            knobs.get("crawlConcurrentRequests"), "crawlConcurrentRequests", DEFAULT_CONCURRENT_REQUESTS
-        ),
-        "obey_robots": knobs.get("crawlRespectRobots") is True,
-        "autothrottle": knobs.get("crawlAutothrottle") is True,
+        "concurrency": concurrency,
+        "obey_robots": obey_robots,
+        "autothrottle": autothrottle,
         "checkpoint_dir": checkpoint_dir if isinstance(checkpoint_dir, str) else "",
     }
 
@@ -117,13 +181,19 @@ def _clip_markdown(text: str, budget: int) -> str:
     ``max_pages`` 限的是**页数**，页内正文长度是另一根轴。一页几 MB 的 HTML 会一路留在
     state 里，而 crawl.status 每次轮询都把它整份序列化回去。
 
+    截断说明本身也必须算进 budget，否则 ``budget + len(suffix)`` 会重新越过上界；
+    budget 小到装不下说明时，只回前缀，不再追加说明。
+
     :param text: 原始正文
-    :param budget: 字符上限
+    :param budget: 字符上限；<=0 表示不封顶（与既有调用约定一致）
     :returns: 封顶后的正文；被截断时带上省略说明
     """
-    if budget > 0 and len(text) > budget:
-        return text[:budget] + f"\n\n[truncated at {budget} chars]"
-    return text
+    if budget <= 0 or len(text) <= budget:
+        return text
+    suffix = f"\n\n[truncated at {budget} chars]"
+    if len(suffix) >= budget:
+        return text[:budget]
+    return text[: budget - len(suffix)] + suffix
 
 
 def _emit_event(event: str, **fields: Any) -> None:
@@ -140,38 +210,154 @@ def _emit_event(event: str, **fields: Any) -> None:
     bridge.emit({"event": event, **fields})
 
 
+DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _canonical_host(url: str) -> str | None:
+    """取 URL 的规范化主机名：小写 + IDNA，IPv6 去括号。
+
+    ``urlparse().hostname`` 对 Unicode 域名返回原字符串，而浏览器/链接队列里常见
+    punycode；不统一成 IDNA 会让同一台主机在两种写法下判成两个域。解析失败（包括
+    ``http://[::1`` 这种未闭合 IPv6）返回 None，由调用方报明确的 URL 错误。
+    """
+    try:
+        parsed = urlparse(url)
+        host = parsed.hostname
+    except ValueError:
+        return None
+    if not host:
+        return None
+    host = host.lower()
+    try:
+        return host.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        # 已经含非法标签的主机不在这里猜；保留原值让后续 URL 闸门拒绝。
+        return host
+
+
+def _source_port(url: str) -> int | None:
+    """源 URL 的有效端口：显式端口，缺省时按 scheme 的默认端口。"""
+    try:
+        parsed = urlparse(url)
+        if parsed.port is not None:
+            return parsed.port
+    except ValueError:
+        return None
+    return DEFAULT_PORTS.get(parsed.scheme.lower())
+
+
+def _source_scheme(url: str) -> str | None:
+    """源 URL 的 scheme；未闭合 IPv6 等解析失败返回 None。"""
+    try:
+        return urlparse(url).scheme.lower() or None
+    except ValueError:
+        return None
+
+
 def _allowed_domains(url: str) -> set[str]:
     """从起始 URL 推出允许的域名集合，避免爬虫爬去站外。
 
-    :param url: 起始 URL
-    :returns: 域名集合；解析不出主机名时给空集
+    返回的是**主机名**集合（另加 netloc 以兼容 Scrapling 的 ``request.domain``），
+    端口与 scheme 的严格同源判断由 :func:`_within_allowed_domains` 用 state 里的
+    source_scheme/source_port 完成；这里先做 IDNA 与小写归一，避免 Unicode/punycode
+    两种写法互相判错。
     """
-    # 用 netloc（host:port）而不是 hostname：本地/自建站点几乎都带非默认端口，
-    # 只给 hostname 会让「同主机不同端口」的链接被判成站外而丢掉 —— 于是只爬到第一页就停。
-    # 主机名与 host:port 都放进去：Scrapling 的域过滤可能按 hostname 比，也可能按
-    # netloc 比。少放一个的表现是「只爬到第一页就停」，不报错，很难一眼看出原因。
-    parsed = urlparse(url)
-    # 统一小写：_within_allowed_domains 拿 netloc.lower() 来比，集合里保留原大小写
-    # 会让 `http://Example.com:8080/` 的每一页都判成站外（只抓到 0 页且不报错）。
-    return {value.lower() for value in (parsed.hostname, parsed.netloc) if value}
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return set()
+    host = _canonical_host(url)
+    if not host:
+        return set()
+    values = {host}
+    try:
+        port = parsed.port
+    except ValueError:
+        return values
+    scheme = parsed.scheme.lower()
+    effective = port if port is not None else DEFAULT_PORTS.get(scheme)
+    if effective is not None and effective != DEFAULT_PORTS.get(scheme):
+        values.add(f"[{host}]:{effective}" if ":" in host else f"{host}:{effective}")
+    # Scrapling 的 Request.domain 用 netloc；IPv6 的 netloc 带方括号，补一份。
+    if ":" in host:
+        values.add(f"[{host}]")
+    return values
 
 
-def _within_allowed_domains(url: str, allowed: set[str]) -> bool:
+def _within_allowed_domains(
+    url: str,
+    allowed: set[str],
+    *,
+    scheme: str | None = None,
+    port: int | None = None,
+) -> bool:
     """这个地址还在起始域里吗。
 
-    口径与 Scrapling 引擎的 ``_is_domain_allowed`` 逐字一致（netloc 相等，或落在某个
-    允许域的子域下）—— 链接发现本来就这么滤。但**它只管链接发现**：重定向是
-    curl_cffi 自己跟的，``follow_redirects="safe"`` 只拒绝跳向私网，站外公网跳转照跟。
-    所以最终落在哪个主机上，必须在收页之前自己复判一次。
+    口径是「同一 scheme、同一有效端口、主机相等或落在允许主机的子域下」。旧实现只比
+    netloc 字符串：``example.com`` 与 ``example.com:443`` 互不相等，``http`` 源也能
+    接受 ``https`` 链接，Unicode 与 punycode 同样对不上。这里把三件事分开判：
+    scheme、端口、主机后缀。
+
+    ``scheme``/``port`` 为空时保留旧的 host-only 口径，供直接调用与单元测试使用；
+    :func:`_collect_page` 会传 state 里的真实源站值。
 
     :param url: 待判定的地址
     :param allowed: 允许的域集合
+    :param scheme: 源站 scheme；None 表示不比较
+    :param port: 源站有效端口；None 表示不比较
     :returns: 是否仍在起始域内
     """
-    domain = urlparse(url).netloc.lower()
-    if not domain:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
         return False
-    return any(domain == entry or domain.endswith(f".{entry}") for entry in allowed)
+    target_host = _canonical_host(url)
+    if not target_host:
+        return False
+    if scheme is not None and parsed.scheme.lower() != scheme.lower():
+        return False
+    if port is not None:
+        try:
+            target_port = parsed.port if parsed.port is not None else DEFAULT_PORTS.get(parsed.scheme.lower())
+        except ValueError:
+            return False
+        if target_port != port:
+            return False
+    # allowed 里可能同时有 host 与 host:port。host 项只放行该 scheme 的默认端口；
+    # host:port 项只放行那一个端口。旧实现只看字符串前缀，``a.test`` 会把
+    # ``a.test:9090`` 也放过去。source 的 scheme/port 在调用方已另判一层。
+    try:
+        target_port = parsed.port if parsed.port is not None else DEFAULT_PORTS.get(parsed.scheme.lower())
+    except ValueError:
+        return False
+    for entry in allowed:
+        entry_host = entry
+        entry_port: int | None = None
+        if entry_host.startswith("[") and "]" in entry_host:
+            closing = entry_host.index("]")
+            entry_port_text = entry_host[closing + 1 :]
+            entry_host = entry_host[1:closing]
+            if entry_port_text.startswith(":") and entry_port_text[1:].isdigit():
+                entry_port = int(entry_port_text[1:])
+        elif entry_host.count(":") == 1 and entry_host.rsplit(":", 1)[1].isdigit():
+            entry_host, entry_port_text = entry_host.rsplit(":", 1)
+            entry_port = int(entry_port_text)
+        canonical_entry = (
+            _canonical_host(f"http://[{entry_host}]/" if ":" in entry_host else f"http://{entry_host}/")
+            if entry_host
+            else None
+        )
+        if canonical_entry is None:
+            continue
+        entry_host = canonical_entry
+        if not (target_host == entry_host or target_host.endswith(f".{entry_host}")):
+            continue
+        if entry_port is None:
+            if target_port == DEFAULT_PORTS.get(parsed.scheme.lower()):
+                return True
+        elif target_port == entry_port:
+            return True
+    return False
 
 
 def _crawl_patterns(value: Any, field: str) -> list[str]:
@@ -183,11 +369,53 @@ def _crawl_patterns(value: Any, field: str) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
         raise AdapterError("BAD_ARGS", f"{field} must be an array of non-empty strings")
     for pattern in value:
+        if len(pattern) > MAX_CRAWL_PATTERN_CHARS:
+            raise AdapterError(
+                "BAD_ARGS",
+                f"invalid crawl pattern: longer than {MAX_CRAWL_PATTERN_CHARS} characters",
+            )
         try:
             re.compile(pattern)
         except re.error as error:
             raise AdapterError("BAD_ARGS", f"invalid crawl pattern: {error}") from error
     return value
+
+
+def _pause_spider(pause: Any, *, force: bool) -> None:
+    """请求 Spider 暂停；``force`` 时再调一次走引擎的强制取消通道。
+
+    Scrapling 的 ``pause()`` 第一次是优雅停止，第二次才 ``cancel_scope.cancel()``。
+    这里把两次调用收在一处：用户 stop / 到点必须真的把在途请求也取消，不能只把
+    标志写进 state；关机的第一拍仍先优雅停，等不到再强制。
+
+    ``pause`` 可能在 Spider 的 ``_engine`` 还没建立时抛 ``RuntimeError``，那一段
+    由 ``stop_requested`` 标志兜住，不能让异常从收页回调里冒出去。
+    """
+    with suppress(RuntimeError):
+        pause()
+    if force:
+        with suppress(RuntimeError):
+            pause()
+
+
+def _mark_expired(state: dict[str, Any], crawl_id: str, url: str, pause: Any) -> None:
+    """只记一次「预算到点」，并把 Spider 强制停掉。
+
+    定时器和回调都可能先看到截止；谁先到谁落笔，另一条路径看到标记就不再重复发事件。
+    """
+    with _CRAWL_LOCK:
+        if state.get("finished") is True or state.get("stop_requested") is True or state.get("expired") is True:
+            return
+        state["expired"] = True
+        state["stop_requested"] = True
+        state["stop_reason"] = "deadline"
+    _emit_event(
+        "crawlSkipped",
+        crawlId=crawl_id,
+        url=redact_url_secrets(url),
+        text=f"crawl stopped: runtime budget of {state.get('budget_ms', DEFAULT_MAX_RUNTIME_MS)}ms reached",
+    )
+    _pause_spider(pause, force=True)
 
 
 def _collect_page(
@@ -199,47 +427,83 @@ def _collect_page(
     domains: set[str],
     pause: Any,
 ) -> None:
-    """收一页：域内/截止/清洗/封顶，与 content 模式同一条判据。"""
+    """收一页：停止/截止/域内/清洗/封顶，与 content 模式同一条判据。"""
     pages: list[dict[str, Any]] = state["pages"]
-    if len(pages) >= limit:
+    # 停止标志优先于任何 URL 过滤：用户已经 stop 或关机时，页面上是什么都不该再触发
+    # 一次网络/过滤工作，更不该把用户主动停止误写成预算到期。
+    with _CRAWL_LOCK:
+        if state.get("stop_requested") is True:
+            stop_reason = str(state.get("stop_reason") or "user")
+            expired = state.get("expired") is True
+        else:
+            stop_reason = ""
+            expired = False
+        # 页数已满是一个正常的「不再收」状态，不该再触发截止事件；先判它，
+        # 让直接调用 on_scraped_item 的单元测试与引擎里的上限分支同解。
+        full = len(pages) >= limit
+    if full:
         return
-    page_url = str(item.get("url", ""))
-    allowed, reason = url_allowed(page_url)
-    if allowed and not _within_allowed_domains(page_url, domains):
-        allowed, reason = False, "left the start domain (redirect)"
-    if not allowed:
-        _emit_event("crawlSkipped", crawlId=crawl_id, url=page_url, text=f"skipped {page_url}: {reason}")
-        return
-    if time.monotonic() >= state["deadline"]:
-        state["expired"] = True
+    if stop_reason:
+        text = (
+            f"crawl stopped: runtime budget of {state.get('budget_ms', DEFAULT_MAX_RUNTIME_MS)}ms reached"
+            if expired
+            else f"crawl stopped by {stop_reason}"
+        )
         _emit_event(
             "crawlSkipped",
             crawlId=crawl_id,
-            url=page_url,
-            text=f"crawl stopped: runtime budget of {state['budget_ms']}ms reached",
+            url=redact_url_secrets(str(item.get("url", ""))),
+            text=text,
         )
-        with suppress(RuntimeError):
-            pause()
+        return
+    page_url = str(item.get("url", ""))
+    if time.monotonic() >= state["deadline"]:
+        _mark_expired(state, crawl_id, page_url, pause)
+        return
+    allowed, reason = url_allowed(page_url)
+    if allowed and not _within_allowed_domains(
+        page_url,
+        domains,
+        scheme=state.get("source_scheme"),
+        port=state.get("source_port"),
+    ):
+        allowed, reason = False, "left the start origin (redirect)"
+    if not allowed:
+        _emit_event(
+            "crawlSkipped",
+            crawlId=crawl_id,
+            url=redact_url_secrets(page_url),
+            text=f"skipped {redact_url_secrets(page_url)}: {reason}",
+        )
         return
     markdown = str(item.get("markdown", ""))
     if state["strip_inline_images"]:
         from adapters import drop_data_uris
 
         markdown = drop_data_uris(markdown)
-    pages.append(
-        {
-            "url": page_url,
-            "title": str(item.get("title", "")),
-            "markdown": _clip_markdown(markdown, state["max_content_chars"]),
-        }
-    )
+    page = {
+        "url": redact_url_secrets(page_url),
+        "title": redact_url_secrets(str(item.get("title", ""))),
+        "markdown": _clip_markdown(markdown, state["max_content_chars"]),
+    }
+    with _CRAWL_LOCK:
+        if state.get("stop_requested") is True:
+            return
+        if len(pages) >= limit:
+            return
+        pages.append(page)
+        done = len(pages)
     _emit_event(
         "progress",
         crawlId=crawl_id,
-        done=len(pages),
+        done=done,
         limit=limit,
-        text=f"{len(pages)}/{limit} {page_url}",
+        text=f"{done}/{limit} {redact_url_secrets(page_url)}",
     )
+    if done >= limit:
+        # 到页数上限就停止继续发现/排队，而不是只让回调以后 return：ContentSpider 的
+        # 链接发现会在同一轮把当前页的全部链接排进队列，不主动停会多打请求。
+        _pause_spider(pause, force=True)
 
 
 def _collect_row(
@@ -250,38 +514,196 @@ def _collect_row(
     crawl_id: str,
     pause: Any,
 ) -> None:
-    """收一行结构化 feed 数据；行本身不再发请求，因此只受页数/时长约束。
-
-    到点时必须像 :func:`_collect_page` 一样把 Spider 叫停：只置 ``expired`` 的话 spider
-    会继续翻页，``maxDurationMs`` 对 feed / shopify 这两种模式等于没生效。
-    """
+    """收一行结构化 feed 数据；行本身不再发请求，因此只受页数/时长约束。"""
     rows: list[dict[str, Any]] = state["rows"]
-    if len(rows) >= limit:
+    with _CRAWL_LOCK:
+        if state.get("stop_requested") is True:
+            stop_reason = str(state.get("stop_reason") or "user")
+            expired = state.get("expired") is True
+        else:
+            stop_reason = ""
+            expired = False
+        full = len(rows) >= limit
+    if full:
+        return
+    if stop_reason:
+        text = (
+            f"crawl stopped: runtime budget of {state.get('budget_ms', DEFAULT_MAX_RUNTIME_MS)}ms reached"
+            if expired
+            else f"crawl stopped by {stop_reason}"
+        )
+        _emit_event("crawlSkipped", crawlId=crawl_id, url="", text=text)
         return
     if time.monotonic() >= state["deadline"]:
-        state["expired"] = True
-        with suppress(RuntimeError):
-            pause()
+        _mark_expired(state, crawl_id, "", pause)
         return
-    rows.append(dict(item))
+    with _CRAWL_LOCK:
+        if state.get("stop_requested") is True:
+            return
+        if len(rows) >= limit:
+            return
+        rows.append(copy.deepcopy(dict(item)))
+        done = len(rows)
     _emit_event(
         "progress",
         crawlId=crawl_id,
-        done=len(rows),
+        done=done,
         limit=limit,
-        text=f"{len(rows)}/{limit} row",
+        text=f"{done}/{limit} row",
     )
+    if done >= limit:
+        # Feed 的上游实现会在 on_scraped_item 之后继续遍历同一份文档；到量必须主动停，
+        # 否则 maxItems 只封「入账」不封「遍历」。
+        _pause_spider(pause, force=True)
+
+
+_MAX_STATIC_REDIRECTS = 10
+
+
+async def _pinned_async_request(request: Any, method: str, stealth: Any, **kwargs: Any) -> Any:
+    """在 Spider 的每个请求上逐跳复核、剥跨源凭据并把判定地址钉给 curl。
+
+    ``FetcherSession`` 的 ``follow_redirects="safe"`` 只拦私网跳转：它不复核
+    ``ALLOWED_HOSTS``、不做 DNS 钉扎，也不会在跨源时收走自定义头/Cookie。这里把
+    静态抓取已经采用的逐跳语义搬到 Spider：每一跳先 ``url_allowed``，跨源丢弃
+    headers/cookies、清掉初始查询串；请求本身交给底层 ``FetcherSession`` 的
+    ``_make_request``，但强制 ``follow_redirects=False``，重定向由本函数自己走。
+
+    代理按当前 URL 每跳``proxies_for``；``{"all": ""}`` 压掉上一跳/环境代理。
+    地址钉扎读的是 ``url_allowed`` 同一次判定留下的同上下文记录（
+    ``media.static_pin_options``），不重新解析。
+
+    :param request: 底层 ``_ASyncSessionLogic._make_request`` 的绑定方法
+    :param method: HTTP 方法
+    :param stealth: Scrapling 的 stealth 开关
+    :param kwargs: 原请求参数
+    :returns: 最终 ``Response``
+    """
+    import adapters
+    import guard
+    import media
+    from curl_cffi.const import CurlOpt
+
+    url = kwargs.pop("url", "")
+    if not isinstance(url, str) or not url:
+        return await request(method, stealth=stealth, **kwargs)
+
+    headers = kwargs.get("headers")
+    cookies = kwargs.get("cookies")
+    kwargs.pop("follow_redirects", None)
+    kwargs.pop("max_redirects", None)
+    kwargs.pop("proxy", None)
+    first_origin = adapters._static_origin(url)
+    current_url = url
+    current_method = method
+    history: list[Any] = []
+
+    for hop in range(_MAX_STATIC_REDIRECTS + 1):
+        allowed, reason = guard.url_allowed(current_url)
+        if not allowed:
+            raise adapters._url_blocked_error(current_url, reason)
+        pin = media.static_pin_options(current_url)
+        request_kwargs = dict(kwargs)
+        request_kwargs["url"] = current_url
+        request_kwargs["follow_redirects"] = False
+        request_kwargs["max_redirects"] = 0
+        hop_proxies = guard.proxies_for(current_url)
+        # 空表表示明确直连：不能留下会话初始化时按起始 URL 定下的代理。
+        request_kwargs["proxies"] = hop_proxies if hop_proxies is not None else {}
+        if headers is not None:
+            request_kwargs["headers"] = headers
+        else:
+            request_kwargs.pop("headers", None)
+        if cookies is not None:
+            request_kwargs["cookies"] = cookies
+        else:
+            request_kwargs.pop("cookies", None)
+        options = request_kwargs.get("curl_options")
+        resolved = dict(options) if isinstance(options, dict) else {}
+        resolved.pop(CurlOpt.RESOLVE, None)
+        if pin:
+            resolved.update(pin)
+        if resolved:
+            request_kwargs["curl_options"] = resolved
+        else:
+            request_kwargs.pop("curl_options", None)
+
+        response = await request(current_method, stealth=stealth, **request_kwargs)
+        status = int(getattr(response, "status", 0) or 0)
+        location = media._header_value(getattr(response, "headers", None), "Location")
+        if 300 <= status < 400 and location:
+            if hop >= _MAX_STATIC_REDIRECTS:
+                raise adapters.AdapterError("FETCH_FAILED", f"crawl exceeded {_MAX_STATIC_REDIRECTS} redirects")
+            next_url = urljoin(current_url, location)
+            next_allowed, next_reason = guard.url_allowed(next_url)
+            if not next_allowed:
+                raise adapters._url_blocked_error(next_url, next_reason)
+            cross_origin = adapters._static_origin(next_url) != first_origin
+            if cross_origin and current_method.upper() not in {"GET", "HEAD"} and status in {307, 308}:
+                raise adapters.AdapterError(
+                    "FETCH_FAILED",
+                    "refusing to forward a request body to another origin after a 307/308 redirect",
+                )
+            if cross_origin:
+                # 跨源后不再转发调用方给的自定义凭据。
+                headers = None
+                cookies = None
+            # 初始查询串只属于第一跳；后续 URL 自己带查询串。
+            kwargs.pop("params", None)
+            if status in {301, 302, 303} and current_method.upper() not in {"GET", "HEAD"}:
+                current_method = "GET"
+                for key in ("data", "json", "content", "files"):
+                    kwargs.pop(key, None)
+                if headers is not None:
+                    headers = {key: value for key, value in headers.items() if key.lower() != "content-type"}
+            history.append(response)
+            current_url = next_url
+            continue
+        if history:
+            response.history = history
+        return response
+    return None  # pragma: no cover —— 循环每一支都 return/raise
 
 
 def _session_config(manager: Any, url: str) -> None:
-    """给爬虫换一份安全重定向 + 部署代理的静态会话。"""
+    """给爬虫换一份逐跳复核/钉扎 + 部署代理的静态会话。"""
+    from scrapling.engines.static import _ASyncSessionLogic
     from scrapling.fetchers import FetcherSession
+
+    class _PinnedAsyncSession(_ASyncSessionLogic):
+        """把每个请求交给逐跳复核函数；不改上游 Spider 的调用面。"""
+
+        async def _make_request(self, method: str, stealth: Any = None, **kwargs: Any) -> Any:
+            return await _pinned_async_request(super()._make_request, method, stealth, **kwargs)
+
+    class _PinnedFetcherSession(FetcherSession):
+        """返回一个带逐跳复核的同步接口替身；生命周期仍由 FetcherSession 管。"""
+
+        async def __aenter__(self) -> Any:
+            if self._client is not None:
+                raise RuntimeError("This FetcherSession instance already has an active asynchronous session.")
+            config = {
+                key.removeprefix("_default_"): getattr(self, key)
+                for key in FetcherSession.__slots__
+                if key.startswith("_default_")
+            }
+            config["stealthy_headers"] = self._stealth
+            config["selector_config"] = self.selector_config
+            config["proxy_rotator"] = self._proxy_rotator
+            self._client = _PinnedAsyncSession(**config)
+            try:
+                result = await cast(Any, self._client).__aenter__()
+            except Exception:
+                self._client = None
+                raise
+            self._is_alive = True
+            return result
 
     session_kwargs: dict[str, Any] = {"follow_redirects": "safe"}
     proxies = proxies_for(url)
     if proxies is not None:
         session_kwargs["proxies"] = proxies
-    manager.add("default", FetcherSession(**session_kwargs))
+    manager.add("default", _PinnedFetcherSession(**session_kwargs))
 
 
 def _make_spider(
@@ -301,7 +723,8 @@ def _make_spider(
     限速、并发、抓取顺序）同理，它们也是 Spider 的类属性。
 
     :param url: 起始 URL
-    :param limit: 最多爬多少页
+    :param limit: 最多爬多少页（ContentSpider 的口径是「已转换的页」；达到上限时
+        这里会强制 pause，但已经排进并发队列的请求仍可能完成，见上游 ContentSpider 文档）
     :param crawl_id: 爬虫 id，用于日志
     :param state: 结果槽；爬完写进它
     :param domains: 起始域集合，链接发现与收页复核共用同一份
@@ -359,13 +782,7 @@ def _make_spider(
 
             :param manager: SessionManager
             """
-            from scrapling.fetchers import FetcherSession
-
-            session_kwargs: dict[str, Any] = {"follow_redirects": "safe"}
-            proxies = proxies_for(url)
-            if proxies is not None:
-                session_kwargs["proxies"] = proxies
-            manager.add("default", FetcherSession(**session_kwargs))
+            _session_config(manager, url)
 
         async def on_scraped_item(self, item: dict[str, Any]) -> dict[str, Any] | None:
             """收一页并报进度。
@@ -455,15 +872,32 @@ def _make_sitemap_spider(
             ]
 
         def configure_sessions(self, manager: Any) -> None:
-            _session_config(manager, url)
+            # 代理必须按真正要打的 sitemap URL 选，不能按起点 url：两处不同主机时
+            # 选出来的代理会与出站目标错配。
+            _session_config(manager, options["sitemap_url"])
 
         async def _parse_sitemap(self, response: Any) -> Any:
             """把 SitemapSpider 的发现期请求也收进 maxPages 上限。
 
             判两类请求：回调仍是 ``_parse_sitemap`` 的是子 sitemap 文档，其余是要抓的页面
             URL；两类各自按 ``limit`` 封顶，超出的不再发出，并给作业结果留一条 notice。
+
+            站外请求必须在**消耗额度之前**丢掉：否则一条 ``evil.example`` 会把本地合法
+            URL 的额度吃掉，``maxPages=1`` 时一个合法页面都不会被请求。
             """
             async for request in super()._parse_sitemap(response):
+                request_url = str(getattr(request, "url", ""))
+                if not _within_allowed_domains(
+                    request_url,
+                    domains,
+                    scheme=state.get("source_scheme"),
+                    port=state.get("source_port"),
+                ):
+                    _cap_discovery()
+                    continue
+                if not url_allowed(request_url)[0]:
+                    _cap_discovery()
+                    continue
                 is_child_sitemap = getattr(request, "callback", None) == self._parse_sitemap
                 key = "sitemaps" if is_child_sitemap else "urls"
                 if discovery[key] >= limit:
@@ -535,12 +969,57 @@ def _make_shopify_spider(
         robots_txt_obey = policy["obey_robots"]
         download_delay = policy["delay_seconds"]
         concurrent_requests = policy["concurrency"]
+        crawl_strategy = policy["strategy"]
         autothrottle_enabled = policy["autothrottle"]
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            # maxPages 在 shopify 上必须按「真正发出的 HTTP 请求」计数。上游模板按变体行
+            # yield，没有 variants 的店铺一行都不出，行数上限永远不会触发；集合分页会
+            # 一直请求下去。这个计数在 start_requests / parse / parse_collection 三处
+            # 共同收口，初始 collections.json 也算一页请求。
+            self._request_slots = 0
+            self._request_lock = threading.Lock()
+
+        def _admit_request(self) -> bool:
+            """取得一次请求额度；用尽时留下可读 notice。"""
+            with self._request_lock:
+                if self._request_slots >= limit:
+                    self._note(
+                        f"shopify request budget reached at maxPages={limit}: "
+                        f"stopped before issuing more collection/product pages"
+                    )
+                    return False
+                self._request_slots += 1
+                return True
 
         def configure_sessions(self, manager: Any) -> None:
             # 代理判定跟着**真正要打的主机**走：shopify 的 collections/products 是用
             # sitemapUrl（或 url）的 netloc 拼出来的，与 url 可能不是同一台。
             _session_config(manager, source)
+
+        async def start_requests(self) -> Any:
+            async for request in super().start_requests():
+                if self._admit_request():
+                    yield request
+
+        async def parse(self, response: Any) -> Any:
+            notice = self._not_a_store(response, "collections")
+            if notice is not None:
+                self._note(notice)
+                return
+            async for item in super().parse(response):
+                if isinstance(item, dict) or (item is not None and self._admit_request()):
+                    yield item
+
+        async def parse_collection(self, response: Any) -> Any:
+            notice = self._not_a_store(response, "products")
+            if notice is not None:
+                self._note(notice)
+                return
+            async for item in super().parse_collection(response):
+                if isinstance(item, dict) or (item is not None and self._admit_request()):
+                    yield item
 
         def _not_a_store(self, response: Any, expected: str) -> str | None:
             """判断这次响应是不是「不是 Shopify 店铺」；是则回一条人读的原因。
@@ -575,28 +1054,8 @@ def _make_shopify_spider(
             if not state.get("notice"):
                 state["notice"] = notice
 
-        async def parse(self, response: Any) -> Any:
-            notice = self._not_a_store(response, "collections")
-            if notice is not None:
-                self._note(notice)
-                return
-            async for item in super().parse(response):
-                yield item
-
-        async def parse_collection(self, response: Any) -> Any:
-            notice = self._not_a_store(response, "products")
-            if notice is not None:
-                self._note(notice)
-                return
-            async for item in super().parse_collection(response):
-                yield item
-
         async def on_scraped_item(self, item: dict[str, Any]) -> dict[str, Any] | None:
             _collect_row(item, state=state, limit=limit, crawl_id=crawl_id, pause=self.pause)
-            if len(state["rows"]) >= limit:
-                # 集合分页对真店是有限的，但没有上限的目录会让作业一直跑下去；到量就叫停。
-                with suppress(RuntimeError):
-                    self.pause()  # type: ignore[no-untyped-call]  # 上游 Spider.pause 没有类型注解
             return None
 
     return Collector(crawldir=policy["checkpoint_dir"] or None)
@@ -618,6 +1077,16 @@ def _make_feed_spider(
     fields = options["fields"]
     iter_tag = options["itertag"]
     base = CSVFeedSpider if feed_type == "csv" else XMLFeedSpider
+    # 上游 feed 模板在 parse() 里一次性遍历整份文档，on_scraped_item 是在 yield 之后
+    # 才被引擎消费的：只在 on_scraped_item 里到量 pause 时，parse_row 已经被调用完
+    # 10 次（maxItems=2 也一样）。这条计数放在解析循环的入口，cap 的是「实际解析多少条」。
+    emitted = {"n": 0}
+
+    def _admit_item() -> bool:
+        if emitted["n"] >= limit:
+            return False
+        emitted["n"] += 1
+        return True
 
     class Collector(base):  # type: ignore[misc, valid-type]
         name = f"scrapling-{crawl_id}"
@@ -632,12 +1101,29 @@ def _make_feed_spider(
         autothrottle_enabled = policy["autothrottle"]
 
         def configure_sessions(self, manager: Any) -> None:
-            _session_config(manager, url)
+            # 代理按真正要打的 feedUrl 选；起点 url 只决定默认值。
+            _session_config(manager, options["feed_url"])
+
+        async def parse(self, response: Any) -> Any:
+            """在解析循环的出口处停，而不是让基类把整份文档遍历完。
+
+            ``parse_row`` / ``parse_node`` 返回空只能让单条不产出；基类的 ``for`` 仍会
+            继续走到文档末尾，``maxItems`` 于是只封「入账」不封「遍历」。这里一拿到
+            limit 条就停掉自身的生成器，基类不再拉到下一行。
+            """
+            async for item in super().parse(response):
+                yield item
+                if emitted["n"] >= limit:
+                    break
 
         async def parse_node(self, response: Any, node: Any) -> Any:
+            if not _admit_item():
+                return
             yield {name: node.findtext(path) for name, path in fields.items()}
 
         async def parse_row(self, response: Any, row: dict[str, Any]) -> Any:
+            if not _admit_item():
+                return
             yield {name: row.get(path) for name, path in fields.items()}
 
         async def on_scraped_item(self, item: dict[str, Any]) -> dict[str, Any] | None:
@@ -664,7 +1150,85 @@ def _shopify_sitemap_arg(mode: str, value: Any) -> Any:
     return value
 
 
-def crawl_run(args: dict[str, Any]) -> dict[str, Any]:
+def _owner_arg(args: dict[str, Any]) -> str:
+    """读取可选的 crawl owner，非法值在查表之前就拒。
+
+    owner 是 Host 每次 run 生成的随机串，用来把 ``crawl.status`` / ``crawl.stop``
+    限定在同一会话。旧直接调用不带 owner，保持兼容；带了就必须是非空短字符串。
+    """
+    from adapters import AdapterError
+
+    owner = args.get("owner")
+    if owner is None:
+        return ""
+    if not isinstance(owner, str) or not owner or len(owner) > 256:
+        raise AdapterError("BAD_ARGS", "owner must be a non-empty string of at most 256 characters")
+    return owner
+
+
+def _validate_mode_options(
+    mode: str,
+    sitemap_url: Any,
+    sitemap_follow: Any,
+    feed_url: Any,
+    feed_type: Any,
+    itertag: Any,
+    fields: Any,
+) -> None:
+    """校验 sitemap / feed 模式专属参数；content / shopify 无专属参数。"""
+    from adapters import AdapterError
+
+    if mode == "sitemap":
+        if not isinstance(sitemap_url, str) or not sitemap_url:
+            raise AdapterError("BAD_ARGS", "sitemap mode requires sitemapUrl")
+        if sitemap_follow is not None:
+            if not isinstance(sitemap_follow, str):
+                raise AdapterError("BAD_ARGS", "sitemapFollow must be a string or null")
+            if len(sitemap_follow) > MAX_CRAWL_PATTERN_CHARS:
+                raise AdapterError(
+                    "BAD_ARGS",
+                    f"sitemapFollow must be at most {MAX_CRAWL_PATTERN_CHARS} characters",
+                )
+            try:
+                re.compile(sitemap_follow)
+            except re.error as error:
+                raise AdapterError("BAD_ARGS", f"invalid sitemapFollow: {error}") from error
+    elif mode == "feed":
+        if not isinstance(feed_url, str) or not feed_url:
+            raise AdapterError("BAD_ARGS", "feed mode requires feedUrl")
+        if feed_type not in ("xml", "csv"):
+            raise AdapterError("BAD_ARGS", "feedType must be 'xml' or 'csv'")
+        if not isinstance(itertag, str) or not itertag:
+            raise AdapterError("BAD_ARGS", "itertag must be a non-empty string")
+        if (
+            not isinstance(fields, dict)
+            or not fields
+            or any(
+                not isinstance(key, str) or not key or not isinstance(value, str) or not value
+                for key, value in fields.items()
+            )
+        ):
+            raise AdapterError("BAD_ARGS", "fields must be a non-empty {output: path} mapping of non-empty strings")
+
+
+def _discard_crawl(crawl_id: str, thread: Any = None) -> None:
+    """把一条还没成功交付的爬虫从登记表里收掉，并尽力让已启动的线程退出。
+
+    取消可能落在「占位已登记」到「crawl_run 返回 crawlId」之间的任何位置。宿主管不到
+    没有返回的 id，所以这一条路径必须由 Python 自己把 thread 停掉、把登记摘掉；否则
+    它会一直占着 MAX_CONCURRENT_CRAWLS 名额，直到进程退出或 deadline 到点。
+    """
+    with _CRAWL_LOCK:
+        entry = _CRAWLS.get(crawl_id)
+    if entry is not None:
+        _request_stop(entry, reason="user")
+    if thread is not None and thread.ident is not None:
+        thread.join(0.05)
+    with _CRAWL_LOCK:
+        _CRAWLS.pop(crawl_id, None)
+
+
+def crawl_run(args: dict[str, Any]) -> dict[str, Any]:  # noqa: C901 —— 启动窗口与清理顺序必须在一处读
     """起一个后台爬虫，立刻返回 crawl id。
 
     :param args: 协议参数
@@ -679,6 +1243,7 @@ def crawl_run(args: dict[str, Any]) -> dict[str, Any]:
         _url,
     )
 
+    raise_if_cancelled()
     url = _url(args)
     max_pages = _positive_int(args.get("maxPages"), "maxPages", 20)
     max_content_chars = _positive_int(args.get("maxContentChars"), "maxContentChars", DEFAULT_MAX_CONTENT_CHARS)
@@ -695,35 +1260,14 @@ def crawl_run(args: dict[str, Any]) -> dict[str, Any]:
     mode = args.get("mode", "content")
     if mode not in ("content", "sitemap", "feed", "shopify"):
         raise AdapterError("BAD_ARGS", f"mode must be content, sitemap, feed or shopify, got {mode!r}")
+    owner = _owner_arg(args)
     sitemap_url = args.get("sitemapUrl")
     sitemap_follow = args.get("sitemapFollow")
     feed_url = args.get("feedUrl")
     feed_type = args.get("feedType")
     itertag = args.get("itertag", "item")
     fields = args.get("fields")
-    if mode == "sitemap":
-        if not isinstance(sitemap_url, str) or not sitemap_url:
-            raise AdapterError("BAD_ARGS", "sitemap mode requires sitemapUrl")
-        if sitemap_follow is not None:
-            if not isinstance(sitemap_follow, str):
-                raise AdapterError("BAD_ARGS", "sitemapFollow must be a string or null")
-            try:
-                re.compile(sitemap_follow)
-            except re.error as error:
-                raise AdapterError("BAD_ARGS", f"invalid sitemapFollow: {error}") from error
-    if mode == "feed":
-        if not isinstance(feed_url, str) or not feed_url:
-            raise AdapterError("BAD_ARGS", "feed mode requires feedUrl")
-        if feed_type not in ("xml", "csv"):
-            raise AdapterError("BAD_ARGS", "feedType must be 'xml' or 'csv'")
-        if not isinstance(itertag, str) or not itertag:
-            raise AdapterError("BAD_ARGS", "itertag must be a non-empty string")
-        if (
-            not isinstance(fields, dict)
-            or not fields
-            or any(not isinstance(key, str) or not isinstance(value, str) for key, value in fields.items())
-        ):
-            raise AdapterError("BAD_ARGS", "fields must be a non-empty {output: path} mapping of strings")
+    _validate_mode_options(mode, sitemap_url, sitemap_follow, feed_url, feed_type, itertag, fields)
     sitemap_url = _shopify_sitemap_arg(mode, sitemap_url)
     policy = _crawl_policy(args)
     crawl_id = uuid.uuid4().hex[:12]
@@ -738,18 +1282,27 @@ def crawl_run(args: dict[str, Any]) -> dict[str, Any]:
         "budget_ms": budget_ms,
         "deadline": time.monotonic() + budget_ms / 1000,
         "notice": "",
+        "stop_requested": False,
+        "stop_reason": "",
+        "expired": False,
+        "finished": False,
+        "deadline_timer": None,
+        "owner": owner,
     }
     # shopify 模式真正抓的主机可以来自 sitemapUrl：_make_shopify_spider 用它的 netloc 拼
     # collections/products 两个 URL。而站内判定用的是 allowed_domains —— 两处取不同来源时
     # spider 发出的每个请求都会被判成站外，一页都收不到。所以主机以真正要打的那一个为准。
     domain_source = _domain_source_of(mode, url, sitemap_url, feed_url)
     domains = _allowed_domains(domain_source)
+    state["source_scheme"] = _source_scheme(domain_source)
+    state["source_port"] = _source_port(domain_source)
+    state["last_read"] = time.monotonic()
 
     # Host 闸门判的是这条 URL，但协议层不该假设调用方一定判过：这道复核与浏览器路径上
     # 的 guard.url_allowed 是同一个实现，因此两侧同解。
     allowed, reason = url_allowed(url)
     if not allowed:
-        raise AdapterError("URL_BLOCKED", f"{url}: {reason}")
+        raise AdapterError("URL_BLOCKED", f"{redact_url_secrets(url)}: {reason}")
     # sitemap / shopify 的 sitemapUrl、feed 的 feedUrl 都是 spider 会真去请求的地址，
     # 每一个都要在这里复判：只判起点的 url 等于给 sitemapUrl 留了一条不过闸的门。
     for target in (
@@ -760,16 +1313,20 @@ def crawl_run(args: dict[str, Any]) -> dict[str, Any]:
             continue
         allowed, reason = url_allowed(target)
         if not allowed:
-            raise AdapterError("URL_BLOCKED", f"{target}: {reason}")
+            raise AdapterError("URL_BLOCKED", f"{redact_url_secrets(target)}: {reason}")
 
     with _CRAWL_LOCK:
-        _evict_finished_crawls()
+        if _CLOSING.is_set():
+            raise AdapterError("CRAWL_BUSY", "sidecar is shutting down; new crawls are not accepted")
         running = [entry for entry in _CRAWLS.values() if _is_running(entry)]
         if len(running) >= MAX_CONCURRENT_CRAWLS:
             raise AdapterError(
                 "CRAWL_BUSY",
                 f"already {len(running)} crawls running; the limit is {MAX_CONCURRENT_CRAWLS}",
             )
+        # 淘汰只在「这次 run 已被接受」之后做：一次因 CRAWL_BUSY 被拒绝的调用不应该
+        # 顺手删掉别人正在分页读取的已完成任务。
+        _evict_finished_crawls()
         # 先占位再回去造 Spider。占位条目的 thread 是 None，_is_running 把它算作在跑 ——
         # 名额要在造 spider 的那几百毫秒里一直占着，否则并发调用会各自数到「还没满」。
         # stop_requested 也在占位时就位：那期间到来的叫停不能丢。
@@ -779,6 +1336,29 @@ def crawl_run(args: dict[str, Any]) -> dict[str, Any]:
             "state": state,
             "stop_requested": False,
         }
+
+    def cancel_crawl() -> None:
+        """取消回调：异步叫停占位条目；条目已成功收尾时不再改它的状态。"""
+
+        def stop() -> None:
+            with _CRAWL_LOCK:
+                entry = _CRAWLS.get(crawl_id)
+            if entry is not None and entry["state"].get("finished") is not True:
+                _request_stop(entry, reason="user")
+
+        _CANCEL_THREAD_FACTORY(target=stop, daemon=True, name=f"crawl-cancel-{crawl_id}").start()
+
+    token = current_token()
+    if token is not None:
+        token.on_cancel(cancel_crawl)
+    # 登记占位与登记回调之间仍有一小段窗口：如果取消恰好在里面落下，on_cancel
+    # 会立刻执行上面的回调；这里再查一次，把「占位已登记但还没造 spider」的路径
+    # 收干净，别让后面继续启动。
+    try:
+        raise_if_cancelled()
+    except RequestCancelled:
+        _discard_crawl(crawl_id)
+        raise
 
     try:
         if mode == "sitemap":
@@ -838,6 +1418,9 @@ def crawl_run(args: dict[str, Any]) -> dict[str, Any]:
                     "exclude_patterns": exclude_patterns,
                 },
             )
+    except RequestCancelled:
+        _discard_crawl(crawl_id)
+        raise
     except Exception as error:
         with _CRAWL_LOCK:
             _CRAWLS.pop(crawl_id, None)
@@ -845,18 +1428,45 @@ def crawl_run(args: dict[str, Any]) -> dict[str, Any]:
             raise
         raise AdapterError("CRAWL_SETUP_FAILED", f"{type(error).__name__}: {error}") from error
 
+    # spider 构造期间可能已经收到取消；此时还没建 thread、也没发 crawlStarted。
+    # 在把任何可运行对象交出去之前收掉占位，避免刷新出的蜘蛛线程无人可叫。
+    try:
+        raise_if_cancelled()
+    except RequestCancelled:
+        _discard_crawl(crawl_id)
+        raise
+
     def worker() -> None:
         """后台线程体：跑爬虫并把异常收进 state，不让它悄悄消失。"""
         with _CRAWL_LOCK:
-            if _CRAWLS.get(crawl_id, {}).get("stop_requested") is True:
-                # 线程还没跑就被叫停了（crawl_stop 在 spider 登记之前到）：一页都不抓。
+            entry = _CRAWLS.get(crawl_id)
+            # 关机清表后登记项可能已经不在了：这时一页都不抓。`entry` 缺失不是
+            # 「没被叫停」，不能像旧代码那样用空字典的 .get 默认值继续跑。
+            if entry is None or entry.get("stop_requested") is True or state.get("stop_requested") is True:
+                state["finished"] = True
+                timer = state.get("deadline_timer")
+                if timer is not None:
+                    timer.cancel()
                 return
         try:
             result = spider.start()
-            state["stats"] = _stats_projection(result.stats)
+            with _CRAWL_LOCK:
+                state["stats"] = _stats_projection(
+                    result.stats,
+                    len(state["pages"]) + len(state["rows"]),
+                )
+                state["finished"] = True
+                timer = state.get("deadline_timer")
+                if timer is not None:
+                    timer.cancel()
         except Exception as error:  # noqa: BLE001
-            state["error"] = f"{type(error).__name__}: {error}"
-            _emit_event("crawlError", crawlId=crawl_id, text=str(error))
+            with _CRAWL_LOCK:
+                state["error"] = f"{type(error).__name__}: {error}"
+                state["finished"] = True
+                timer = state.get("deadline_timer")
+                if timer is not None:
+                    timer.cancel()
+            _emit_event("crawlError", crawlId=crawl_id, text=redact_urls_in_text(str(error)))
 
     thread = threading.Thread(target=worker, daemon=True, name=f"crawl-{crawl_id}")
     with _CRAWL_LOCK:
@@ -867,7 +1477,15 @@ def crawl_run(args: dict[str, Any]) -> dict[str, Any]:
     # 之前就先推了 progress，宿主侧「第一条是 crawlStarted」的读法于是变成随缘；二是万一这一帧
     # 发不出去（stdout 断了、序列化炸了），异常抛给调用方时蜘蛛已经在跑 —— 调用方拿不到
     # crawlId，就叫不停它，那个名额要一直占到进程退出。撤占位与重抛在 _announce_crawl_started 里。
-    _announce_crawl_started(crawl_id, f"crawling {url} in {mode} mode (max {max_pages} items)")
+    try:
+        raise_if_cancelled()
+    except RequestCancelled:
+        _discard_crawl(crawl_id)
+        raise
+    _announce_crawl_started(
+        crawl_id,
+        f"crawling {redact_url_secrets(url)} in {mode} mode (max {max_pages} items)",
+    )
     try:
         thread.start()
     except RuntimeError:
@@ -875,6 +1493,36 @@ def crawl_run(args: dict[str, Any]) -> dict[str, Any]:
         with _CRAWL_LOCK:
             _CRAWLS.pop(crawl_id, None)
         raise
+    try:
+        raise_if_cancelled()
+    except RequestCancelled:
+        # 线程已经起来，但 crawlId 还没返回给宿主：这是最后一个无人可叫的窗口，
+        # 由 Python 自己叫停并摘登记。worker 起手会看 stop_requested 直接收尾。
+        _discard_crawl(crawl_id, thread)
+        raise
+
+    # 截止不能只靠收页回调里的检查：一页都没回来时回调根本没机会跑，maxDurationMs 对
+    # 「连不上/永远等」的任务等于没生效。Timer 是独立的强制停通道；它和回调里的检查
+    # 共用 state 的 stop_requested/deadline，先到者落笔，后到者看到标记就退。
+    def expire() -> None:
+        with _CRAWL_LOCK:
+            entry = _CRAWLS.get(crawl_id)
+            if entry is None or state.get("finished") is True:
+                return
+        _mark_expired(state, crawl_id, url, spider.pause)
+
+    timer = threading.Timer(budget_ms / 1000.0, expire)
+    timer.daemon = True
+    # 快爬虫可能在 Timer 构造完之前就结束：先登记再复查 finished，避免给一个已经
+    # 完成的爬虫留一个睡满整个预算（默认 30 分钟）的 Timer。worker 之后那次 cancel
+    # 即使早于 timer.start()，cancel 过的 Timer 再 start() 也不会执行回调。
+    with _CRAWL_LOCK:
+        state["deadline_timer"] = timer
+        finished = state.get("finished") is True
+    if finished:
+        timer.cancel()
+    else:
+        timer.start()
     return {"crawlId": crawl_id}
 
 
@@ -916,14 +1564,24 @@ def _is_running(entry: dict[str, Any]) -> bool:
 
 
 def _evict_finished_crawls() -> None:
-    """把已结束且超出留存量上限的爬虫条目从登记表里淘汰。
+    """把已结束且长时间没人读的爬虫条目从登记表里淘汰。
 
     爬虫跑在 daemon 线程里，没法优雅中断；但**跑完的**条目只是一份没人再读的历史，
-    留久了就是纯内存占用。按插入顺序从最旧的开始丢。构造中的条目不算已结束。
+    留久了就是纯内存占用。按插入顺序从最旧的开始丢。
+
+    不能按「总条目数」硬淘汰：crawl.status 是分页读的，读者刚读完第一页、准备用
+    ``since`` 继续时，另一次 crawl.run 把条目淘汰掉，下一页就只剩 NO_SUCH_CRAWL。
+    这里只淘汰 ``last_read`` 已经超过 ``EVICT_IDLE_SECONDS`` 的条目；都还在读时宁可
+    暂时超过 MAX_REMEMBERED_CRAWLS，也不把分页读到一半的任务抽走。
 
     :func:`_evict_finished_crawls` 只在 :func:`crawl_run` 持锁时被调用。
     """
-    finished = [key for key, entry in _CRAWLS.items() if not _is_running(entry)]
+    now = time.monotonic()
+    finished = [
+        key
+        for key, entry in _CRAWLS.items()
+        if not _is_running(entry) and now - float(entry["state"].get("last_read", 0.0)) > EVICT_IDLE_SECONDS
+    ]
     overflow = len(_CRAWLS) - MAX_REMEMBERED_CRAWLS
     for key in finished[: max(0, overflow)]:
         del _CRAWLS[key]
@@ -964,6 +1622,22 @@ def _domain_source_of(
     return url
 
 
+def _assert_crawl_owner(state: dict[str, Any], crawl_id: str, args: dict[str, Any]) -> None:
+    """带 owner 的登记必须由同一 owner 读取/叫停。
+
+    没带 owner 的登记是直接起 sidecar 的旧路径（测试/本地脚本），保持兼容；Host 每次
+    crawl.run 都带一个新生成的 owner，于是同一 sidecar 里的另一条会话即使猜到 12 位
+    crawlId，也读不到也停不了。失败统一回 NO_SUCH_CRAWL，不泄露「这个 id 存在但你没权」。
+    """
+    from adapters import AdapterError
+
+    expected = state.get("owner")
+    if not expected:
+        return
+    if args.get("owner") != expected:
+        raise AdapterError("NO_SUCH_CRAWL", f"no such crawl: {crawl_id}")
+
+
 def crawl_status(args: dict[str, Any]) -> dict[str, Any]:
     """查一个爬虫的状态与已收结果。
 
@@ -981,124 +1655,287 @@ def crawl_status(args: dict[str, Any]) -> dict[str, Any]:
     since = args.get("since", 0)
     if not isinstance(since, int) or isinstance(since, bool) or since < 0:
         raise AdapterError("BAD_ARGS", "since must be a non-negative integer")
+    # owner 先于 crawlId 查表校验：否则「id 不存在」会让 owner 这条读取在探针里
+    # 时有时无，也让一个畸形 owner 只有等到 id 存在时才被拒。
+    _owner_arg(args)
     entry = _get_crawl(args.get("crawlId"))
     state: dict[str, Any] = entry["state"]
-    # pages 是 spider 线程边跑边 append 的活列表，而回包要经 json.dumps 序列化。
-    # 进锁里取一段：一边序列化一边追加，结果要么漏一页要么撞上 RuntimeError。
+    _assert_crawl_owner(state, entry["crawl_id"], args)
+    # pages/rows 是 spider 线程边跑边 append 的活列表；append 与 finished 标记都在同一把
+    # _CRAWL_LOCK 下完成。这样最后一个 append 与「线程已结束」的读数不会交错：
+    # 看到 running=False 时，快照一定已经包含退出前 append 的那一页。
     with _CRAWL_LOCK:
         feed_rows = state.get("mode") in ("feed", "shopify")
-        # 锁内只取稳定快照：序列化计量与截断是纯 CPU 工作，放进全局锁会把所有
-        # worker 的 crawl.run / stop / close_all_crawls 串行化到回包速度上。
         source = list(state["rows"] if feed_rows else state["pages"])
-        running = _is_running(entry)
+        running = state.get("finished") is not True and _is_running(entry)
+        # 读者刚刚来过：淘汰冷静期从这里重新计时，分页读到一半不会被另一条 crawl.run 抽走。
+        state["last_read"] = time.monotonic()
+        error = state["error"]
+        notice = state.get("notice", "")
+        expired = state.get("expired") is True
+        stopped = state.get("stop_requested") is True
+        stats = state.get("stats")
     total = len(source)
-    taken, more = _take_pages(source, since)
+    # 给 RPC 外壳与 notice/error/stats 预留余量；_fit_status 还会按最终对象再兜一次。
+    taken, more = _take_pages(
+        source,
+        since,
+        budget=max(1, MAX_STATUS_BYTES - STATUS_ENVELOPE_RESERVE),
+    )
     pages = [] if feed_rows else taken
     rows = taken if feed_rows else []
-    return {
+    status = {
         "crawlId": entry["crawl_id"],
         "mode": state.get("mode", "content"),
         # thread 为 None 表示 spider 还在构造中：没跑起来，但也没结束。
         "running": running,
         "pages": pages,
-        "rows": rows,
+        "rows": redact_url_fields(rows),
         "total": total,
         "more": more,
-        "error": state["error"],
+        "error": redact_urls_in_text(error),
         # 作业自己知道的可读原因（sitemap 发现期被截断、shopify 源不是店铺 JSON 等）：
         # 缺了它，「0 条结果」与「站点不是那个形态」在模型眼里长得一样。
-        "notice": state.get("notice", ""),
+        "notice": redact_urls_in_text(notice),
         # 截止到点而停的爬虫带这个标记：模型能看出「为什么比 maxPages 少」。
-        "expired": state.get("expired") is True,
+        "expired": expired,
+        # 用户主动 stop / 关机不是 expired；单独给出 stopped，避免把两种原因混成一种。
+        "stopped": stopped,
         # 只有 spider.start() 返回之后才完整；运行中为 null，不把「还没量到」报成 0。
-        "stats": state.get("stats"),
+        "stats": stats,
     }
+    return _fit_status(status)
+
+
+def _measure_json(value: Any) -> tuple[int, int]:
+    """返回 JSON 文本的 (UTF-16 代码单元数, UTF-8 字节数)。
+
+    Host 的切帧上限按 JS 字符串 ``length`` 计（UTF-16 代码单元），bridge 的协议上限按
+    UTF-8 字节计；两个单位都必须量，不能只拿 ``len(text)`` 代替 —— 一个 emoji 在 Python
+    里是 1 个码点，在 Host 眼里是 2 个代码单元；NUL 控制字符又会被 JSON 扩成 ``\\u0000``
+    六个字符。
+    """
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    units = len(text.encode("utf-16-le", "surrogatepass")) // 2
+    return units, len(text.encode("utf-8", "surrogatepass"))
+
+
+def _fits_json(value: Any, budget: int) -> bool:
+    """字符与字节都不超过 ``budget``。"""
+    chars, size = _measure_json(value)
+    return chars <= budget and size <= budget
+
+
+def _longest_string_path(
+    value: Any,
+    path: tuple[Any, ...] = (),
+    root: Any = None,
+) -> tuple[Any, ...] | None:
+    """找嵌套结构里最长的一个字符串叶子；行/页都可能带嵌套 JSON。
+
+    ``root`` 用来从根上量长度；只在当前层取值会在嵌套字段上 KeyError。
+    """
+    if root is None:
+        root = value
+    if isinstance(value, str):
+        return path
+    if isinstance(value, dict):
+        best: tuple[Any, ...] | None = None
+        best_len = -1
+        for key, item in value.items():
+            found = _longest_string_path(item, (*path, key), root)
+            if found is not None:
+                length = len(_get_path(root, found))
+                if length > best_len:
+                    best, best_len = found, length
+        return best
+    if isinstance(value, list):
+        best = None
+        best_len = -1
+        for index, item in enumerate(value):
+            found = _longest_string_path(item, (*path, index), root)
+            if found is not None:
+                length = len(_get_path(root, found))
+                if length > best_len:
+                    best, best_len = found, length
+        return best
+    return None
+
+
+def _get_path(value: Any, path: tuple[Any, ...]) -> str:
+    """按路径取字符串；路径只由 _longest_string_path 生成。"""
+    current = value
+    for part in path:
+        current = current[part]
+    return cast(str, current)
+
+
+def _set_path(value: Any, path: tuple[Any, ...], replacement: str) -> None:
+    """按路径替换字符串。"""
+    current = value
+    for part in path[:-1]:
+        current = current[part]
+    current[path[-1]] = replacement
+
+
+def _minimal_page(page: dict[str, Any]) -> dict[str, Any]:
+    """最后兜底：连截断后的字段都装不下时，只留一个可识别的半页。"""
+    url = str(page.get("url", ""))[:256]
+    return {"url": url, "truncated": True}
 
 
 def _shrink_page(page: dict[str, Any], budget: int) -> dict[str, Any]:
-    """把单页压到 ``budget`` 字节以内。
+    """把单页/单行压到 ``budget`` 字符且 ``budget`` 字节以内。
 
-    ``maxContentChars`` 没有上界（部署侧的 ``fetchMaxOutputChars`` 只声明了 ``min(1)``），
-    所以「一页就超过回包预算」是可达的：这时 :func:`_take_pages` 若照原样把它交出去，那一帧
-    会顶过 Host 的 8 MiB 切帧线，整个 sidecar 连同正在跑的会话一起被判成坏帧拆掉。宁可回
-    一页被截断的正文，也不要拆进程。
-
-    截断量按**序列化之后**的剩余空间算：先量出除 markdown 以外的固定开销，再把 markdown
-    砍到剩下的额度。CJK 一个字在 UTF-8 里三字节，所以按字符砍之后还要复查一次字节数，
-    复查不过就继续砍，直到装得下或已砍空。
-
-    :param page: 原始页
-    :param budget: 这一页的字节预算
-    :returns: 压过的新页（不就地改原对象，state 里留全量）
+    先复制再动，state 里保留全量。只反复截断最长的字符串叶子，避免把 title、url 之类
+    的短字段无差别砍掉；``truncated`` 在第一次测量前就加上，不能等截完再覆盖原值。
     """
-    if "markdown" not in page:
-        # feed/shopify 的行没有 markdown：退化成「反复把最长的字符串字段减半」。
-        # 不处理这一类，超大的行仍会顶过 Host 的 8 MiB 切帧线。
-        shrunk = dict(page)
-        while len(json.dumps(shrunk, ensure_ascii=False).encode("utf-8")) > budget:
-            key = max(
-                (name for name, value in shrunk.items() if isinstance(value, str) and value),
-                key=lambda name: len(shrunk[name]),
-                default=None,
-            )
-            if key is None:
-                break
-            shrunk[key] = shrunk[key][: len(shrunk[key]) // 2]
-        return {**shrunk, "truncated": True}
-    overhead = len(json.dumps({**page, "markdown": ""}, ensure_ascii=False).encode("utf-8"))
-    room = max(0, budget - overhead)
-    markdown = str(page.get("markdown", ""))
-    clipped = markdown[:room] + "\n\n[truncated to fit the status frame budget]"
-    while len(clipped.encode("utf-8")) > room and clipped:
-        clipped = clipped[: max(0, len(clipped) - max(1, len(clipped) // 4))]
-    return {**page, "markdown": clipped, "truncated": True}
+    shrunk = copy.deepcopy(page)
+    shrunk["truncated"] = True
+    for _ in range(64):
+        if _fits_json(shrunk, budget):
+            return shrunk
+        path = _longest_string_path(shrunk)
+        if path is None:
+            break
+        current = _get_path(shrunk, path)
+        if len(current) <= 1:
+            _set_path(shrunk, path, "")
+            continue
+        _set_path(shrunk, path, current[: max(0, len(current) // 2)])
+    if "url" in page:
+        return _minimal_page(page)
+    return {"truncated": True}
 
 
-def _take_pages(all_pages: list[dict[str, Any]], since: int) -> tuple[list[dict[str, Any]], bool]:
-    """从 ``since`` 起取一段页，按 :data:`MAX_STATUS_BYTES` 封顶。
+def _take_pages(
+    all_pages: list[dict[str, Any]],
+    since: int,
+    *,
+    budget: int = MAX_STATUS_BYTES,
+) -> tuple[list[dict[str, Any]], bool]:
+    """从 ``since`` 起取一段页，按 ``budget`` 的字符/字节双上限封顶。
 
     回包条数与 ``since`` 的推进是同一件事：调用方按 ``len(pages)`` 推进 ``since``，所以
     这一轮回了哪几页，下一轮就必须从紧接着的下一页开始 —— 回包里的页得是**连续**的一段。
     早先碰到单页超预算就直接 ``return [_shrink_page(...)]``，把已经收下的前几页一起丢掉，
-    而调用方只按回包条数推进一页，于是那些页下一轮被**重复**发出、更后面的页永远轮不到。
+    而调用方只按回包条数推进一页，于是那些页下一轮被重复发出、更后面的页永远轮不到。
 
     现在：已经收下的页一起回，当前这页压到预算内再回；当前页若挤不进本轮余量就留给下一轮
     （下一轮的 ``since`` 正好落在它身上，且那一轮 ``taken`` 为空、只走截断分支），既不重复
     也不永久跳过。
-
-    :param all_pages: 活页表
-    :param since: 已经读走多少页
-    :returns: (这一段的页, 后面还有没有)
     """
     if since >= len(all_pages):
         return [], False
     taken: list[dict[str, Any]] = []
-    spent = 0
+    spent_chars = 0
+    spent_bytes = 0
     for index in range(since, len(all_pages)):
-        size = len(json.dumps(all_pages[index], ensure_ascii=False).encode("utf-8"))
-        if size > MAX_STATUS_BYTES:
-            # 当前页压到预算内，但已经收下的页必须一起回：这一轮回了 k 页，since 就前进
-            # k 页，缺一页就会在下一轮重发它、更后面的页则被跳过。
+        page = all_pages[index]
+        chars, size = _measure_json(page)
+        if chars > budget or size > budget:
             if taken:
                 return taken, True
-            return [_shrink_page(all_pages[index], MAX_STATUS_BYTES)], index + 1 < len(all_pages)
-        if taken and spent + size > MAX_STATUS_BYTES:
+            shrunk = _shrink_page(page, budget)
+            if not _fits_json(shrunk, budget):
+                shrunk = _minimal_page(page) if "url" in page else {"truncated": True}
+            return [shrunk], index + 1 < len(all_pages)
+        if taken and (spent_chars + chars > budget or spent_bytes + size > budget):
             return taken, True
-        taken.append(all_pages[index])
-        spent += size
+        taken.append(page)
+        spent_chars += chars
+        spent_bytes += size
     return taken, False
 
 
-def _request_stop(entry: dict[str, Any]) -> bool:
+def _trim_text(text: str, limit: int = 4096) -> str:
+    """把 notice/error 这类自由文本压到有界；保留截断说明。
+
+    ``limit`` 小到装不下说明时只回前缀，不能把 suffix 本身撑出预算。
+    """
+    if len(text) <= limit:
+        return text
+    suffix = "…[truncated]"
+    if limit <= len(suffix):
+        return text[:limit]
+    return text[: limit - len(suffix)] + suffix
+
+
+def _fit_status(status: dict[str, Any]) -> dict[str, Any]:
+    """把最终 status 回包压到 Host 的字符/字节双上限以内。
+
+    ``_take_pages`` 只预算 pages/rows，不能覆盖 notice/error/stats 与 RPC 外壳；这里按
+    实际 ``{"id","ok","result"}`` 外壳再量一次。真的超了就从尾部丢页并置 ``more``，
+    让调用方用新的 ``since`` 接着取；不把一帧坏帧送给 Host 的切帧器。
+    """
+    result = dict(status)
+    pages_key = "rows" if result.get("mode") in ("feed", "shopify") else "pages"
+    for _ in range(64):
+        chars, size = _measure_json({"id": "0" * 64, "ok": True, "result": result})
+        if chars <= MAX_STATUS_CHARS and size <= MAX_STATUS_BYTES:
+            return result
+        # 先压缩自由文本，再丢数据页。notice/error 通常很小，只有被 URL/异常撑爆时才动。
+        if isinstance(result.get("error"), str) and len(result["error"]) > 4096:
+            result["error"] = _trim_text(result["error"])
+            continue
+        if isinstance(result.get("notice"), str) and len(result["notice"]) > 4096:
+            result["notice"] = _trim_text(result["notice"])
+            continue
+        if is_stats_too_large(result.get("stats")):
+            result["stats"] = {}
+            continue
+        pages = result.get(pages_key)
+        if isinstance(pages, list) and pages:
+            pages.pop()
+            result["more"] = True
+            continue
+        # 已经没有可丢的页，仍超限时只保留协议必需字段。正常路径不会走到这里；
+        # 走到时宁可承认结果被截断，也不把超帧写给 Host。
+        for key in ("notice", "error"):
+            if key in result:
+                result[key] = ""
+        result["stats"] = {}
+        if _fits_json({"id": "0" * 64, "ok": True, "result": result}, MAX_STATUS_BYTES):
+            return result
+        return {
+            "crawlId": result.get("crawlId", ""),
+            "mode": result.get("mode", "content"),
+            "running": False,
+            "pages": [] if pages_key == "pages" else [],
+            "rows": [] if pages_key == "rows" else [],
+            "total": result.get("total", 0),
+            "more": False,
+            "error": "status response exceeded the frame budget",
+            "notice": "",
+            "expired": bool(result.get("expired", False)),
+            "stopped": bool(result.get("stopped", False)),
+            "stats": None,
+        }
+    return result
+
+
+def is_stats_too_large(stats: Any) -> bool:
+    """统计字段本身不应成为超帧来源；超过 64 KiB 时整块丢弃。"""
+    return stats is not None and _measure_json(stats)[1] > 64 * 1024
+
+
+def _request_stop(entry: dict[str, Any], *, reason: str = "user") -> bool:
     """叫停一个登记条目：在跑的让引擎收尾，还没开跑的置标志。
 
+    用户 stop 与关机都要**当拍**生效：只把 ``deadline`` 提前，正在等的一个慢请求仍会
+    跑完，而且收页回调看到截止只会写 ``expired``——用户主动停止会被误报成预算到期。
+    这里先写一份明确的 stop_reason，再走两次 ``pause()``（第二次是引擎的强制取消）。
+
     :param entry: 登记条目
+    :param reason: user / shutdown / deadline
     :returns: 是否真有一只蜘蛛在跑（因而被叫停）
     """
     state: dict[str, Any] = entry["state"]
-    # 截止提前到「现在」：构造中的蜘蛛、刚起线程还没抓到页的蜘蛛，都在收到第一页时停。
-    state["deadline"] = time.monotonic()
     with _CRAWL_LOCK:
+        # 截止提前到「现在」：构造中的蜘蛛、刚起线程还没抓到页的蜘蛛，都在收到第一页时停。
+        state["deadline"] = time.monotonic()
+        state["stop_requested"] = True
+        state["stop_reason"] = reason
         spider = entry.get("spider")
         worker = entry.get("thread")
         # 线程对象已登记但还没 start()（ident 为 None）也算「还没跑起来」：这段窗口里
@@ -1109,8 +1946,7 @@ def _request_stop(entry: dict[str, Any]) -> bool:
         else:
             running = _is_running(entry)
     if spider is not None and running:
-        with suppress(RuntimeError):
-            spider.pause()
+        _pause_spider(spider.pause, force=True)
         return True
     return False
 
@@ -1126,34 +1962,49 @@ def crawl_stop(args: dict[str, Any]) -> dict[str, Any]:
     :returns: {crawlId, stopping}
     :raises adapters.AdapterError: id 缺失或不存在
     """
+    _owner_arg(args)
     entry = _get_crawl(args.get("crawlId"))
+    _assert_crawl_owner(entry["state"], entry["crawl_id"], args)
     return {"crawlId": entry["crawl_id"], "stopping": _request_stop(entry)}
 
 
-def close_all_crawls() -> None:
+def close_all_crawls(timeout: float | None = None) -> None:
     """叫停全部爬虫，有界地等线程退出，再清登记表。
 
-    sidecar 的两条收尾路径都走这里。等是**有界**的：宿主的优雅关闭只有 ``sidecarGraceMs``
-    那么久（默认 5s），拖过它只会换来一次强杀，反而更看不清是谁停的。等不到的那几只记一行
+    sidecar 的各条收尾路径都走这里。等是**有界**的：bridge 会按宿主 ``sidecarGraceMs``
+    给这一路分配一个不超过总预算的值，拖过它只会换来一次强杀，反而更看不清是谁停的。
+    直接调用时用 ``SHUTDOWN_JOIN_SECONDS``（2s）这个保守默认。等不到的那几只记一行
     stderr —— stdout 是与 Host 的协议通道，那里不能写。
+
+    :param timeout - 最长等待秒数；None 用 ``SHUTDOWN_JOIN_SECONDS``，负数按 0 处理
     """
     with _CRAWL_LOCK:
+        _CLOSING.set()
         entries = list(_CRAWLS.values())
     threads: list[Any] = []
-    for entry in entries:
-        _request_stop(entry)
-        worker = entry.get("thread")
-        if worker is not None:
-            threads.append(worker)
-    deadline = time.monotonic() + SHUTDOWN_JOIN_SECONDS
-    for worker in threads:
-        # 还没 start() 的线程 join 会抛 RuntimeError；那一段窗口里本来就没有可等的东西。
-        with suppress(RuntimeError):
-            worker.join(timeout=max(0.0, deadline - time.monotonic()))
-    stuck = sum(1 for worker in threads if worker.is_alive())
-    if stuck:
-        print(f"[crawl] {stuck} spider thread(s) still running at shutdown", file=sys.stderr)
-    _CRAWLS.clear()
+    try:
+        for entry in entries:
+            _request_stop(entry, reason="shutdown")
+            timer = entry["state"].get("deadline_timer")
+            if timer is not None:
+                timer.cancel()
+            worker = entry.get("thread")
+            if worker is not None:
+                threads.append(worker)
+        wait = SHUTDOWN_JOIN_SECONDS if timeout is None else timeout
+        deadline = time.monotonic() + max(0.0, wait)
+        for worker in threads:
+            # 还没 start() 的线程 join 会抛 RuntimeError；那一段窗口里本来就没有可等的东西。
+            with suppress(RuntimeError):
+                worker.join(timeout=max(0.0, deadline - time.monotonic()))
+        stuck = sum(1 for worker in threads if worker.is_alive())
+        if stuck:
+            print(f"[crawl] {stuck} spider thread(s) still running at shutdown", file=sys.stderr)
+    finally:
+        # 清表在锁内完成；worker 起来时会先查自己的登记项，查不到就一页都不抓。
+        with _CRAWL_LOCK:
+            _CRAWLS.clear()
+            _CLOSING.clear()
 
 
 METHODS = {

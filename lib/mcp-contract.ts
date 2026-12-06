@@ -52,24 +52,31 @@ export const MCP_CLIENT_PACKAGE = "@deepseek-ai/dsh-mcp-client";
  * npm 的 `latest` 比宿主线还旧（`0.0.1-rc.1`），而客户端对宿主各包的 peer 是**逐字同版**——
  * 版本差一个预发布就装得上、永不生效，所以这里不写 `latest`，也不写范围。
  *
- * 默认值跟开发基线走：`0.2.3-alpha.3`。当前支持窗口是 `^0.2.3-alpha.3` 单线，
- * npm 的 `alpha` 标签才是这一支（`next` 停在 rc.5，`latest` 更旧）。rc.5 与 rc.1 留在放行名单里，
- * 只服务被 `allow-version` 显式放行的旧 profile（见下）。
+ * 默认值跟开发基线走：`0.2.3-alpha.4`。当前支持窗口是 `^0.2.3-alpha.4` 单线，
+ * npm 的 `alpha` 标签才是这一支（`next` 停在 rc.5，`latest` 更旧）。alpha.3、rc.5 与 rc.1
+ * 留在放行名单里，只服务被 `allow-version` 显式放行的旧 profile（见下）。
  */
-export const MCP_DEFAULT_CLIENT_PIN = "0.2.3-alpha.3";
+export const MCP_DEFAULT_CLIENT_PIN = "0.2.3-alpha.4";
 
 /** 客户端允许的钉法：本包宿主窗口覆盖到的每个宿主预发布的同版客户端，或 npm 的 `next` 标签。
  *
- *  当前宿主窗口是 `^0.2.3-alpha.3`，默认那一份就是窗口下界。rc.5 与 rc.1 留在名单里，
- *  理由是另一条路径：旧 profile 里的宿主被装载门拒掉之后，用户可以走显式风险授权
+ *  当前宿主窗口是 `^0.2.3-alpha.4`，默认那一份就是窗口下界。alpha.3、rc.5 与 rc.1 留在
+ *  名单里：旧 profile 里的宿主被装载门拒掉之后，用户可以走显式风险授权
  *  `dsh plugin allow-version` 把它放进来；放进来之后，这个宿主仍按字面 peer 拒绝装载不匹配
- *  的客户端，它要的客户端就是同版 `0.2.2-rc.5` / `0.2.2-rc.1`。名单不为「窗口内」服务，为
- *  「被豁免进来的旧宿主」服务——删掉它们，那条豁免路径就会停在一个装不上的客户端版本上。
+ *  的客户端，它要的客户端就是同版 `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1`。名单不为
+ *  「窗口内」服务，为「被豁免进来的旧宿主」服务——删掉它们，那条豁免路径就会停在一个装不上的
+ *  客户端版本上。
  *
  *  `next` 是刻意的例外：它随 npm dist-tag 漂移，可能偏离宿主线而让条目「装得上、
  *  永不生效」。放行它是为了跟踪官方 server 的 beta 线；对稳定性优先的部署应使用默认
  *  的字面版本，doctor 也会在发现不匹配时点名。 */
-const MCP_CLIENT_PIN_VALUES = [MCP_DEFAULT_CLIENT_PIN, "0.2.2-rc.5", "0.2.2-rc.1", "next"] as const;
+const MCP_CLIENT_PIN_VALUES = [
+  MCP_DEFAULT_CLIENT_PIN,
+  "0.2.3-alpha.3",
+  "0.2.2-rc.5",
+  "0.2.2-rc.1",
+  "next",
+] as const;
 export type McpClientPin = (typeof MCP_CLIENT_PIN_VALUES)[number];
 
 /**

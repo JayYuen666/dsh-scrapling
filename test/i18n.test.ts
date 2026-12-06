@@ -11,13 +11,13 @@
 import { describe, expect, it } from "vitest";
 import { SidecarClient } from "../lib/sidecar.ts";
 import { MESSAGES, format } from "../lib/messages.ts";
+import { createDocumentTool } from "../lib/document-tool.ts";
 import { guidanceFor, TOOL_SPECS } from "../host.ts";
 import type { AnswerRequest, AnswerResult } from "../lib/answer.ts";
 import {
   createAnswerTool,
   createCaptureXhrTool,
   createCrawlTool,
-  createDocumentTool,
   createExtractTool,
   createFetchTool,
   createLinksTool,
@@ -79,6 +79,7 @@ const SETTINGS: ToolSettings = {
   stripInlineImages: true,
   downloadDir: "/tmp/scrapling-downloads",
   downloadMaxBytes: 10_000_000,
+  screenshotMaxBytes: 6 * 1024 * 1024,
   documentMaxBytes: 20 * 1024 * 1024,
   documentMaxPages: 200,
 };
@@ -242,7 +243,9 @@ describe("英文装配：工具说明与参数说明里零汉字", () => {
   it("没有浏览器时那一档参数说明也走英文（两档文案都得翻）", () => {
     const deps = depsOf(MESSAGES.en, false);
     const tool = createSessionOpenTool(deps);
+    // oxfmt-ignore
     const sessionType = (
+      // type-escape: 工具的 parameters 在类型上是宽 JSON Schema，用例要按 properties 逐项读它
       tool.parameters as unknown as {
         properties?: Record<string, { enum?: string[]; description?: string }>;
       }
@@ -256,6 +259,7 @@ describe("英文装配：工具说明与参数说明里零汉字", () => {
     const deps = depsOf(MESSAGES.en, true);
     const tool = createFetchTool(deps);
     const properties =
+      // type-escape: 同上，参数表是宽 JSON Schema，要逐键读 description 只能按运行期形状取
       (tool.parameters as unknown as { properties?: Record<string, unknown> }).properties ?? {};
     // 这几枚只在 allowWriteMethods 为真时进参数表；它们漏翻与否决定「开关一开就露出中文」。
     for (const key of ["method", "body", "form", "json"]) {
@@ -316,7 +320,7 @@ describe("文案缺省与回落", () => {
   it("deps 不带 messages 时按中文（改造前的行为不变）", () => {
     const { messages: _omitted, ...rest } = depsOf(MESSAGES.en, true);
 
-    expect(messagesOf(rest)).toBe(MESSAGES.zh);
+    expect(messagesOf({})).toBe(MESSAGES.zh);
     expect(createFetchTool(rest).description).toMatch(HAN);
   });
 

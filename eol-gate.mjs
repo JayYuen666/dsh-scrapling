@@ -175,7 +175,7 @@ function walk(dir) {
       try {
         found.push({ file: path.relative(ROOT, full), text: readFileSync(full, "utf8") });
       } catch (error) {
-        // 遍历期间被删、权限不足、或是 FIFO/设备文件：点名并跳过这一份，而不是带着裸栈退出
+        // gates-allow: 遍历期间被删、权限不足、或是 FIFO/设备文件：点名并跳过这一份，而不是带着裸栈退出
         // （裸栈会把「这一份读不到」伪装成「门禁脚本坏了」）。
         process.stderr.write(`[eol-gate] 读不到 ${full}，跳过这一份：${String(error)}\n`);
       }

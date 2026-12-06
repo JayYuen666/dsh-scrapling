@@ -323,7 +323,7 @@ export class SidecarClient {
     try {
       this.#options.log?.(line);
     } catch {
-      // 日志回调是调用方的代码，它抛在这里有两个坏处：stderr 的 data 监听没有包一层，抛出
+      // gates-allow: 日志回调是调用方的代码，它抛在这里有两个坏处：stderr 的 data 监听没有包一层，抛出
       // 就是未捕获异常、掀翻宿主；而 #onFrame 里抛会被 pumpFrames 当成管道故障转交
       // onError，触发 #teardown 把整个进程拆掉。一句打印的 bug 不该带走所有在途请求。
     }
@@ -334,6 +334,7 @@ export class SidecarClient {
     try {
       stdin.write(frame);
     } catch (error) {
+      // gates-allow: 管道写失败交给统一的进程回收；#writeFrame 没有调用方等它返回值
       void this.#teardown(`failed to send ${label}: ${String(error)}`, "SIDECAR_CRASHED");
     }
   }
@@ -424,6 +425,7 @@ export class SidecarClient {
       try {
         this.#options.onEvent?.(frame);
       } catch (error) {
+        // gates-allow: 回调 bug 只记日志，不能带走常驻进程的在途请求
         this.#log(`[sidecar] onEvent handler threw: ${String(error)}`);
       }
       return;
@@ -460,6 +462,7 @@ export class SidecarClient {
       child.terminate();
       await child.waitForExit();
     } catch (error) {
+      // gates-allow: terminate 失败只记日志，拆除流程仍要继续走完
       this.#log(`[sidecar] terminate failed: ${String(error)}`);
     }
   }
@@ -772,6 +775,9 @@ export class SidecarClient {
    * 优雅路径向 stdin 写一帧 ``shutdown``：bridge 先应答、再等在途请求收尾、然后显式
    * 关掉全部会话 —— 浏览器是独立进程，不显式关就会活过 sidecar 本身，全靠「进程树随
    * 父进程消亡」兜底是拿不到确定的。宽限期内没退（进程卡死、管道已断）才走 terminate。
+   * 帧里带 ``graceMs``：那是本端真正会等的毫秒数，bridge 按它分配 drain / 关爬虫 /
+   * 关会话的预算；不带的话对端只能按自己的旧默认（10s）等，会比这里的 5s 更晚收完。
+   * 旧版 bridge 忽略这个字段，行为与改动前一致。
    * 崩溃路径的 #teardown 不走这套：出错时进程多半已经没救，快速击杀优先。
    */
   public async dispose(): Promise<void> {
@@ -783,10 +789,14 @@ export class SidecarClient {
     if (child?.stdin !== undefined) {
       try {
         child.stdin.write(
-          `${encodeFrame({ id: DISPOSE_FRAME_ID, method: "shutdown", params: {} })}\n`,
+          `${encodeFrame({
+            id: DISPOSE_FRAME_ID,
+            method: "shutdown",
+            params: { graceMs: this.#options.graceMs },
+          })}\n`,
         );
       } catch {
-        // 管道已断（进程刚死）：写不进去就算了，下面的等待会立刻见分晓。
+        // gates-allow: 管道已断（进程刚死）：写不进去就算了，下面的等待会立刻见分晓。
       }
       // done 对「正常退出」与「被信号杀死」都 resolve，reject 只留给 spawn 失败 ——
       // 两边都按「进程没了」处理，退出形态由调用方（测试）另行断言。这里同样没有可 await

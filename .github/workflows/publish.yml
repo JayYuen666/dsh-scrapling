@@ -229,8 +229,11 @@ jobs:
           # 只交结论、不交凭据：发布步据此决定导不导出 NODE_AUTH_TOKEN。
           printf 'use_static=%s\n' "$USE_STATIC" >> "$GITHUB_OUTPUT"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run check
-      # Python 面不在这里另跑一遍：`check` 已经含 `check:py` 的链条（`py:which` → `face:py` →
+      # 干净检出没有 .gates/assembly.json：装配冒烟只能在本机 record --live 取证，所以发布前跑
+      # CI 形状；覆盖率判据不依赖宿主，紧跟一条 --only coverage 单独把关。
+      - run: pnpm run check:ci
+      - run: node scripts/gates.mjs run --only coverage
+      # Python 面不在这里另跑一遍：`check:ci` 已经含 `check:py` 的链条（`py:which` → `face:py` →
       # `deps:py` → ruff 检查/格式 → mypy → bandit → 覆盖率地板；覆盖率那一步的 `coverage run`
       # 就是 sidecar 端到端，只跑一次），解释器由该仓 `py` 入口的解析规则选定。强度只写在那一条
       # 链里：要放宽或收紧 Python 面就改该仓 `package.json` 的 `check:py`，在 CI 里另起一步就会

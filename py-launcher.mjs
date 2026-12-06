@@ -7,10 +7,16 @@
 // Windows 是 `python`。
 //
 // 用法：
-//   node py-launcher.mjs [--env KEY=VALUE]... [-- python 参数...]
+//   node py-launcher.mjs [--env KEY=VALUE]... [--timeout=<秒>] [-- python 参数...]
 //   node py-launcher.mjs --which [--root=<目录>|--root <目录>]
 //   node py-launcher.mjs --path  [--root=<目录>|--root <目录>]
 //   node py-launcher.mjs --bin   [--root=<目录>|--root <目录>]
+//
+// `--timeout` 是跑模式的墙钟上限，默认 1500s；0 关闭。超时先给 Python 及其子进程
+// SIGTERM，5s 内还没退出就强杀；主进程先退出时若组里仍有 sidecar / 浏览器，2s 后补一次
+// SIGKILL 清掉残留。非交互跑法
+// （stdin 不是终端）的子进程自成进程组，整组信号能覆盖 sidecar / 浏览器；交互式跑法
+// 只杀 Python 自己。启动器以 124 退出。
 //
 // `--root` 只给测试用：把解析根指到夹具目录，与 host.ts 的 resolvePythonBin 对同一棵树
 // 各算一次，两边答案不一致就是漂移。
@@ -23,6 +29,8 @@ import path from "node:path";
 const ROOT = import.meta.dirname;
 const WINDOWS = process.platform === "win32";
 const MODES = new Set(["which", "path", "bin"]);
+/** 跑模式默认的墙钟上限；0 表示关闭。测试自己的看门狗是 20 分钟，外层留 5 分钟收栈。 */
+const DEFAULT_TIMEOUT_SECONDS = 1500;
 
 /** 没有仓内 venv 时交给 PATH 的解释器名。 */
 export const PATH_PYTHON = WINDOWS ? "python" : "python3";
@@ -170,6 +178,42 @@ function envFromArg(argv, index) {
   return { env: parsed.env, step };
 }
 
+/**
+ * 拆 `--timeout` 的两种写法。
+ *
+ * @param value - 秒数字面量
+ * @returns 秒数；不是非负整数时给 null
+ */
+function parseTimeout(value) {
+  if (!/^\d+$/u.test(value)) {
+    return null;
+  }
+  return Number(value);
+}
+
+function timeoutFromArg(argv, index) {
+  const arg = argv[index];
+  let value;
+  let step;
+  if (arg === "--timeout") {
+    value = argv[index + 1];
+    step = 2;
+    if (value === undefined || value.startsWith("--")) {
+      return { error: "--timeout 需要一个秒数" };
+    }
+  } else if (arg.startsWith("--timeout=")) {
+    value = arg.slice("--timeout=".length);
+    step = 1;
+  } else {
+    return null;
+  }
+  const timeout = parseTimeout(value);
+  if (timeout === null) {
+    return { error: `--timeout 要写成非负整数秒；现在给的是 ${value}` };
+  }
+  return { timeout, step };
+}
+
 function takeMode(arg, state) {
   const modeName = arg.slice(2);
   if (!arg.startsWith("--") || !MODES.has(modeName)) {
@@ -213,11 +257,20 @@ function stepArg(argv, index, state) {
     state.env[parsedEnv.key] = parsedEnv.value;
     return envArg.step;
   }
+  const timeoutArg = timeoutFromArg(argv, index);
+  if (timeoutArg !== null) {
+    if (timeoutArg.error !== undefined) {
+      process.stderr.write([timeoutArg.error, "\n"].join(""));
+      return null;
+    }
+    state.timeout = timeoutArg.timeout;
+    return timeoutArg.step;
+  }
   return 0;
 }
 
 function parseArgs(argv) {
-  const state = { root: ROOT, mode: "run", env: {} };
+  const state = { root: ROOT, mode: "run", env: {}, timeout: DEFAULT_TIMEOUT_SECONDS };
   let index = 0;
   while (index < argv.length) {
     const step = stepArg(argv, index, state);
@@ -232,7 +285,7 @@ function parseArgs(argv) {
   // `--` 是「启动器旗标到此为止」的分隔符，不是解释器的参数：留在里面会被 python 当成
   // 脚本路径，报 `can't open file '.../--'`。文件头第 10 行承诺的写法必须真的成立。
   const pythonArgs = argv[index] === "--" ? argv.slice(index + 1) : argv.slice(index);
-  return { mode: state.mode, root: state.root, env: state.env, pythonArgs };
+  return { mode: state.mode, root: state.root, env: state.env, timeout: state.timeout, pythonArgs };
 }
 
 function reportMode(mode, root) {
@@ -270,32 +323,125 @@ function exitCodeFrom(code, signal) {
   return 1;
 }
 
-function runPython(root, env, pythonArgs) {
+function signalTree(child, signal, isolated) {
+  if (child.pid === undefined) {
+    return;
+  }
+  if (WINDOWS) {
+    // TerminateProcess 没有可转发的信号，也没有 POSIX 进程组；/T 是按 pid 找整棵树。
+    // 先不带 /F 请求退出，5s 后再 /F 强杀。
+    const args = ["/pid", String(child.pid), "/T"];
+    if (signal === "SIGKILL") {
+      args.push("/F");
+    }
+    const taskkill = spawn("taskkill", args, { stdio: "ignore" });
+    taskkill.on("error", (error) => {
+      process.stderr.write(`taskkill 起不来：${error.message}\n`);
+    });
+    return;
+  }
+  if (isolated) {
+    try {
+      // 子进程在 spawn 时被放进独立进程组（detached），负 pid 一次覆盖它和它拉起的
+      // sidecar / 浏览器；单个 pid 只够停 Python 自己。
+      process.kill(-child.pid, signal);
+      return;
+    } catch (error) {
+      // 子进程可能还没成为组长，或已经退出；回落到单 pid。ESRCH 是正常竞态，
+      // 其他错误（例如 EPERM）也记一行，别把投递失败藏起来。
+      if (error.code !== "ESRCH") {
+        process.stderr.write(`组信号失败：${error.message}\n`);
+      }
+      child.kill(signal);
+      return;
+    }
+  }
+  child.kill(signal);
+}
+
+function groupHasMembers(pid, isolated) {
+  if (!isolated || pid === undefined) {
+    return false;
+  }
+  try {
+    // 0 号信号只探活，不投递。主进程已退出时，组里若还有 sidecar/浏览器，
+    // 这里会成功；全空则是 ESRCH。
+    process.kill(-pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function runPython(root, env, pythonArgs, timeoutSeconds) {
   const python = resolvePython(root);
+  // 交互式终端上不另起进程组：否则子进程不在前台组，读 stdin 会吃 SIGTTIN。
+  // 门禁/CI/agent 的 stdin 都不是 TTY，会走进程组隔离；超时能整组收干净。
+  const isolated = !WINDOWS && !process.stdin.isTTY;
   const child = spawn(python, pythonArgs, {
     stdio: "inherit",
     env: { ...process.env, ...env },
+    detached: isolated,
   });
-  // 转发终止信号给子进程：`stdio: "inherit"` 让子进程与启动器同属终端的前台进程组，
-  // 交互式 Ctrl-C 内核会同时打给两边；但脚本化场景（CI 的 `kill`、`timeout` 命令、
-  // 宿主的 shell 服务按 pid 发信号）只打到启动器这一个 pid，不转发时 python 会继续跑，
-  // 启动器却先退出 —— 调用方看到「命令结束了」，子进程还在写文件/占端口。
-  // 不监听 SIGKILL：它不可捕获，那种情形只能靠对方的进程组语义。
+  let timedOut = false;
+  let deadline;
+  let killer;
+  // 超时是失败路径，先把整组停掉：Python、sidecar 与浏览器都不该活过这次门禁。
+  // 主进程若先退出，exit 回调再补一次 SIGKILL 清掉组里剩下的成员；5s 内主进程
+  // 还没退出，则由 killer 强杀整组。
+  if (timeoutSeconds > 0) {
+    deadline = setTimeout(() => {
+      timedOut = true;
+      process.stderr.write(`[py-launcher] ${timeoutSeconds}s 超时，终止 ${python} 及其子进程\n`);
+      signalTree(child, "SIGTERM", isolated);
+      killer = setTimeout(() => {
+        signalTree(child, "SIGKILL", isolated);
+      }, 5000);
+    }, timeoutSeconds * 1000);
+  }
+  const stopTimers = () => {
+    if (deadline !== undefined) {
+      clearTimeout(deadline);
+    }
+    if (killer !== undefined) {
+      clearTimeout(killer);
+    }
+  };
+  // 转发终止信号给子进程：非交互跑法里子进程自成进程组，终端只把 Ctrl-C 打给启动器；
+  // 脚本化场景（CI 的 kill、timeout 命令、宿主的 shell 服务按 pid 发信号）也只打到
+  // 启动器这一个 pid。不转发时 python 会继续跑，启动器却先退出 —— 调用方看到
+  // 「命令结束了」，子进程还在写文件/占端口。
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.on(signal, () => {
-      child.kill(signal);
+      signalTree(child, signal, isolated);
     });
   }
   child.on("error", (error) => {
+    stopTimers();
     process.stderr.write(`起不来 ${python}：${error.message}\n`);
     if (process.exitCode === undefined) {
       process.exitCode = 1;
     }
   });
   child.on("exit", (code, signal) => {
+    // 超时后主进程先退出时，组里可能还剩 sidecar / 浏览器：补一次 SIGKILL，
+    // 不让它们变成孤儿。非超时退出也要探一次组：faulthandler 的 _exit 不会跑
+    // Python 的 finally，sidecar 可能还在收尾；给 2s，再清掉剩下的成员。
+    if (timedOut) {
+      signalTree(child, "SIGKILL", isolated);
+      stopTimers();
+    } else if (groupHasMembers(child.pid, isolated)) {
+      setTimeout(() => {
+        signalTree(child, "SIGKILL", isolated);
+        stopTimers();
+      }, 2000);
+    } else {
+      stopTimers();
+    }
     // 起不来时 error 先到、那一位已写下非零码；exit 不能把它盖回 1 或 0。
+    // 超时则固定报 124，不把「被杀」读成 128+信号。
     if (process.exitCode === undefined) {
-      process.exitCode = exitCodeFrom(code, signal);
+      process.exitCode = timedOut ? 124 : exitCodeFrom(code, signal);
     }
   });
 }
@@ -315,7 +461,7 @@ function main(argv) {
   if (reported !== null) {
     return reported;
   }
-  runPython(parsed.root, parsed.env, parsed.pythonArgs);
+  runPython(parsed.root, parsed.env, parsed.pythonArgs, parsed.timeout);
   return null;
 }
 
@@ -344,7 +490,7 @@ let asScript;
 try {
   asScript = invokedAsScript();
 } catch (error) {
-  // 判不出「是不是被当脚本调起」时按**是**处理：多跑一次启动器的代价远小于静默放行。
+  // gates-allow: 判不出「是不是被当脚本调起」时按**是**处理：多跑一次启动器的代价远小于静默放行。
   process.stderr.write(
     `[py-launcher] 判不出本次是否被当脚本调起（${String(error)}）；按「是」处理，照常解析解释器。\n`,
   );

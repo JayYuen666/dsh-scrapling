@@ -18,15 +18,19 @@ handler 里**；对应地，调用 Scrapling 时必须把 `block_ads` / `blocked
 
 from __future__ import annotations
 
+import contextlib
+import inspect
 import ipaddress
 import socket as socket  # 显式重导出：测试要注入 guard.socket.getaddrinfo
 import threading
 import time
+import weakref
 from collections.abc import Iterable
+from contextvars import ContextVar
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from redact import redact_url_secrets
+from redact import redact_url_secrets, redact_urls_in_text
 
 # 放行的额外主机名。默认空 —— 只有字面量公网 IP 与解析到公网的域名能过。
 ALLOWED_HOSTS: frozenset[str] = frozenset()
@@ -124,6 +128,22 @@ EXTRA_NAT64_PREFIXES: tuple[str, ...] = ()
 # 内嵌 IPv4 在 16 字节里的起始下标，随前缀长度变化（RFC 6052 §2.2）。
 _NAT64_EMBEDDED_OFFSET: dict[int, int] = {96: 12, 64: 9, 56: 7, 48: 6, 40: 5, 32: 4}
 
+# RFC 8215 的本地用途前缀：技术无关，节点不得假定其中 IPv4 的存在与位置。
+# 它不是 RFC 6052 的 /48，不能拿 /48 的偏移去抽 IPv4；默认表里必须排除。
+LOCAL_USE_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")
+
+
+def _normalize_hostname(value: str) -> str:
+    """ALLOWED_HOSTS 的归一形态：小写、去空白、去 IPv6 方括号。
+
+    Host 侧的 ``URL.hostname`` 对 IPv6 带方括号；``urlparse`` 的 ``hostname`` 不带。
+    两边都归一成无括号形式，同一台机器才不会因为写法不同而一边放行一边判拒。
+    """
+    value = value.strip().lower()
+    if value.startswith("[") and value.endswith("]"):
+        return value[1:-1]
+    return value
+
 
 def configure(
     allowed_hosts: frozenset[str] | None = None,
@@ -143,7 +163,9 @@ def configure(
     global ALLOWED_HOSTS, EXTRA_NAT64_PREFIXES, ALLOW_WRITE_METHODS  # noqa: PLW0603 —— 模块级策略常量，需整体替换
     global ALLOW_BROWSER_ACTIONS, ALLOW_FILE_DOWNLOADS  # noqa: PLW0603
     if allowed_hosts is not None:
-        ALLOWED_HOSTS = allowed_hosts
+        # Host 侧 createUrlPolicy 的 allowHosts 先 trim + lower + 去 IPv6 方括号，再按
+        # URL.hostname 精确比。Python 这边必须同解：写法不同不能让一边放行一边拒绝。
+        ALLOWED_HOSTS = frozenset(_normalize_hostname(item) for item in allowed_hosts if item.strip())
     if nat64_prefixes is not None:
         EXTRA_NAT64_PREFIXES = nat64_prefixes
         for raw in nat64_prefixes:
@@ -154,6 +176,14 @@ def configure(
                 continue
             if not isinstance(network, ipaddress.IPv6Network) or network.prefixlen not in _NAT64_EMBEDDED_OFFSET:
                 _log(f"ignoring an unsupported extra NAT64 prefix {raw!r} (need /40, /48, /56, /64 or /96)")
+                continue
+            # RFC 8215 的 /48 是本地用途，不是 RFC 6052 的 /48。只有更具体的 /96 才能
+            # 明确其 IPv4 位置；其余长度一律不按 RFC 6052 偏移去猜。
+            if network.overlaps(LOCAL_USE_NAT64) and network.prefixlen != 96:
+                _log(
+                    f"ignoring extra NAT64 prefix {raw!r}: {LOCAL_USE_NAT64} is RFC 8215 local-use; "
+                    "only an explicit /96 mapping can be classified"
+                )
     if allow_write_methods is not None:
         ALLOW_WRITE_METHODS = allow_write_methods
     if allow_browser_actions is not None:
@@ -172,13 +202,13 @@ def configure_from_env() -> None:
 
     raw = os.environ.get(ALLOWED_HOSTS_ENV, "")
     hosts = frozenset(item.strip() for item in raw.split(",") if item.strip())
-    if hosts:
-        configure(allowed_hosts=hosts)
+    # 空值也要写回：二次 configure_from_env 时，上一轮的环境名单不能继续留在
+    # ALLOWED_HOSTS / EXTRA_NAT64_PREFIXES 里，否则撤掉一个白名单项后它仍然有效。
+    configure(allowed_hosts=hosts)
 
     raw_prefixes = os.environ.get(NAT64_PREFIXES_ENV, "")
     prefixes = tuple(item.strip() for item in raw_prefixes.split(",") if item.strip())
-    if prefixes:
-        configure(nat64_prefixes=prefixes)
+    configure(nat64_prefixes=prefixes)
 
     global SYNTHETIC_NETWORKS, PROXY_URL, PROXY_BYPASS, ALLOW_WRITE_METHODS, _BYPASS_ENTRIES  # noqa: PLW0603 —— 启动时定一次
     global ALLOW_BROWSER_ACTIONS, ALLOW_FILE_DOWNLOADS  # noqa: PLW0603
@@ -415,6 +445,24 @@ def _read_system_proxies() -> tuple[dict[str, str], str]:
     return {}, ""
 
 
+def _bare_host(value: str) -> str:
+    """去掉方括号与 ``:port`` 后缀，留下小写主机名。
+
+    NO_PROXY 里 ``[::1]``、``[::1]:8080``、``x.test:443`` 都是合法写法；主机侧也可能
+    带端口或方括号。两侧都先归一再比，否则同一台机器写成不同形状就互不命中。
+    """
+    value = value.strip().lower()
+    if value.startswith("["):
+        close = value.find("]")
+        if close != -1:
+            return value[1:close].rstrip(".")
+    if value.count(":") == 1:
+        name, port = value.rsplit(":", 1)
+        if port.isdigit():
+            return name.rstrip(".")
+    return value.rstrip(".")
+
+
 def _host_matches(host: str, entry: str) -> bool:
     """NO_PROXY 口径的主机名匹配：整名命中，也覆盖该名下的全部子域。
 
@@ -431,10 +479,22 @@ def _host_matches(host: str, entry: str) -> bool:
         # not item 那条假分支上 —— default_proxy 单独特判过它，两条路于是对同一份
         # 配置给出相反答案（会话直连、静态抓取仍走代理）。
         return True
-    item = entry.strip().lower().lstrip("*")
+    item = entry.strip().lower()
+    # NO_PROXY 的条目可能是 CIDR（10.0.0.0/8、fd00::/8），也可能是带端口的
+    # host:port。先按网络判，避免 IPv6 里的冒号被后面的端口剥离误伤。
+    try:
+        network = ipaddress.ip_network(item, strict=False)
+    except ValueError:
+        pass
+    else:
+        try:
+            return ipaddress.ip_address(host.strip("[]")) in network
+        except ValueError:
+            return False
+    item = _bare_host(item.lstrip("*"))
     if not item:
         return False
-    name = host.lower()
+    name = _bare_host(host)
     item = item.lstrip(".")
     return name == item or name.endswith(f".{item}")
 
@@ -493,7 +553,7 @@ def proxies_for(url: str) -> dict[str, str] | None:
     :param url: 待判定的完整 URL
     :returns: 代理表，或 None 表示交给底层自己判断
     """
-    if not (PROXY_URL or PROXY_BYPASS or _BYPASS_ENTRIES or _SYSTEM_PROXIES):
+    if not (PROXY_URL or PROXY_BYPASS or _BYPASS_ENTRIES or _ENV_PROXIES or _SYSTEM_PROXIES):
         return None
     return {"all": proxy_for(url)}
 
@@ -530,16 +590,24 @@ def split_proxy(raw: str) -> dict[str, str] | None:
         # 在 urlparse 里就抛。两处一并按「地址不可用」处理 —— 本函数的契约是返回
         # None 而不是抛，调用方（configure_from_env / proxy_settings）据此如实报未配置。
         port = parsed.port
-    except ValueError:
+    except ValueError, UnicodeError:
+        return None
+    if port == 0:
+        # 0 是保留端口，绝不能当成「没写端口」而静默回落到 80/443：填错端口时
+        # 用户看到的是「代理配了但不生效」，而不是一句可纠正的配置错误。
         return None
     scheme = (parsed.scheme or "").lower()
+    if scheme == "socks5h":
+        # curl / Chromium 都不认 socks5h；它只是「代理端解析 DNS」的语义，Chromium
+        # 的 SOCKS5 本来就是远端解析。折成 socks5 才让这条配置真正生效。
+        scheme = "socks5"
     if scheme not in _BROWSER_PROXY_SCHEMES or not parsed.hostname:
         return None
     # urlparse 已经把 IPv6 字面量的方括号摘掉了（hostname 是 `::1`），Playwright 要的
     # server 里得再装回去 —— 否则 `[::1]` 会被解析成端口。
     host = parsed.hostname if ":" not in parsed.hostname else f"[{parsed.hostname}]"
     server = f"{scheme}://{host}"
-    if port:
+    if port is not None:
         server = f"{server}:{port}"
     return {
         "server": server,
@@ -587,14 +655,20 @@ def proxy_settings() -> dict[str, Any]:
 def _nat64_tables() -> tuple[tuple[ipaddress.IPv6Network, int, int], ...]:
     """把 NAT64 前缀表预解析成 (网络, 前缀长度, 偏移)。"""
     tables: list[tuple[ipaddress.IPv6Network, int, int]] = []
-    for raw in ("64:ff9b::/96", "64:ff9b:1::/48", *EXTRA_NAT64_PREFIXES):
+    # 64:ff9b:1::/48 是 RFC 8215 的本地用途前缀，不是 RFC 6052 的 /48；不能放进这张
+    # 按 RFC 6052 偏移抽 IPv4 的表。显式声明的更具体 /96 仍在 EXTRA_NAT64_PREFIXES 里，
+    # 会按自己的偏移命中；没有声明的本地用途地址由 is_public_address 直接判拒。
+    for raw in ("64:ff9b::/96", *EXTRA_NAT64_PREFIXES):
         try:
             network = ipaddress.ip_network(raw, strict=True)
         except ValueError:
             continue
         offset = _NAT64_EMBEDDED_OFFSET.get(network.prefixlen)
-        if isinstance(network, ipaddress.IPv6Network) and offset is not None:
-            tables.append((network, network.prefixlen, offset))
+        if not isinstance(network, ipaddress.IPv6Network) or offset is None:
+            continue
+        if network.overlaps(LOCAL_USE_NAT64) and network.prefixlen != 96:
+            continue
+        tables.append((network, network.prefixlen, offset))
     return tuple(tables)
 
 
@@ -629,6 +703,15 @@ def _embedded_ipv4(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | No
             continue
         return ipaddress.IPv4Address(_nat64_inner_bytes(packed, offset))
     return None
+
+
+def _is_local_use_nat64(address: ipaddress.IPv6Address) -> bool:
+    """地址是否落在 RFC 8215 的本地用途 /48 里。
+
+    RFC 8215 §5 要求节点不得假定该前缀里 IPv4 的存在与位置；没有显式配置的更具体
+    /96 时，guard 无法安全地把它归约成某个 IPv4，只能按「不可分类」拒绝。
+    """
+    return address in LOCAL_USE_NAT64
 
 
 def _ipv4_compatible(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
@@ -813,6 +896,12 @@ def _acceptable_resolved(item: ipaddress.IPv4Address | ipaddress.IPv6Address) ->
     :param item: 已做过内嵌 IPv4 复判的地址
     :returns: 是否放行
     """
+    # is_global 对多播地址（224.0.0.0/4、ff00::/8）也返回 True；多播不是可路由的单播
+    # 目标，Host 侧 ipaddr.js 已把它判非 unicast，这里必须同解。
+    if getattr(item, "is_multicast", False):
+        return False
+    if isinstance(item, ipaddress.IPv6Address) and _is_local_use_nat64(item):
+        return False
     if item.is_global:
         return True
     if not isinstance(item, ipaddress.IPv4Address):
@@ -847,7 +936,7 @@ def _resolve_cached(host: str) -> list[str] | None:
             return hit[1]
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
-    except OSError:
+    except OSError, UnicodeError:
         answer = None
         ttl = _DNS_TTL_FAIL_SECONDS
     else:
@@ -868,6 +957,79 @@ def _dns_cache_clear() -> None:
         _DNS_CACHE.clear()
 
 
+def resolved_addresses(host: str) -> tuple[str, ...]:
+    """返回 guard 刚刚用于判定的一批地址，供调用方钉扎到同一个解析结果。
+
+    ``curl`` 若在 guard 判完之后自己再解析一次，两步之间就可能换一个地址（TOCTOU）。
+    这里把缓存里的那批地址原样交出去；解析失败时返回空元组，让调用方按「没有可钉的
+    答案」处理，而不是凭空补一个地址。字面量直接返回自身。
+    """
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        return (host,)
+    answer = _resolve_cached(host)
+    return tuple(answer) if answer else ()
+
+
+def _host_verdict(host: str, *, proxied: bool = False) -> tuple[bool, tuple[str, ...]]:
+    """判定主机并交回本次判定实际用到的地址。
+
+    地址与判定必须来自**同一次**解析：调用方（下载）要把这批地址钉给 curl，
+    如果判完再另取一次缓存，两次之间换答案就把「判的地址」与「连的地址」拆开了。
+    返回的地址在字面量/显式放行分支里是规范化后的字面量，在 DNS 分支里是原始答案。
+    """
+    normalized_host = _normalize_hostname(host)
+    if normalized_host in ALLOWED_HOSTS:
+        # 显式放行只豁免「地址必须公网」，不豁免「必须能解析」：Host 侧 verify 在
+        # allowed.has(...) 之前已经查过 DNS，解析失败直接 resolve-failed。这里先按
+        # 字面量放行，否则要求名字至少有一个答案，避免名单项在 DNS 失败时被静默放行。
+        try:
+            ipaddress.ip_address(normalized_host)
+        except ValueError:
+            answer = _resolve_cached(normalized_host)
+            return (answer is not None), tuple(answer or ())
+        return True, (normalized_host,)
+    try:
+        parsed = ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        effective = effective_ip(parsed)
+        if getattr(effective, "is_multicast", False):
+            return False, ()
+        if effective is parsed and isinstance(parsed, ipaddress.IPv6Address) and _is_local_use_nat64(parsed):
+            return False, ()
+        return effective.is_global, (str(effective),)
+
+    # WHATWG（也就是 Chromium）认得的 IPv4 字面量在这里精确复刻：浏览器按它连，守卫就
+    # 按它判 —— 八进制、整数与十六进制这些老写法解析出来的私网/回环地址在此现形
+    # （0177.0.0.1 → 127.0.0.1，2852039166 → 169.254.169.254，0x7f000001 → 127.0.0.1），
+    # 而纯十六进制字母的真实域名不再被误杀。以数字结尾但 WHATWG 解析失败的
+    # （1.2.3.4.5、08.0.0.1）浏览器根本不会发起连接，交回 DNS 路径按域名处理。
+    literal = _whatwg_ipv4(host)
+    if literal is not None:
+        effective = effective_ip(literal)
+        if getattr(effective, "is_multicast", False):
+            return False, ()
+        return effective.is_global, (str(effective),)
+    if "." not in host:
+        return False, ()
+
+    answer = _resolve_cached(host)
+    if answer is None:
+        if proxied:
+            _log(f"local DNS has no answer for {host}; allowing it through the proxy")
+            return True, ()
+        return False, ()
+    # 整张答案表都要是公网：混入一条私网即整体拒绝，避免 DNS 轮询绕过。
+    addresses: Iterable[ipaddress.IPv4Address | ipaddress.IPv6Address] = (ipaddress.ip_address(item) for item in answer)
+    resolved = [effective_ip(item) for item in addresses]
+    return bool(resolved) and all(_acceptable_resolved(item) for item in resolved), tuple(answer)
+
+
 def is_public_address(host: str, *, proxied: bool = False) -> bool:
     """判定一个主机名/字面量是否指向公网地址。
 
@@ -884,36 +1046,7 @@ def is_public_address(host: str, *, proxied: bool = False) -> bool:
     :param proxied: 这次请求是否经代理发出
     :returns: 是否放行
     """
-    if host in ALLOWED_HOSTS:
-        return True
-    try:
-        parsed = ipaddress.ip_address(host)
-    except ValueError:
-        pass
-    else:
-        return effective_ip(parsed).is_global
-
-    # WHATWG（也就是 Chromium）认得的 IPv4 字面量在这里精确复刻：浏览器按它连，守卫就
-    # 按它判 —— 八进制、整数与十六进制这些老写法解析出来的私网/回环地址在此现形
-    # （0177.0.0.1 → 127.0.0.1，2852039166 → 169.254.169.254，0x7f000001 → 127.0.0.1），
-    # 而纯十六进制字母的真实域名不再被误杀。以数字结尾但 WHATWG 解析失败的
-    # （1.2.3.4.5、08.0.0.1）浏览器根本不会发起连接，交回 DNS 路径按域名处理。
-    literal = _whatwg_ipv4(host)
-    if literal is not None:
-        return effective_ip(literal).is_global
-    if "." not in host:
-        return False
-
-    answer = _resolve_cached(host)
-    if answer is None:
-        if proxied:
-            _log(f"local DNS has no answer for {host}; allowing it through the proxy")
-            return True
-        return False
-    # 整张答案表都要是公网：混入一条私网即整体拒绝，避免 DNS 轮询绕过。
-    addresses: Iterable[ipaddress.IPv4Address | ipaddress.IPv6Address] = (ipaddress.ip_address(item) for item in answer)
-    resolved = [effective_ip(item) for item in addresses]
-    return bool(resolved) and all(_acceptable_resolved(item) for item in resolved)
+    return _host_verdict(host, proxied=proxied)[0]
 
 
 def url_allowed(url: str, *, websocket: bool = False) -> tuple[bool, str]:
@@ -923,34 +1056,108 @@ def url_allowed(url: str, *, websocket: bool = False) -> tuple[bool, str]:
     :param websocket: 按 WebSocket 握手的口径判（认 ws/wss）；发出请求的那几条路径都不传
     :returns: (是否允许, 原因)；允许时原因为空串
     """
+    allowed, reason, _ = url_allowed_addresses(url, websocket=websocket)
+    return allowed, reason
+
+
+def url_allowed_addresses(url: str, *, websocket: bool = False) -> tuple[bool, str, tuple[str, ...]]:
+    """判定一个 URL，并交回判定实际用到的地址（供调用方做 DNS 钉扎）。
+
+    与 :func:`url_allowed` 共用同一段 scheme/凭据/端口检查；区别只在于把
+    ``_host_verdict`` 的地址一并带出。返回的地址在拒绝时为空元组。
+    """
+    _LAST_ALLOWED.set(None)
     try:
         parsed = urlparse(url)
-    except ValueError:
-        # 畸形 URL（如 http://[::1 缺少右括号）在 urlparse 里就抛 ValueError。
-        # 契约是「返回 (False, reason)」，让异常漏出去会把一个坏输入变成调用方的崩溃。
-        return False, "URL is malformed"
+    except ValueError, UnicodeError:
+        # 畸形 URL（如 http://[::1 缺少右括号）在 urlparse 里就抛 ValueError；
+        # 非法 IDNA label 可能在更下层抛 UnicodeError。契约是「返回 (False, reason)」，
+        # 让异常漏出去会把一个坏输入变成调用方的崩溃或 route handler 的挂起。
+        return False, "URL is malformed", ()
     # ws/wss 与 http/https 走同一套地址判定。WebSocket 握手是独立路由，page.route 拦不到，
     # 这里不认它就等于把公网 WebSocket 一起杀了 —— 不少站点的实时数据就靠它。
     # 而真正**发出请求**的那几条路径（fetch/crawl/download/session）不认 ws：它们不会用
     # ws 取字节，认了就是给「scheme 判拒」留一条按调用方变化的缝。
     schemes = ("http", "https", "ws", "wss") if websocket else ("http", "https")
     if parsed.scheme not in schemes:
-        return False, f"unsupported URL scheme: {parsed.scheme!r}"
+        return False, f"unsupported URL scheme: {parsed.scheme!r}", ()
     # 内嵌凭据一律判拒，Host 侧 url-policy 的同一条规则在这里也要成立：两道闸门一边严一边
     # 松时，弱的那道就是那条能走的路。放行名单只豁免「地址必须公网」，不豁免这一条。
     if parsed.username or parsed.password:
-        return False, "URL embeds credentials"
+        return False, "URL embeds credentials", ()
     host = parsed.hostname or ""
     if not host:
-        return False, "URL has no host"
+        return False, "URL has no host", ()
     try:
         _ = parsed.port
     except ValueError:
         # 端口超界（如 :99999）时 urlparse 只在取 .port 那一刻才抛，hostname 本身是好的。
-        return False, "URL has an invalid port"
-    if not is_public_address(host, proxied=bool(proxy_for(url))):
-        return False, f"host does not resolve to a public address: {host}"
-    return True, ""
+        return False, "URL has an invalid port", ()
+    try:
+        public, addresses = _host_verdict(host, proxied=bool(proxy_for(url)))
+    except UnicodeError:
+        return False, "URL has an invalid host encoding", ()
+    if not public:
+        return False, f"host does not resolve to a public address: {host}", ()
+    _LAST_ALLOWED.set((_normalize_hostname(host), addresses))
+    return True, "", addresses
+
+
+def allowed_addresses_for(url: str) -> tuple[str, ...]:
+    """取 :func:`url_allowed` 最近一次成功判定用到的地址；host 对不上则给空元组。
+
+    静态抓取用它做连接钉扎，避免 ``url_allowed`` 与 ``_resolve_pin`` 各解析一次。
+    这是一份**同上下文**的短暂记录，不是缓存；拒绝路径会清空，调用方拿不到旧答案。
+    """
+    record = _LAST_ALLOWED.get()
+    if record is None:
+        return ()
+    try:
+        host = _normalize_hostname(urlparse(url).hostname or "")
+    except ValueError, UnicodeError:
+        return ()
+    return record[1] if record[0] == host else ()
+
+
+# 一页/一个 context 只挂一次路由与 WebSocket 守卫。Scrapling 的 page.unroute_all()
+# 只清 page 自己的路由，不会清 context 的；所以 context 这一份在会话重试之间一直有效。
+_ROUTE_OWNERS: weakref.WeakSet[Any] = weakref.WeakSet()
+_WEBSOCKET_OWNERS: weakref.WeakSet[Any] = weakref.WeakSet()
+
+# 最近一次成功判定实际用到的地址。静态抓取要在「同一批地址」上做 CURLOPT_RESOLVE，
+# 不能判完再解析一次：两次解析之间换答案正是 TOCTOU。这里按上下文保存，避免并发
+# 请求互相覆盖；只保存归一后的 host 与地址，拒绝时立刻清空。
+_LAST_ALLOWED: ContextVar[tuple[str, tuple[str, ...]] | None] = ContextVar("dsh_guard_last_allowed", default=None)
+
+
+def _reject_async_playwright_methods(owner: Any, label: str) -> None:
+    """拒绝 async Playwright owner 上的异步路由/会话方法。"""
+    if owner is None:
+        return
+    for method_name in ("route", "route_web_socket", "new_cdp_session"):
+        method = getattr(owner, method_name, None)
+        if inspect.iscoroutinefunction(method):
+            raise RuntimeError(
+                f"{label}.{method_name} is async; async Playwright pages are not supported by the synchronous URL guard"
+            )
+
+
+def _require_sync_playwright_result(result: Any, operation: str) -> None:
+    """同步守卫不接受 async Playwright 的 awaitable 返回值。
+
+    本插件当前只使用 ``patchright.sync_api``。若未来的调用方把 async Page 交进来，
+    ``route()`` / ``route_web_socket()`` / ``new_cdp_session()`` 的返回值是 coroutine：
+    不 await 时路由根本没装上，旧代码会带着「看起来装好了、实际没有路由」的浏览器
+    路径继续跑。这是 fail-open，必须在这里拒绝；真正的 async 适配不在当前同步 API 里
+    假装支持。
+    """
+    if not inspect.isawaitable(result):
+        return
+    close = getattr(result, "close", None)
+    if callable(close):
+        with contextlib.suppress(Exception):
+            close()
+    raise RuntimeError(f"{operation} returned an awaitable; async Playwright pages are not supported")
 
 
 def install(page: Any) -> None:
@@ -973,17 +1180,31 @@ def install(page: Any) -> None:
     WebSocket 握手走另一套路由，``page.route`` 拦不到，所以额外挂一个
     ``route_web_socket``。少了它，页面里一句 ``new WebSocket("ws://127.0.0.1:…")``
     就能连进内网并在 JS 里读帧，而页面内容本就是攻击者完全可控的。旧版没有这个方法时
-    往 stderr 记一行，由 ``websocket_guard_supported`` 如实报出覆盖面，不静默降级。
+    直接拒绝整条浏览器路径，而不是带着一个已知的 WebSocket 缺口继续跑。
 
-    :param page: Playwright 的 Page 对象（同步或异步 API 通用）
+    :param page: Playwright 的同步 Page 对象；async Page 会被显式拒绝
     """
 
     # 下面四个入参一律标 Any：Playwright 的对象形状只有运行期才知道，而本包刻意不依赖
     # 它的类型（那会把 playwright/patchright 提成硬依赖）。两个检查器因此都不需要
     # 逐行 ignore —— 一个类型决策写在一处，比散落的抑制标记好维护。
+    def safe_url_allowed(target: str, *, websocket_mode: bool = False) -> tuple[bool, str]:
+        """把判定异常收成 fail-closed 的拒绝，而不是让 route handler 挂住。
+
+        64 字符的 IDNA label 会让 ``url_allowed`` 抛 ``UnicodeEncodeError``；旧 handler
+        没有 try/except，Playwright 只打一行 “Error occurred in event listener”，请求既
+        不 abort 也不 continue，``page.goto`` 一直等到超时。这里统一 abort/close。
+        """
+        try:
+            return url_allowed(target, websocket=websocket_mode)
+        except Exception as error:  # noqa: BLE001 —— 判定面必须失败关闭
+            _log(f"URL guard failed for {redact_url_secrets(target)}: {type(error).__name__}: {error}")
+            return False, f"URL guard failed: {type(error).__name__}"
+
     def handler(route: Any) -> None:
-        request = route.request
-        allowed, reason = url_allowed(request.url)
+        request = getattr(route, "request", None)
+        target = getattr(request, "url", "")
+        allowed, reason = safe_url_allowed(target if isinstance(target, str) else "")
         if allowed:
             fallback = getattr(route, "fallback", None)
             if callable(fallback):
@@ -991,26 +1212,97 @@ def install(page: Any) -> None:
             else:
                 route.continue_()
         else:
-            _log(f"blocked {redact_url_secrets(request.url)}: {reason}")
-            route.abort()
+            _log(f"blocked {redact_url_secrets(target)}: {reason}")
+            with contextlib.suppress(Exception):
+                route.abort()
 
     def ws_handler(websocket: Any) -> None:
-        url = getattr(websocket, "url", "")
-        allowed, reason = url_allowed(url if isinstance(url, str) else "", websocket=True)
+        target = getattr(websocket, "url", "")
+        allowed, reason = safe_url_allowed(target if isinstance(target, str) else "", websocket_mode=True)
         if allowed:
             # 显式连一次而不是什么都不做：不连时 Playwright 自己放行，那条默认路径
             # 不经任何判定，显式连接才与 HTTP 侧摆在同一套逻辑里。
-            websocket.connect_to_server()
+            with contextlib.suppress(Exception):
+                websocket.connect_to_server()
         else:
-            _log(f"blocked websocket {redact_url_secrets(url)}: {reason}")
-            websocket.close()
+            _log(f"blocked websocket {redact_url_secrets(target)}: {reason}")
+            with contextlib.suppress(Exception):
+                websocket.close()
 
-    page.route("**/*", handler)
+    def install_route(owner: Any) -> None:
+        """在一个 Page 或 BrowserContext 上惰性挂一次 HTTP 路由。"""
+        route = getattr(owner, "route", None)
+        if not callable(route):
+            return
+        if getattr(owner, "_dsh_guard_route_installed", False):
+            return
+        try:
+            registered = owner in _ROUTE_OWNERS
+        except TypeError:
+            registered = False
+        if registered:
+            return
+        result = route("**/*", handler)
+        _require_sync_playwright_result(result, "route")
+        try:
+            _ROUTE_OWNERS.add(owner)
+        except TypeError:
+            with contextlib.suppress(Exception):
+                owner._dsh_guard_route_installed = True
 
-    if websocket_guard_supported(page):
-        page.route_web_socket("**/*", ws_handler)
-    else:
-        _log("this Playwright build has no route_web_socket; WebSocket connections are not covered by the URL guard")
+    def install_websocket(owner: Any) -> bool:
+        """在一个 Page 或 BrowserContext 上惰性挂一次 WebSocket 路由。"""
+        if not websocket_guard_supported(owner):
+            return False
+        if getattr(owner, "_dsh_guard_ws_installed", False):
+            return True
+        try:
+            registered = owner in _WEBSOCKET_OWNERS
+        except TypeError:
+            registered = False
+        if registered:
+            return True
+        result = owner.route_web_socket("**/*", ws_handler)
+        _require_sync_playwright_result(result, "route_web_socket")
+        try:
+            _WEBSOCKET_OWNERS.add(owner)
+        except TypeError:
+            with contextlib.suppress(Exception):
+                owner._dsh_guard_ws_installed = True
+        return True
+
+    # 优先挂在 context 上：page.route 不覆盖 popup 的首请求，也不覆盖 SW 主动发出的
+    # fetch。context.route 一次覆盖整棵页面树；重定向仍由 media 的 CDP 逐跳补。
+    context = getattr(page, "context", None)
+    _reject_async_playwright_methods(context, "context")
+    _reject_async_playwright_methods(page, "page")
+    route_owner = context if callable(getattr(context, "route", None)) else page
+    install_route(route_owner)
+    websocket_owner = (
+        context
+        if callable(getattr(context, "route_web_socket", None))
+        else page
+        if websocket_guard_supported(page)
+        else None
+    )
+    if websocket_owner is None or not install_websocket(websocket_owner):
+        # 严格默认：没有 WebSocket 逐跳拦截就不允许浏览器路径继续。只记日志会让
+        # 旧版 Playwright 带着一个已知的 SSRF 缺口运行，而调用方从返回值看不出区别。
+        raise RuntimeError(
+            "route_web_socket is unavailable; refusing browser requests because "
+            "WebSocket handshakes would bypass the URL guard"
+        )
+
+    # 直接调用 install(page) 的路径（例如未来新增的宿主）也要有逐跳 CDP；Scrapling 的
+    # 正常路径已由 media._browser_page_setup 先装好，这里只补缺失的那一层。
+    if callable(getattr(context, "new_cdp_session", None)):
+        try:
+            from media import _guard_for_page, _install_browser_header_guard
+
+            if _guard_for_page(page) is None and not _install_browser_header_guard(page, "", {}):
+                _log("CDP is unavailable; HTTP redirects after the first hop are not covered by the URL guard")
+        except Exception as error:  # noqa: BLE001 —— 守卫本身不能把浏览器路径炸掉
+            _log(f"failed to install CDP redirect guard: {type(error).__name__}: {error}")
 
 
 def websocket_guard_supported(candidate: Any) -> bool:
@@ -1029,7 +1321,8 @@ def _log(message: str) -> None:
     """把守卫的判定写进 **stderr**。
 
     stdout 是与 Host 的协议通道，任何往那里写的东西都会破坏 JSON-lines 帧。
+    URL 里的凭据不能跟着日志离开进程，统一在这里过一遍文本脱敏。
     """
     import sys
 
-    print(f"[guard] {message}", file=sys.stderr, flush=True)
+    print(f"[guard] {redact_urls_in_text(message)}", file=sys.stderr, flush=True)

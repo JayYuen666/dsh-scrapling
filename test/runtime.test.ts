@@ -15,9 +15,6 @@ import {
   venvVersionOf,
 } from "../lib/runtime.ts";
 
-/** Windows 没有可执行位，对应的判据由同名的 win32 用例负责，不在这里两头判。 */
-const WINDOWS = process.platform === "win32";
-
 const created: string[] = [];
 
 function tempDir(): string {
@@ -30,13 +27,6 @@ function fakeExecutable(file: string): void {
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, "#!/bin/sh\nexit 0\n");
   chmodSync(file, 0o755);
-}
-
-/** 普通文件、但没有可执行位：安装中断或 tar 解包丢权限时的真实形态。 */
-function fakeNonExecutable(file: string): void {
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, "#!/bin/sh\nexit 0\n");
-  chmodSync(file, 0o644);
 }
 
 /** 在已验清单的基础上改一处字段，供加载期形态校验的用例（值一律走 JSON 文本入口）。 */
@@ -188,23 +178,6 @@ describe("resolveRuntime", () => {
         "python3",
       ),
     );
-  });
-
-  it.runIf(!WINDOWS)("托管落点是个没有可执行位的文件时回落到仓内 _env", () => {
-    // 安装中断、或 tar 解包丢了权限位时的形态：文件在、跑不起来。跟着它走会得到一个
-    // 立刻 ENOENT 的 sidecar，回落才是可用答案。同一条判据在仓内 venv 上由
-    // host.test.ts 的 0o644 用例判（两者共用 lib/runtime.ts 的 executable）。
-    const dataDir = tempDir();
-    const repoRoot = tempDir();
-    fakeNonExecutable(managedPythonPath(dataDir));
-    const python = path.join(repoRoot, "_env", ".venv", "bin", "python");
-    fakeExecutable(python);
-
-    expect(resolveRuntime({ pythonBin: "", dataDir, repoRoot })).toStrictEqual({
-      pythonPath: python,
-      via: "repo",
-      version: "unknown",
-    });
   });
 
   it("没有托管 runtime 时用仓内 _env", () => {
@@ -437,8 +410,8 @@ describe("resolveRuntime", () => {
 
   it("manifest 钉死 macOS arm64 的哈希与版本", () => {
     expect(runtimeManifest.darwinArm64.sha256).toBe(
-      "226d696642a8a53d03b4d5b255b1c319b1575a6d44bd723a953c9f507755e36a",
+      "ade4bddbbe48904b26c1ac6fd2f54e68e6a33c90ff8dc3f2d45e441a8a950937",
     );
-    expect(runtimeManifest.darwinArm64.pythonVersion).toBe("3.14.9");
+    expect(runtimeManifest.darwinArm64.pythonVersion).toBe("3.14.10");
   });
 });

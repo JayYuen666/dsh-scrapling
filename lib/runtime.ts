@@ -59,7 +59,7 @@ export interface RuntimeManifest {
 const SHA256_HEX = /^[0-9a-f]{64}$/u;
 
 /** pythonVersion 会被当作目录名拼进托管位置（`managedPythonPath`，installer 复用同一位置），
- *  故只收形如 `3.14.9` 的三段数字：`../x` 或带分隔符的值会让 `path.join` 落到 dataDir 之外。 */
+ *  故只收形如 `3.14.10` 的三段数字：`../x` 或带分隔符的值会让 `path.join` 落到 dataDir 之外。 */
 const PYTHON_VERSION = /^\d+\.\d+\.\d+$/u;
 
 const RUNTIME_ASSET_SCHEMA = z.object({
@@ -277,7 +277,7 @@ export function venvVersionOf(dataDir: string): string | undefined {
   try {
     text = readFileSync(config, "utf8");
   } catch {
-    // 没有 pyvenv.cfg ⇒ 没有可问的版本；调用方回落到清单值。
+    // gates-allow: 没有 pyvenv.cfg ⇒ 没有可问的版本；调用方回落到清单值。
     text = undefined;
   }
   const match = text === undefined ? null : PYVENV_VERSION.exec(text);
@@ -300,6 +300,7 @@ function unsupportedNote(): string | undefined {
   try {
     note = runtimeManifest.unsupported[`${process.platform}-${process.arch}`];
   } catch {
+    // gates-allow: 清单读不到时按"没有这一条说明"处理，失败已由运行时装配保证不会发生
     /* v8 ignore next 2 -- 清单读不到才走到这条兜底：正常装配里它必须存在，要在用例里造出来
        得清掉模块级缓存，代价与「这条兜底不吞异常」的收益不成比例 */
     note = undefined;
@@ -336,7 +337,7 @@ export function resolveRuntime(options: {
     const venv = managedVenvPythonPath(options.dataDir);
     if (executable(venv)) {
       // venv 的路径不带版本号（`runtime/venv`），所以版本必须问它自己：`pyvenv.cfg` 里
-      // `version = 3.14.9` 那一行就是这份 venv 的真实基座。清单版本只在这份文件读不到时兜底
+      // `version = 3.14.10` 那一行就是这份 venv 的真实基座。清单版本只在这份文件读不到时兜底
       // —— 清单升到 3.15 而机器上留着 3.14 的旧 venv 时，报清单版本会让「状态」页说假话。
       return {
         pythonPath: venv,

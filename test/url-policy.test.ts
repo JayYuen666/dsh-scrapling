@@ -214,29 +214,41 @@ describe("地址判定", () => {
 
     // /96：内嵌 IPv4 就是最后四个字节，这里是 127.0.0.1。
     expect(policy.isPublicAddress("64:ff9b::7f00:1")).toBe(false);
-    // /48（RFC 8215 本地段）按 RFC 6052 §2.2 取字节 6、7、9、10 —— 下标 8 的 u 字节恒为 0，
-    // 必须跳过。`64:ff9b:1::a00:1` 那一类写法在这档嵌的其实是 0.0.0.0（尾部四字节不参与 /48
-    // 的取法），两种读法都判拒，测不出位置。下面这一对是同一档前缀的正反两侧：内嵌私网判拒、
-    // 内嵌公网（8.8.8.8）放行；取字节的位置一挪，放行那半就红。
+    // RFC 8215 的 64:ff9b:1::/48 是本地用途前缀，明确不得假定其中 IPv4 的存在与
+    // 位置：默认表不能按 /48 抽 IPv4，只能整体判拒——哪怕内嵌位看起来像公网。
     expect(policy.isPublicAddress("64:ff9b:1:a00:0:100::")).toBe(false);
-    expect(policy.isPublicAddress("64:ff9b:1:808:8:800::")).toBe(true);
+    expect(policy.isPublicAddress("64:ff9b:1:808:8:800::")).toBe(false);
   });
 
   it("nat64 里藏的公网地址放行", () => {
     expect(defaultPolicy().isPublicAddress("64:ff9b::5db8:d818")).toBe(true);
   });
 
-  it("nat64 的 /40 /48 /56 三档按 RFC 6052 的 u 字节布局取内嵌 ipv4", () => {
-    // 这三档的内嵌 IPv4 被下标 8 的 u 字节从中间切成两段：前半段在 u 之前、后半段在 u
+  it("本地用途 /48 只有显式 /96 才能归约", () => {
+    const policy = createUrlPolicy({
+      maxUrlLength: NAT64_MAX_URL_LENGTH,
+      nat64Prefixes: ["64:ff9b:1:5db8::/96"],
+    });
+
+    // 显式 /96 的布局是 RFC 6052 的最后一组四字节：5.184.216.24 是公网。
+    expect(policy.isPublicAddress("64:ff9b:1:5db8::5db8:d818")).toBe(true);
+    expect(policy.isPublicAddress("64:ff9b:1:5db8::c0a8:101")).toBe(false);
+  });
+
+  it("显式声明本地用途 /48 时被忽略而不是按 RFC 6052 误解析", () => {
+    const policy = createUrlPolicy({
+      maxUrlLength: NAT64_MAX_URL_LENGTH,
+      nat64Prefixes: ["64:ff9b:1::/48"],
+    });
+
+    expect(policy.isPublicAddress("64:ff9b:1:a00:0:100::")).toBe(false);
+  });
+
+  it("nat64 的 /40 /56 两档按 RFC 6052 的 u 字节布局取内嵌 ipv4", () => {
+    // 这两档的内嵌 IPv4 被下标 8 的 u 字节从中间切成两段：前半段在 u 之前、后半段在 u
     // 之后。按起点连续切 4 字节会把 u 当成 IPv4 的一位、并漏掉最后一位 —— /56 下
     // 192.168.1.1 会被读成 192.0.168.1（公网），那正是 SSRF 的绕过路子。
     // 期望值按 RFC 6052 §2.2 的布局独立算出，不从实现派生。
-
-    // /48：64:ff9b:1::/48 是 RFC 8215 的本地段，落在默认前缀表里，不必声明。
-    const defaults = defaultPolicy();
-
-    expect(defaults.isPublicAddress("64:ff9b:1:c0a8:1:100::")).toBe(false);
-    expect(defaults.isPublicAddress("64:ff9b:1:7f00:0:100::")).toBe(false);
 
     // /56 与 /40 只能经部署声明的前缀生效，所以前缀取一段公网 IPv6 —— 否则 IPv6 层就先
     // 被判私网，根本走不到 NAT64 这条分支。
@@ -430,6 +442,18 @@ const privateResolve: ResolveAddresses = async () => ["10.0.0.7"];
 
 describe("显式放行的主机名", () => {
   const resolve = privateResolve;
+
+  it("allowHosts 的 IPv6 方括号写法与 URL.hostname 同解", async () => {
+    const policy = createUrlPolicy({
+      maxUrlLength: 2048,
+      resolve: async () => ["127.0.0.1"],
+      allowHosts: ["[::1]"],
+    });
+
+    const verdict = await policy.verify("http://[::1]/");
+
+    expect(verdict.ok).toBe(true);
+  });
 
   it("命中 allowHosts 时私网地址放行（与 Python 侧 ALLOWED_HOSTS 同解）", async () => {
     const policy = createUrlPolicy({ maxUrlLength: 2048, resolve, allowHosts: ["Intranet.Local"] });
@@ -819,7 +843,9 @@ describe("redactUrlSecrets：展示层脱敏", () => {
   });
 
   it("无 scheme 的 user:pass@host 形态（urlsplit 会读成 scheme 的那一类）", () => {
-    expect(redactUrlSecrets("user:pass@93.184.216.34/:8080/x")).toBe("***@93.184.216.34/:8080/x");
+    // 与 py/redact.py 同解：没有端口时保留被误读的 scheme（`user:`），只摘 userinfo。
+    expect(redactUrlSecrets("user:pass@93.184.216.34/:8080/x")).toBe("user:93.184.216.34/:8080/x");
+    expect(redactUrlSecrets("user:pass@host:8080/x")).toBe("host:8080/x");
   });
 
   it("没有 userinfo 时原样返回", () => {
@@ -843,7 +869,42 @@ describe("redactUrlSecrets：展示层脱敏", () => {
   it("前导空白不挡住识别，且空白原样保留", () => {
     expect(redactUrlSecrets("  https://user:pw@example.com/")).toBe("  https://***@example.com/");
     expect(redactUrlSecrets("  //user:pw@example.com/")).toBe("  //***@example.com/");
-    expect(redactUrlSecrets("  user:pw@example.com/")).toBe("  ***@example.com/");
+    expect(redactUrlSecrets("  user:pw@example.com/")).toBe("  user:example.com/");
+  });
+
+  it("opaque URI 的普通邮件地址保留，像代理 userinfo 的那一段才遮", () => {
+    expect(redactUrlSecrets("mailto:user@example.com")).toBe("mailto:user@example.com");
+    expect(redactUrlSecrets("mailto:pass@proxy:8080")).toBe("mailto:***@proxy:8080");
+    expect(redactUrlSecrets("mailto:user:pass@example.com")).toBe("mailto:***@example.com");
+    expect(redactUrlSecrets("data:text/plain,user@example.com")).toBe(
+      "data:text/plain,user@example.com",
+    );
+  });
+
+  it("路径矩阵参数 jsessionid 也脱敏", () => {
+    expect(redactUrlSecrets("https://a.test/path;jsessionid=SECRET?page=2")).toBe(
+      "https://a.test/path;jsessionid=<redacted>?page=2",
+    );
+    expect(redactUrlSecrets("https://a.test/a;b=c")).toBe("https://a.test/a;b=c");
+  });
+
+  it("控制字符与 DEL 不原样返回", () => {
+    for (const raw of [
+      "http://example.com/a\nb",
+      "http://example.com/a\tb",
+      "\u0000http://a.test/",
+    ]) {
+      const out = redactUrlSecrets(raw);
+
+      // oxlint-disable-next-line eslint/no-control-regex
+      expect(out).not.toMatch(/[\u0000-\u001F\u007F]/u);
+    }
+  });
+
+  it("没有 `//` 的自定义 scheme 也按同一套 authority 规则摘 userinfo", () => {
+    expect(redactUrlSecrets("myapp:user@example.com/path")).toBe("myapp:example.com/path");
+    expect(redactUrlSecrets("myapp:user@example.com")).toBe("myapp:example.com");
+    expect(redactUrlSecrets("file:user@example.com/path")).toBe("file:example.com/path");
   });
 
   it("协议相对但 @ 前有路径分隔的是普通路径，不动", () => {
@@ -871,13 +932,43 @@ describe("redactUrlSecrets：展示层脱敏", () => {
     );
   });
 
+  it("片段第一个 ? 之前的令牌也脱敏", () => {
+    expect(
+      redactUrlSecrets("https://example.test/cb#access_token=secret-value&next=https://x?y=1"),
+    ).toBe("https://example.test/cb#access_token=<redacted>&next=https://x?y=1");
+  });
+
+  it("片段里嵌套的 ?token 也脱敏", () => {
+    expect(
+      redactUrlSecrets("https://example.test/cb#/route?next=https://x?token=secret-value"),
+    ).toBe("https://example.test/cb#/route?next=https://x?token=<redacted>");
+    expect(redactUrlSecrets("https://example.test/cb#a?b?token=secret-value")).toBe(
+      "https://example.test/cb#a?b?token=<redacted>",
+    );
+    expect(redactUrlSecrets("https://example.test/cb#?token=secret-value")).toBe(
+      "https://example.test/cb#?token=<redacted>",
+    );
+  });
+
+  it("百分号编码与加号的参数名也按同一套归一规则判", () => {
+    expect(redactUrlSecrets("https://example.test/x?access%5Ftoken=secret-value")).toBe(
+      "https://example.test/x?access%5Ftoken=<redacted>",
+    );
+    expect(redactUrlSecrets("https://example.test/x?access%2Dtoken=secret-value")).toBe(
+      "https://example.test/x?access%2Dtoken=<redacted>",
+    );
+    expect(redactUrlSecrets("https://example.test/x?access+token=secret-value")).toBe(
+      "https://example.test/x?access+token=<redacted>",
+    );
+  });
+
   it("参数名归一与 Python 侧一致：大小写、连字符、下划线与驼峰都命中", () => {
     expect(
       redactUrlSecrets(
-        "https://example.test/?X-API-Key=a&clientSecret=b&sessionId=c&xAmzSecurityToken=d",
+        "https://example.test/?X-API-Key=a&clientSecret=b&sessionId=c&xAmzSecurityToken=d&sid=e",
       ),
     ).toBe(
-      "https://example.test/?X-API-Key=<redacted>&clientSecret=<redacted>&sessionId=<redacted>&xAmzSecurityToken=<redacted>",
+      "https://example.test/?X-API-Key=<redacted>&clientSecret=<redacted>&sessionId=<redacted>&xAmzSecurityToken=<redacted>&sid=<redacted>",
     );
   });
 
@@ -893,6 +984,12 @@ describe("redactUrlSecrets：展示层脱敏", () => {
     );
     expect(redactUrlSecrets("http://user:pw@[::1/x?token=secret-value")).toBe(
       "http://***@[::1/x?token=<redacted>",
+    );
+    expect(redactUrlSecrets("https://a.test/x?next=//user:pass@evil.test/cb")).toBe(
+      "https://a.test/x?next=//***@evil.test/cb",
+    );
+    expect(redactUrlSecrets("https://a.test/x#next=//user:pass@evil.test/cb")).toBe(
+      "https://a.test/x#next=//***@evil.test/cb",
     );
   });
 });

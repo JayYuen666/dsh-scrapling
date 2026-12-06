@@ -240,7 +240,7 @@ let asScript;
 try {
   asScript = invokedAsScript();
 } catch (error) {
-  // 判不出「是不是被当脚本调起」时按**是**处理：多跑一次检查的代价远小于静默放行。
+  // gates-allow: 判不出「是不是被当脚本调起」时按**是**处理：多跑一次检查的代价远小于静默放行。
   process.stderr.write(
     `[coverage-floor] 判不出本次是否被当脚本调起（${String(error)}）；按「是」处理，照常检查。\n`,
   );

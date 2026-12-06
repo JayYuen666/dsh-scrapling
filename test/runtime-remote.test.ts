@@ -51,10 +51,17 @@ function writeState(dataDir: string, packs: unknown): void {
   writeFileSync(path.join(dataDir, "runtime", MANIFEST_STATE), JSON.stringify({ packs }));
 }
 
+/** 与 `py/runtime-requirements.txt` 的钉版一致；独立写出，避免用被测实现反推期望。 */
+const CORE_DIST_INFO = ["scrapling-0.5.2.dist-info", "lxml-6.2.1.dist-info"] as const;
+
 function installCoreFiles(dataDir: string): void {
   const bin = path.join(dataDir, "runtime", "venv", "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(path.join(bin, "python3"), "#!/bin/sh\n", { mode: 0o755 });
+  const sitePackages = path.join(dataDir, "runtime", "venv", "lib", "python3.14", "site-packages");
+  for (const marker of CORE_DIST_INFO) {
+    mkdirSync(path.join(sitePackages, marker), { recursive: true });
+  }
 }
 
 function installBrowserFiles(dataDir: string): void {
@@ -262,6 +269,17 @@ function fakeJobs(
   };
 }
 
+/** 造一个只带 runtime-requirements 钉版的包根，避免测试误用仓内 `_env/.venv`。 */
+function repoRootFixture(): string {
+  const root = tempDir();
+  mkdirSync(path.join(root, "py"), { recursive: true });
+  writeFileSync(
+    path.join(root, "py", "runtime-requirements.txt"),
+    "scrapling==0.5.2\nlxml==6.2.1\n",
+  );
+  return root;
+}
+
 function depsOf(
   dataDir: string,
   jobs: FakeJobs,
@@ -269,7 +287,7 @@ function depsOf(
 ): RuntimeRemoteDeps {
   return {
     dataDir,
-    repoRoot: tempDir(),
+    repoRoot: repoRootFixture(),
     pythonBin: "",
     io: {} as never,
     jobsOf: () => jobs.registry,

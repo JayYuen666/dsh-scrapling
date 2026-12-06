@@ -16,10 +16,12 @@ import asyncio
 import base64
 import concurrent.futures
 import contextlib
+import faulthandler
 import gc
 import hashlib
 import http.server
 import io
+import ipaddress
 import json
 import os
 import queue
@@ -52,6 +54,17 @@ for _stream in (sys.stdout, sys.stderr):
     _reconfigure = getattr(_stream, "reconfigure", None)
     if callable(_reconfigure):
         _reconfigure(encoding="utf-8", errors="backslashreplace")
+
+# 整轮墙钟上限：任何一处卡住都不能让门禁无限挂起。faulthandler 的看门狗住在 C 层，
+# 主线程卡在 write/join 时也能打印全部线程栈并退出（退出码 1）。默认 20 分钟，正常
+# 全量约 2 分钟；DSH_TEST_DEADLINE_SECONDS=0 关闭，负值同样按关闭处理。
+if __name__ == "__main__":
+    try:
+        _DEADLINE_SECONDS = float(os.environ.get("DSH_TEST_DEADLINE_SECONDS", "1200"))
+    except ValueError:
+        _DEADLINE_SECONDS = 1200.0
+    if _DEADLINE_SECONDS > 0:
+        faulthandler.dump_traceback_later(_DEADLINE_SECONDS, exit=True)
 
 PAGE = b"""<!doctype html><html><head><title>SPA Shell</title></head>
 <body><div id="app">LOADING_PLACEHOLDER</div>
@@ -99,7 +112,8 @@ SEARXNG_PAYLOAD = (
     b'{"results":[{"url":"https://searx.example/a","title":"SEARX-HIT","content":"from the searxng stub"}]}'
 )
 DDG_HTML = (
-    b'<html><body><div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg='
+    b'<html><body><input type="hidden" name="vqd" value="test-vqd">'
+    b'<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg='
     b'https%3A%2F%2Fexample.com%2Fddg-hit">DDG-HIT</a><a class="result__snippet">from the ddg stub</a></div>'
     b'<div class="result"><a class="result__a" href="https://example.com/plain-hit">PLAIN-HIT</a></div></body></html>'
 )
@@ -134,6 +148,11 @@ passes = 0
 MIN_CHECKS_WITH_BROWSER = 1066
 MIN_CHECKS_WITHOUT_BROWSER = 983
 
+# 逐条 PASS 一千多行，stdout 读端一停就会把进程堵在 write 上；默认每 25 条打一个点，
+# 失败仍逐条完整打印。DSH_TEST_VERBOSE=1 恢复旧的逐条 PASS。
+_VERBOSE = os.environ.get("DSH_TEST_VERBOSE") == "1"
+_DOT_EVERY = 25
+
 
 def check(name: str, condition: bool, detail: str = "") -> None:
     """记一条断言结果。
@@ -145,10 +164,28 @@ def check(name: str, condition: bool, detail: str = "") -> None:
     global passes  # noqa: PLW0603 —— 手写断言框架的计数器，收在一处比分号传递好读
     if condition:
         passes += 1
-        print(f"  PASS  {name}")
+        if _VERBOSE:
+            print(f"  PASS  {name}")
+        elif passes % _DOT_EVERY == 0:
+            print(".", end="", flush=True)
     else:
         failures.append(f"{name} -- {detail}")
-        print(f"  FAIL  {name}  {detail}")
+        print(f"\n  FAIL  {name}  {detail}", flush=True)
+
+
+def join_threads(threads: list[threading.Thread], timeout: float, label: str) -> None:
+    """在统一 deadline 内 join；仍有线程活着就点名抛错，而不是把主线程永久挂住。
+
+    :param threads - 要等的线程
+    :param timeout - 总等待预算（秒），从本函数进入时算起
+    :param label - 抛错时点名是哪一节
+    """
+    deadline = time.monotonic() + timeout
+    for thread in threads:
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    alive = [thread.name for thread in threads if thread.is_alive()]
+    if alive:
+        raise AssertionError(f"{label}: 线程在 {timeout:.0f}s 内没有退出：{', '.join(alive)}")
 
 
 def expect_error(code: str, run: Any) -> Any:
@@ -312,10 +349,22 @@ class Sidecar:
             self.counter += 1
             self.send_raw_frame({"id": str(self.counter), "method": "shutdown"})
             self.read_frame()
+        # 关 stdin 是第二道收尾：shutdown 帧没被读到（或桥已卡住）时，EOF 仍会触发
+        # read_loop 的 _shutdown_all；随后 wait 才有机会真的等到它退出。
+        with suppress(Exception):
+            if self.proc.stdin is not None:
+                self.proc.stdin.close()
         try:
             self.proc.wait(timeout=15)
         except subprocess.TimeoutExpired:  # pragma: no cover
-            self.proc.kill()
+            with suppress(Exception):
+                self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                with suppress(Exception):
+                    self.proc.wait(timeout=5)
         shutil.rmtree(self.cwd, ignore_errors=True)
 
 
@@ -471,11 +520,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(XHR_PAYLOAD, "application/json", {"Set-Cookie": "sid=secret"})
             return
         if route in ("/tavily", "/tavilyecho"):
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length).decode(errors="replace") if length else ""
             if route == "/tavilyecho":
-                length = int(self.headers.get("Content-Length") or 0)
-                raw = self.rfile.read(length).decode(errors="replace") if length else ""
                 with _SEEN_LOCK:
-                    _SEEN_LIMITS.append({"backend": "tavily", "body": json.loads(raw or "{}")})
+                    _SEEN_LIMITS.append(
+                        {
+                            "backend": "tavily",
+                            "body": json.loads(raw or "{}"),
+                            "authorization": self.headers.get("Authorization"),
+                        }
+                    )
             self._send(TAVILY_PAYLOAD, "application/json")
             return
         if route == "/serper":
@@ -484,6 +539,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with _SEEN_LOCK:
                 _SEEN_LIMITS.append({"backend": "serper", "body": json.loads(raw or "{}")})
             self._send(SERPER_PAYLOAD, "application/json")
+            return
+        if route == "/ddg":
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length).decode(errors="replace") if length else ""
+            with _SEEN_LOCK:
+                _SEEN_LIMITS.append({"backend": "duckduckgo", "body": dict(parse_qsl(raw))})
+            self._send(DDG_HTML, "text/html; charset=utf-8")
             return
         if route == "/serper429":
             self.send_response(429)
@@ -809,11 +871,10 @@ def run(sidecar: Sidecar, base: str, caps: dict[str, Any]) -> None:
         sidecar.send_raw_frame({"id": request_id, "method": "ping", "params": {"n": index}})
         answers[request_id] = {"pending": True}
 
-    threads = [threading.Thread(target=worker, args=(index,)) for index in range(6)]
+    threads = [threading.Thread(target=worker, args=(index,), name=f"ping-{index}", daemon=True) for index in range(6)]
     for item in threads:
         item.start()
-    for item in threads:
-        item.join()
+    join_threads(threads, 60, "并发 ping")
     # 读回必须有界：先前写成 while len(seen) < 6，一旦有帧没回来就永久挂住。
     seen: dict[str, Any] = {}
     for _ in range(40):
@@ -1128,16 +1189,423 @@ def run_guard() -> None:
         check("内网 HTTP 仍被拦", route.aborted, repr(vars(route)))
 
         old_page = FakePage()
-        # 旧版 Playwright 没这个方法：install 不该因此炸，且要如实报出没覆盖。
+        # 旧版 Playwright 没这个方法：install 直接拒绝浏览器路径，且能力报告为 False。
         old_page.route_web_socket = None  # type: ignore[assignment]
-        guard.install(old_page)
-        check(
-            "旧版 Playwright 下如实报出 WS 未覆盖",
-            guard.websocket_guard_supported(old_page) is False,
-            "",
-        )
+        try:
+            guard.install(old_page)
+        except RuntimeError as error:
+            refused = "route_web_socket is unavailable" in str(error)
+        else:
+            refused = False
+        check("旧版 Playwright 下拒绝浏览器路径", refused, "")
+        check("旧版 Playwright 下如实报出 WS 未覆盖", guard.websocket_guard_supported(old_page) is False, "")
     finally:
         guard.configure(allowed_hosts=frozenset())
+
+
+def run_guard_hardening() -> None:  # noqa: C901 —— 安全边界用例按主题平铺
+    """本轮加固的边界分支：NAT64 本地用途、多播、代理语法、context 路由与异常关闭。"""
+    sys.path.insert(0, str(PY_DIR))
+    import ipaddress
+    from unittest.mock import patch
+
+    import guard
+    import media
+
+    saved_hosts = guard.ALLOWED_HOSTS
+    saved_prefixes = guard.EXTRA_NAT64_PREFIXES
+    saved_proxy = guard.PROXY_URL
+    saved_bypass = guard._BYPASS_ENTRIES
+    saved_env_proxies = guard._ENV_PROXIES
+    try:
+        # RFC 8215 的本地用途 /48 不是 RFC 6052 的 /48：配置面给出它时必须拒绝，
+        # 且日志要说清原因，而不是静默按错误布局抽内嵌 IPv4。
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            guard.configure(nat64_prefixes=("64:ff9b:1::/48", "64:ff9b:1::/96"))
+        check(
+            "本地用途 NAT64 /48 被忽略并记录原因",
+            "RFC 8215" in log.getvalue(),
+            log.getvalue(),
+        )
+        tables = guard._nat64_tables()
+        check(
+            "只有显式 /96 的本地用途前缀进入解析表",
+            any(str(network) == "64:ff9b:1::/96" for network, _, _ in tables)
+            and not any(str(network) == "64:ff9b:1::/48" for network, _, _ in tables),
+            repr(tables),
+        )
+        saved_extra = guard.EXTRA_NAT64_PREFIXES
+        guard.EXTRA_NAT64_PREFIXES = ("64:ff9b:1::/48",)
+        try:
+            check("直接构造解析表也跳过本地用途 /48", len(guard._nat64_tables()) == 1, repr(guard._nat64_tables()))
+        finally:
+            guard.EXTRA_NAT64_PREFIXES = saved_extra
+
+        # 多播不是可路由的单播目标：字面量、WHATWG 旧写法、以及 DNS 答案三条路都要判拒。
+        for host in ("224.0.0.1", "ff02::1", "0xe0000001", "64:ff9b:1::1"):
+            check(f"多播/本地用途字面量判拒（{host}）", guard.is_public_address(host) is False, host)
+        real_getaddrinfo = guard.socket.getaddrinfo
+        real_synthetic = guard._SYNTHETIC_POOL
+
+        def multicast_answers(host: str, *_args: object, **_kwargs: object) -> list[_AddrInfo]:
+            if host == "multicast.test":
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("224.0.0.1", 0))]
+            if host == "local-use.test":
+                return cast(
+                    list[_AddrInfo],
+                    [
+                        (
+                            socket.AF_INET6,
+                            socket.SOCK_STREAM,
+                            6,
+                            "",
+                            ("64:ff9b:1::1", 0, 0, 0),
+                        )
+                    ],
+                )
+            raise OSError("no such host")
+
+        guard.socket.getaddrinfo = multicast_answers  # type: ignore[assignment]
+        guard._SYNTHETIC_POOL = None
+        guard._dns_cache_clear()
+        try:
+            check("DNS 答案里的多播地址判拒", guard.is_public_address("multicast.test") is False, "")
+            check("DNS 答案里的本地用途地址判拒", guard.is_public_address("local-use.test") is False, "")
+        finally:
+            guard.socket.getaddrinfo = real_getaddrinfo
+            guard._SYNTHETIC_POOL = real_synthetic
+            guard._dns_cache_clear()
+
+        # ALLOWED_HOSTS 与 Host 同解：大小写归一，且名字必须可解析。
+        guard.configure(allowed_hosts=frozenset({"Allowed.Test"}))
+        check("ALLOWED_HOSTS 配置时统一小写", "allowed.test" in guard.ALLOWED_HOSTS, repr(guard.ALLOWED_HOSTS))
+        guard.configure(allowed_hosts=frozenset({"[::1]"}))
+        check("ALLOWED_HOSTS 的 IPv6 方括号被归一", "::1" in guard.ALLOWED_HOSTS, repr(guard.ALLOWED_HOSTS))
+        check("显式放行的 IPv6 回环可用", guard.is_public_address("::1") is True, "")
+        allowed, _ = guard.url_allowed("http://[::1]/")
+        check("URL 里的 IPv6 方括号命中放行名单", allowed is True, "")
+
+        def no_answer(_host: str, *_args: object, **_kwargs: object) -> list[_AddrInfo]:
+            raise OSError("resolver down")
+
+        guard.socket.getaddrinfo = no_answer  # type: ignore[assignment]
+        guard._dns_cache_clear()
+        try:
+            check("ALLOWED_HOSTS 的名字解析失败仍判拒", guard.is_public_address("allowed.test") is False, "")
+            allowed, reason = guard.url_allowed("http://ALLOWED.TEST/")
+            check("URL 大小写不同也按名单判拒（解析失败）", allowed is False and "resolve" in reason, reason)
+        finally:
+            guard.socket.getaddrinfo = real_getaddrinfo
+            guard._dns_cache_clear()
+
+        # 代理语法：CIDR、host:port、方括号 IPv6、端口 0 与 socks5h。
+        for host, entry, expected in (
+            ("10.1.2.3", "10.0.0.0/8", True),
+            ("fd00::1", "fd00::/8", True),
+            ("[::1]", "[::1]", True),
+            ("[::1]:8080", "[::1]", True),
+            ("x.test:8080", "x.test", True),
+            ("x.test", "x.test:443", True),
+            ("x.test", "*.x.test", True),
+            ("not-an-ip", "10.0.0.0/8", False),
+        ):
+            check(f"NO_PROXY 语法：{host} vs {entry}", guard._host_matches(host, entry) is expected, "")
+        check("代理端口 0 直接判为不可用", guard.split_proxy("http://127.0.0.1:0") is None, "")
+        check("主机归一化：缺右括号的方括号原样保留", guard._bare_host("[") == "[", repr(guard._bare_host("[")))
+        check(
+            "主机归一化：非数字端口不当端口剥",
+            guard._bare_host("x.test:abc") == "x.test:abc",
+            repr(guard._bare_host("x.test:abc")),
+        )
+        check(
+            "主机归一化：方括号 IPv6 去括号",
+            guard._bare_host("[::1]:8080") == "::1",
+            repr(guard._bare_host("[::1]:8080")),
+        )
+        check(
+            "解析分支的本地用途地址判拒",
+            guard._acceptable_resolved(ipaddress.IPv6Address("64:ff9b:1::1")) is False,
+            "",
+        )
+
+        socks = guard.split_proxy("socks5h://h.test:1080")
+        check(
+            "socks5h 折成 socks5",
+            socks == {"server": "socks5://h.test:1080", "username": "", "password": ""},  # nosec B105 —— 断言空口令
+            repr(socks),
+        )
+        bracket = guard.split_proxy("http://[::1]:8080")
+        check(
+            "代理方括号 IPv6 保留括号",
+            bracket == {"server": "http://[::1]:8080", "username": "", "password": ""},  # nosec B105 —— 断言空口令
+            repr(bracket),
+        )
+
+        # 配置刷新：环境变量撤掉后，上一轮的名单/前缀不能继续生效。
+        os.environ[guard.ALLOWED_HOSTS_ENV] = "Env.Test"
+        os.environ[guard.NAT64_PREFIXES_ENV] = "64:ff9b:1::/48"
+        guard.configure_from_env()
+        check("环境变量名单归一为小写", "env.test" in guard.ALLOWED_HOSTS, repr(guard.ALLOWED_HOSTS))
+        os.environ.pop(guard.ALLOWED_HOSTS_ENV, None)
+        os.environ.pop(guard.NAT64_PREFIXES_ENV, None)
+        guard.configure_from_env()
+        check("撤掉环境变量后名单清空", frozenset() == guard.ALLOWED_HOSTS, repr(guard.ALLOWED_HOSTS))
+        check("撤掉环境变量后 NAT64 前缀清空", guard.EXTRA_NAT64_PREFIXES == (), repr(guard.EXTRA_NAT64_PREFIXES))
+
+        # 判定异常必须失败关闭；route handler 不能把异常漏回 Playwright。
+        log = io.StringIO()
+        page = FakePage()
+        guard.install(page)
+        with patch.object(guard, "url_allowed", side_effect=RuntimeError("boom")):
+            route = FakeRoute("http://127.0.0.1:9/x")
+            with contextlib.redirect_stderr(log):
+                page.handler("route")(route)  # type: ignore[operator]
+        check("handler 内判定异常按拦截处理", route.aborted and "URL guard failed" in log.getvalue(), log.getvalue())
+
+        with patch.object(guard, "_host_verdict", side_effect=UnicodeError("bad host")):
+            allowed, reason, addresses = guard.url_allowed_addresses("http://x.test/")
+        check("主机编码异常收成判定而非抛出", allowed is False and "encoding" in reason and addresses == (), reason)
+
+        # 静态钉扎读的是 url_allowed 同一次解析交回的地址，不能重新解析。
+        with patch.object(guard, "_host_verdict", return_value=(True, ("203.0.113.7",))):
+            allowed, _, addresses = guard.url_allowed_addresses("https://pin.test/x")
+        check(
+            "同上下文记录命中 host 时交回地址",
+            allowed and guard.allowed_addresses_for("https://pin.test/x") == addresses,
+            repr(addresses),
+        )
+        check("记录不跨 host", guard.allowed_addresses_for("https://other.test/x") == (), "")
+        check("畸形 URL 不给旧地址", guard.allowed_addresses_for("https://[::1") == (), "")
+        guard._LAST_ALLOWED.set(None)  # 测的是同上下文记录的清空语义
+        check("没有记录时不给地址", guard.allowed_addresses_for("https://pin.test/x") == (), "")
+
+        # 没有 route 方法的页，以及不可弱引用的页：注册路径要能退回私有标记且只挂一次。
+        class _NoRoutePage(FakePage):
+            route = None  # type: ignore[assignment]
+
+        no_route = _NoRoutePage()
+        guard.install(no_route)
+        check(
+            "没有 route 的页不伪造注册",
+            [name for name, _, _ in no_route.routes] == ["route_web_socket"],
+            repr(no_route.routes),
+        )
+
+        class _SlotsPage:
+            __slots__ = ("routes", "_dsh_guard_route_installed", "_dsh_guard_ws_installed")
+
+            def __init__(self) -> None:
+                self.routes: list[tuple[str, object, str]] = []
+
+            def route(self, pattern: str, handler: object) -> None:
+                self.routes.append(("route", handler, pattern))
+
+            def route_web_socket(self, pattern: str, handler: object) -> None:
+                self.routes.append(("route_web_socket", handler, pattern))
+
+        slots_page = _SlotsPage()
+        guard.install(slots_page)
+        guard.install(slots_page)
+        kinds = [name for name, _, _ in slots_page.routes]
+        check(
+            "不可弱引用的页用私有标记避免重复注册",
+            kinds.count("route") == 1 and kinds.count("route_web_socket") == 1,
+            repr(kinds),
+        )
+
+        # context 有 CDP 但装不上：安装器要记录「重定向逐跳未覆盖」，不能把主路径炸掉。
+        class _CdpContext:
+            def __init__(self) -> None:
+                self.routes: list[tuple[str, object, str]] = []
+
+            def route(self, pattern: str, handler: object) -> None:
+                self.routes.append(("route", handler, pattern))
+
+            def route_web_socket(self, pattern: str, handler: object) -> None:
+                self.routes.append(("route_web_socket", handler, pattern))
+
+            def new_cdp_session(self, _page: object) -> object:
+                return object()
+
+        class _CdpPage(FakePage):
+            def __init__(self) -> None:
+                super().__init__()
+                self.context = _CdpContext()
+
+        cdp_page = _CdpPage()
+        log = io.StringIO()
+        with (
+            patch.object(media, "_guard_for_page", return_value=None),
+            patch.object(media, "_install_browser_header_guard", return_value=False),
+            contextlib.redirect_stderr(log),
+        ):
+            guard.install(cdp_page)
+        check("CDP 不可用时明确报出逐跳未覆盖", "CDP is unavailable" in log.getvalue(), log.getvalue())
+
+        # 没有 WebSocket API 的页要如实返回 False，并且直接拒绝浏览器路径，
+        # 而不是带着一条已知可绕过的 WS 缺口继续跑。
+        no_ws = FakePage()
+        no_ws.route_web_socket = None  # type: ignore[assignment]
+        check("无 WS API 的页能力报告为 False", guard.websocket_guard_supported(no_ws) is False, "")
+        try:
+            guard.install(no_ws)
+        except RuntimeError as error:
+            refused = "route_web_socket is unavailable" in str(error)
+        else:
+            refused = False
+        check("无 WS API 时 install 直接拒绝浏览器路径", refused, repr(no_ws.routes))
+        check(
+            "拒绝时没有注册 WS 路由",
+            [name for name, _, _ in no_ws.routes] == ["route"],
+            repr(no_ws.routes),
+        )
+
+        # context 有 route_web_socket 但能力探测为 False：install_websocket 必须自己拦下，
+        # 不能因为调用方看到 callable 就假定它可用；这一态同样拒绝整条浏览器路径。
+        class _CtxWithWs(FakePage):
+            def __init__(self) -> None:
+                super().__init__()
+                self.context = self
+
+        ctx_page = _CtxWithWs()
+        with patch.object(guard, "websocket_guard_supported", return_value=False):
+            try:
+                guard.install(ctx_page)
+            except RuntimeError as error:
+                refused = "route_web_socket is unavailable" in str(error)
+            else:
+                refused = False
+        check(
+            "能力探测为 False 时 install 拒绝浏览器路径",
+            refused and [name for name, _, _ in ctx_page.routes] == ["route"],
+            repr(ctx_page.routes),
+        )
+
+        cdp_error_page = _CdpPage()
+        log = io.StringIO()
+        with (
+            patch.object(media, "_guard_for_page", side_effect=RuntimeError("cdp boom")),
+            contextlib.redirect_stderr(log),
+        ):
+            guard.install(cdp_error_page)
+        check("CDP 补装异常被收住并记录", "failed to install CDP" in log.getvalue(), log.getvalue())
+
+        # async Playwright 的 route / route_web_socket / new_cdp_session 返回 coroutine；
+        # 同步守卫不 await 就等于没装上路由，必须 fail-closed，而不是让浏览器路径裸跑。
+        class _AsyncContext:
+            async def route(self, _pattern: str, _handler: object) -> None:
+                return None
+
+            def route_web_socket(self, _pattern: str, _handler: object) -> None:
+                return None
+
+        class _AsyncPage(FakePage):
+            def __init__(self) -> None:
+                super().__init__()
+                self.context = _AsyncContext()
+
+        async_page = _AsyncPage()
+        try:
+            guard.install(async_page)
+        except RuntimeError as error:
+            async_refused = "async Playwright pages are not supported" in str(error)
+        else:
+            async_refused = False
+        check("async page 的路由方法被 fail-closed 拒绝", async_refused, repr(async_page.routes))
+        check("async page 拒绝时没有注册任何路由", async_page.routes == [], repr(async_page.routes))
+
+        class _AwaitableRoute:
+            def __init__(self) -> None:
+                self.closed = False
+
+            def __await__(self) -> Any:
+                return iter(())
+
+            def close(self) -> None:
+                self.closed = True
+
+        class _AwaitableContext:
+            def __init__(self) -> None:
+                self.result = _AwaitableRoute()
+
+            def route(self, _pattern: str, _handler: object) -> object:
+                return self.result
+
+            def route_web_socket(self, _pattern: str, _handler: object) -> None:
+                return None
+
+        class _AwaitablePage(FakePage):
+            def __init__(self) -> None:
+                super().__init__()
+                self.context = _AwaitableContext()
+
+        awaitable_page = _AwaitablePage()
+        try:
+            guard.install(awaitable_page)
+        except RuntimeError as error:
+            awaitable_refused = "route returned an awaitable" in str(error)
+        else:
+            awaitable_refused = False
+        check(
+            "同步 route 返回 awaitable 时 fail-closed",
+            awaitable_refused and awaitable_page.context.result.closed,
+            repr(awaitable_page.routes),
+        )
+
+        class _AwaitableNoClose:
+            def __await__(self) -> Any:
+                return iter(())
+
+        class _NoCloseContext:
+            def route(self, _pattern: str, _handler: object) -> object:
+                return _AwaitableNoClose()
+
+            def route_web_socket(self, _pattern: str, _handler: object) -> None:
+                return None
+
+        class _NoClosePage(FakePage):
+            def __init__(self) -> None:
+                super().__init__()
+                self.context = _NoCloseContext()
+
+        no_close_page = _NoClosePage()
+        try:
+            guard.install(no_close_page)
+        except RuntimeError as error:
+            no_close_refused = "route returned an awaitable" in str(error)
+        else:
+            no_close_refused = False
+        check("awaitable 没有 close 时也 fail-closed", no_close_refused, repr(no_close_page.routes))
+
+        class _UnhashablePage:
+            __hash__ = cast(Any, None)
+
+            def __init__(self) -> None:
+                self.routes: list[object] = []
+                self.websockets: list[object] = []
+
+            def route(self, _pattern: str, handler: object) -> None:
+                self.routes.append(handler)
+
+            def route_web_socket(self, _pattern: str, handler: object) -> None:
+                self.websockets.append(handler)
+
+        unhashable = _UnhashablePage()
+        guard.install(unhashable)
+        guard.install(unhashable)
+        check(
+            "不可弱引用的 owner 去重不重复注册",
+            len(unhashable.routes) == 1 and len(unhashable.websockets) == 1,
+            repr((unhashable.routes, unhashable.websockets)),
+        )
+    finally:
+        guard.ALLOWED_HOSTS = saved_hosts
+        guard.EXTRA_NAT64_PREFIXES = saved_prefixes
+        guard.PROXY_URL = saved_proxy
+        guard._BYPASS_ENTRIES = saved_bypass
+        guard._ENV_PROXIES = saved_env_proxies
+        guard._dns_cache_clear()
 
 
 class _Selectors(list[Any]):
@@ -1147,10 +1615,12 @@ class _Selectors(list[Any]):
 
 
 HOSTILE = b"""<!doctype html><html><body>
-<div id="visible">VISIBLE-OK</div>
+<div id="visible">VISIBLE-OK<div hidden>HIDDEN-INSIDE-LEAK</div></div>
 <script>var s="SCRIPT-LEAK"</script><style>.x{}</style>
 <div style="display:none">HIDDEN-INJECTION</div>
 <div aria-hidden="true">ARIA-HIDDEN-LEAK</div>
+<div hidden>HIDDEN-ATTR-LEAK</div>
+<input type="hidden" value="HIDDEN-INPUT-LEAK">
 <template>TEMPLATE-LEAK</template><noscript>NOSCRIPT-LEAK</noscript>
 <!-- HTML-COMMENT-INJECTION -->
 <img src=x onerror="fetch('http://169.254.169.254/latest/meta-data/')">
@@ -1163,6 +1633,9 @@ LEAK_MARKERS = (
     "SCRIPT-LEAK",
     "HIDDEN-INJECTION",
     "ARIA-HIDDEN-LEAK",
+    "HIDDEN-ATTR-LEAK",
+    "HIDDEN-INSIDE-LEAK",
+    "HIDDEN-INPUT-LEAK",
     "TEMPLATE-LEAK",
     "NOSCRIPT-LEAK",
     "HTML-COMMENT-INJECTION",
@@ -1530,13 +2003,14 @@ def _pdf_bytes(texts: list[str]) -> bytes:
     return bytes(body)
 
 
-def run_documents(sidecar: Sidecar) -> None:
+def run_documents(sidecar: Sidecar) -> None:  # noqa: C901 —— 文档工具的多分支端到端清单
     """PDF：文本/页数、三类拒绝、缺依赖与临时文件清理。"""
     sys.path.insert(0, str(PY_DIR))
     try:
         import adapters
         import bridge
         import guard
+        import media
     finally:
         sys.path.remove(str(PY_DIR))
     try:
@@ -1545,22 +2019,32 @@ def run_documents(sidecar: Sidecar) -> None:
         check("document 模块存在", False, repr(error))
         return
 
+    from unittest.mock import patch
+
     from pypdf import PdfReader, PdfWriter
 
     plain = _pdf_bytes(["PDF FIRST PAGE", "PDF SECOND PAGE"])
     scanned = _pdf_bytes([""])
     long_text = _pdf_bytes(["A" * 100, "B" * 100])
+    cjk_text = _pdf_bytes(["测" * 100])
     encrypted_buffer = io.BytesIO()
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)
     writer.encrypt("secret")
     writer.write(encrypted_buffer)
+    empty_user_buffer = io.BytesIO()
+    empty_user_writer = PdfWriter()
+    empty_user_writer.append_pages_from_reader(PdfReader(io.BytesIO(_pdf_bytes(["EMPTY USER TEXT"]))))
+    empty_user_writer.encrypt("", "owner")
+    empty_user_writer.write(empty_user_buffer)
     fixtures = {
         "/plain.pdf": plain,
         "/scanned.pdf": scanned,
         "/encrypted.pdf": encrypted_buffer.getvalue(),
+        "/empty-user.pdf": empty_user_buffer.getvalue(),
         "/invalid.pdf": b"not a pdf",
         "/long.pdf": long_text,
+        "/cjk.pdf": cjk_text,
     }
 
     class DocumentHandler(http.server.BaseHTTPRequestHandler):
@@ -1568,7 +2052,15 @@ def run_documents(sidecar: Sidecar) -> None:
 
         def do_GET(self) -> None:  # BaseHTTPRequestHandler 的命名约定
             """按路径回一份字节。"""
-            body = fixtures.get(self.path.partition("?")[0], plain)
+            path = self.path.partition("?")[0]
+            if path == "/redirect.pdf":
+                address: Any = self.server.server_address
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{address[1]}/plain.pdf")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = fixtures.get(path, plain)
             self.send_response(200)
             self.send_header("Content-Type", "application/pdf")
             if self.path.partition("?")[0] != "/liar.pdf":
@@ -1596,10 +2088,25 @@ def run_documents(sidecar: Sidecar) -> None:
             repr(result["content"])[:200],
         )
         check("document.read 成功后临时目录为空", list(temp_root.iterdir()) == [], repr(list(temp_root.iterdir())))
+        redirected = adapters.document_read({"url": base + "/redirect.pdf"})
+        check(
+            "document.read 真实重定向逐跳跟随",
+            redirected["pageCount"] == 2 and "PDF SECOND PAGE" in redirected["content"],
+            repr(redirected)[:200],
+        )
         frame = sidecar.call("document.read", {"url": base + "/plain.pdf"})
         check("sidecar document.read 成功", frame.get("ok") is True, repr(frame)[:200])
         check("sidecar 回传页数", frame.get("result", {}).get("pageCount") == 2, repr(frame)[:200])
-        expect_error("PDF_TOO_LARGE", lambda: adapters.document_read({"url": base + "/plain.pdf", "maxPages": 1}))
+        capped_pages = adapters.document_read({"url": base + "/plain.pdf", "maxPages": 1})
+        check(
+            "document.read 页数超限改为读前 N 页并截断",
+            capped_pages["pageCount"] == 2
+            and capped_pages["pagesRead"] == 1
+            and capped_pages["truncated"] is True
+            and "PDF FIRST PAGE" in capped_pages["content"]
+            and "PDF SECOND PAGE" not in capped_pages["content"],
+            repr(capped_pages)[:240],
+        )
         expect_error(
             "PDF_TOO_LARGE", lambda: adapters.document_read({"url": base + "/plain.pdf", "maxBytes": len(plain) - 1})
         )
@@ -1607,6 +2114,12 @@ def run_documents(sidecar: Sidecar) -> None:
             "PDF_TOO_LARGE", lambda: adapters.document_read({"url": base + "/liar.pdf", "maxBytes": len(plain) - 1})
         )
         expect_error("PDF_ENCRYPTED", lambda: adapters.document_read({"url": base + "/encrypted.pdf"}))
+        empty_user = adapters.document_read({"url": base + "/empty-user.pdf"})
+        check(
+            "document.read 空用户密码自动解密",
+            "EMPTY USER TEXT" in empty_user["content"],
+            repr(empty_user)[:200],
+        )
         expect_error("PDF_SCANNED", lambda: adapters.document_read({"url": base + "/scanned.pdf"}))
         expect_error("FETCH_FAILED", lambda: adapters.document_read({"url": base + "/invalid.pdf"}))
         expect_error("BAD_ARGS", lambda: adapters.document_read({"url": base + "/plain.pdf", "deployment": []}))
@@ -1622,9 +2135,15 @@ def run_documents(sidecar: Sidecar) -> None:
         check("document.read 支持鉴权请求与静态指纹", with_headers["pageCount"] == 2, repr(with_headers)[:160])
         clipped = adapters.document_read({"url": base + "/long.pdf", "maxOutputChars": 120})
         check(
-            "document.read 输出按字符截断",
-            len(clipped["content"]) <= 120 and clipped["truncated"] is True,
+            "document.read ASCII 输出按字节截断",
+            len(clipped["content"].encode("utf-8")) <= 120 and clipped["truncated"] is True,
             repr(clipped)[:200],
+        )
+        cjk_clipped = adapters.document_read({"url": base + "/cjk.pdf", "maxOutputChars": 120})
+        check(
+            "document.read CJK 输出按 UTF-8 字节截断",
+            len(cjk_clipped["content"].encode("utf-8")) <= 120 and cjk_clipped["truncated"] is True,
+            repr(cjk_clipped)[:200],
         )
         expect_error("BAD_ARGS", lambda: adapters.document_read({"url": base + "/plain.pdf", "maxPages": 0}))
         expect_error("BAD_ARGS", lambda: adapters.document_read({"url": base + "/plain.pdf", "maxBytes": False}))
@@ -1666,11 +2185,360 @@ def run_documents(sidecar: Sidecar) -> None:
             else:
                 sys.modules["pypdf"] = saved_pypdf
         check("依赖竞态也清空临时目录", list(temp_root.iterdir()) == [], repr(list(temp_root.iterdir())))
+
+        # available() 之后 sys.modules["pypdf"] 变成 None 的竞态：read() 的父进程闸门
+        # 要在 spawn 之前报 DEPENDENCY_MISSING，而不是让子进程卡在导入上。
+        waste_dir = Path(tempfile.mkdtemp(prefix="dsh-document-none-"))
+        try:
+            fake_path = waste_dir / "document.pdf"
+            fake_path.write_bytes(plain)
+            with (
+                patch.dict(sys.modules, {"pypdf": None}),
+                patch.object(document, "available", return_value=True),
+                patch.object(media, "_download_via_stream", return_value={"path": str(fake_path), "bytes": len(plain)}),
+                patch("guard.url_allowed", return_value=(True, "")),
+            ):
+                try:
+                    document.read({"url": "https://example.com/document.pdf"})
+                    check("pypdf 变成 None 时 read 报 DEPENDENCY_MISSING", False, "放行")
+                except adapters.AdapterError as error:
+                    check(
+                        "pypdf 变成 None 时 read 报 DEPENDENCY_MISSING",
+                        error.code == "DEPENDENCY_MISSING",
+                        error.code,
+                    )
+        finally:
+            shutil.rmtree(waste_dir, ignore_errors=True)
+
+        # sys.modules 里是一个没有 PdfReader 的模块：read() 的 hasattr 闸门要拒绝。
+        import types
+
+        with (
+            patch.dict(sys.modules, {"pypdf": types.ModuleType("pypdf")}),
+            patch.object(document, "available", return_value=True),
+            patch.object(media, "_download_via_stream", return_value={"path": str(fake_path), "bytes": len(plain)}),
+            patch("guard.url_allowed", return_value=(True, "")),
+        ):
+            try:
+                document.read({"url": "https://example.com/document.pdf"})
+                check("pypdf 模块缺 PdfReader 时 read 报 DEPENDENCY_MISSING", False, "放行")
+            except adapters.AdapterError as error:
+                check(
+                    "pypdf 模块缺 PdfReader 时 read 报 DEPENDENCY_MISSING",
+                    error.code == "DEPENDENCY_MISSING",
+                    error.code,
+                )
+
+        # available() 之后 sys.modules 里根本没有 pypdf 的竞态：read() 的父进程闸门
+        # 要把 ImportError 翻成 DEPENDENCY_MISSING。
+        import builtins
+
+        real_import = builtins.__import__
+
+        def missing_pypdf(name: str, *args: Any, **kwargs: Any) -> Any:
+            if name == "pypdf":
+                raise ImportError("pypdf vanished")
+            return real_import(name, *args, **kwargs)
+
+        with (
+            patch.object(document, "available", return_value=True),
+            patch.object(
+                media,
+                "_download_via_stream",
+                return_value={"path": str(fake_path), "bytes": len(plain)},
+            ),
+            patch("guard.url_allowed", return_value=(True, "")),
+            patch("builtins.__import__", side_effect=missing_pypdf),
+        ):
+            try:
+                document.read({"url": "https://example.com/document.pdf"})
+                check("pypdf 导入竞态报 DEPENDENCY_MISSING", False, "放行")
+            except adapters.AdapterError as error:
+                check(
+                    "pypdf 导入竞态报 DEPENDENCY_MISSING",
+                    error.code == "DEPENDENCY_MISSING",
+                    error.code,
+                )
+
+        # 子进程里的 _parse_pdf 自身也要被直接量到：子进程不写父进程的 coverage 数据。
+        parse_dir = Path(tempfile.mkdtemp(prefix="dsh-document-parse-"))
+        try:
+            paths = {
+                name: parse_dir / name
+                for name in ("plain.pdf", "scanned.pdf", "encrypted.pdf", "empty-user.pdf", "invalid.pdf", "cjk.pdf")
+            }
+            for name, path in paths.items():
+                path.write_bytes(fixtures["/" + name])
+            direct = document._parse_pdf(str(paths["plain.pdf"]), 2, 200_000)
+            check("_parse_pdf 直接解析两页", direct["pageCount"] == 2 and direct["pagesRead"] == 2, repr(direct)[:200])
+            direct_capped = document._parse_pdf(str(paths["plain.pdf"]), 1, 200_000)
+            check(
+                "_parse_pdf 直接页截断",
+                direct_capped["pageCount"] == 2
+                and direct_capped["pagesRead"] == 1
+                and direct_capped["truncated"] is True,
+                repr(direct_capped)[:200],
+            )
+            first_page = document._parse_pdf(str(paths["plain.pdf"]), 1, 200_000)
+            tight_separator = document._parse_pdf(
+                str(paths["plain.pdf"]),
+                2,
+                len(first_page["content"].encode("utf-8")) + 1,
+            )
+            check(
+                "_parse_pdf 预算放不下页分隔符时结束在上一页",
+                tight_separator["content"] == first_page["content"]
+                and tight_separator["pagesRead"] == 1
+                and tight_separator["truncated"] is True,
+                repr(tight_separator)[:200],
+            )
+            direct_cjk = document._parse_pdf(str(paths["cjk.pdf"]), 200, 120)
+            check(
+                "_parse_pdf 直接按 UTF-8 字节截断",
+                len(direct_cjk["content"].encode("utf-8")) <= 120 and direct_cjk["truncated"] is True,
+                repr(direct_cjk)[:200],
+            )
+            direct_scanned = document._parse_pdf(str(paths["scanned.pdf"]), 200, 200_000)
+            check("_parse_pdf 直接判扫描件", direct_scanned["code"] == "PDF_SCANNED", repr(direct_scanned))
+            direct_blank_partial = document._parse_pdf(str(paths["scanned.pdf"]), 1, 200_000)
+            check(
+                "_parse_pdf 页截断后的空白页不误报扫描件",
+                direct_blank_partial.get("ok") is False or direct_blank_partial.get("truncated") is True,
+                repr(direct_blank_partial),
+            )
+            direct_encrypted = document._parse_pdf(str(paths["encrypted.pdf"]), 200, 200_000)
+            check("_parse_pdf 需要密码时拒绝", direct_encrypted["code"] == "PDF_ENCRYPTED", repr(direct_encrypted))
+            direct_empty_user = document._parse_pdf(str(paths["empty-user.pdf"]), 200, 200_000)
+            check(
+                "_parse_pdf 空用户密码可读",
+                direct_empty_user["content"].find("EMPTY USER TEXT") >= 0,
+                repr(direct_empty_user)[:200],
+            )
+            direct_invalid = document._parse_pdf(str(paths["invalid.pdf"]), 200, 200_000)
+            check("_parse_pdf 畸形 PDF 归 FETCH_FAILED", direct_invalid["code"] == "FETCH_FAILED", repr(direct_invalid))
+            check("_clip_utf8 零预算", document._clip_utf8("x", 0) == ("", True), "")
+            check("_clip_utf8 未超预算原样返回", document._clip_utf8("abc", 10) == ("abc", False), "")
+            cleaned = document._clean_pdf_error(ValueError(f"bad {paths['plain.pdf']}"), str(paths["plain.pdf"]))
+            check("_clean_pdf_error 去掉临时路径", str(paths["plain.pdf"]) not in cleaned, cleaned)
+            check(
+                "_clean_pdf_error 空路径仍可读",
+                "ValueError" in document._clean_pdf_error(ValueError("x"), ""),
+                "",
+            )
+            with patch("pypdf.PdfReader", side_effect=MemoryError):
+                try:
+                    document._parse_pdf(str(paths["plain.pdf"]), 200, 200_000)
+                    check("_parse_pdf 让 MemoryError 穿透", False, "吞掉了")
+                except MemoryError:
+                    check("_parse_pdf 让 MemoryError 穿透", True, "")
+            with patch("pypdf.PdfReader", side_effect=ValueError(f"bad {paths['plain.pdf']}")):
+                generic = document._parse_pdf(str(paths["plain.pdf"]), 200, 200_000)
+                check(
+                    "_parse_pdf 宽异常去路径",
+                    generic["code"] == "FETCH_FAILED" and str(paths["plain.pdf"]) not in generic["message"],
+                    repr(generic),
+                )
+            from pypdf.errors import LimitReachedError
+
+            with patch("pypdf.PdfReader", side_effect=LimitReachedError("limit")):
+                limited = document._parse_pdf(str(paths["plain.pdf"]), 200, 200_000)
+                check("_parse_pdf 资源上限归 PDF_TOO_LARGE", limited["code"] == "PDF_TOO_LARGE", repr(limited))
+
+            # _parse_pdf_isolated 的父进程分支：子进程退出码、超时、结构化错误与 finally。
+            import queue as queue_module
+
+            class FakeQueue:
+                def __init__(self, payload: Any = None) -> None:
+                    self.payload = payload
+
+                def get(self, timeout: float) -> Any:
+                    if self.payload is not None:
+                        payload, self.payload = self.payload, None
+                        return payload
+                    raise queue_module.Empty
+
+                def cancel_join_thread(self) -> None:
+                    pass
+
+                def close(self) -> None:
+                    pass
+
+            class FakeProcess:
+                def __init__(self, exitcode: int | None = None, alive: bool = False) -> None:
+                    self.exitcode = exitcode
+                    self.alive = alive
+                    self.killed = False
+
+                def start(self) -> None:
+                    pass
+
+                def is_alive(self) -> bool:
+                    return self.alive
+
+                def join(self, timeout: float | None = None) -> None:
+                    pass
+
+                def kill(self) -> None:
+                    self.killed = True
+
+            class FakeContext:
+                def __init__(self, process: FakeProcess, payload: Any = None) -> None:
+                    self.process = process
+                    self.queue = FakeQueue(payload)
+
+                def Queue(self, maxsize: int) -> FakeQueue:  # noqa: N802 —— 复刻 multiprocessing API
+                    return self.queue
+
+                def Process(self, **kwargs: Any) -> FakeProcess:  # noqa: N802 —— 复刻 multiprocessing API
+                    return self.process
+
+            with patch("document.multiprocessing.get_context", return_value=FakeContext(FakeProcess(exitcode=70))):
+                try:
+                    document._parse_pdf_isolated("x", max_pages=1, max_output_bytes=1, timeout=1)
+                    check("_parse_pdf_isolated 退出码 70 归 RESOURCE_EXHAUSTED", False, "放行")
+                except Exception as error:  # noqa: BLE001
+                    check(
+                        "_parse_pdf_isolated 退出码 70 归 RESOURCE_EXHAUSTED",
+                        getattr(error, "code", None) == "RESOURCE_EXHAUSTED",
+                        repr(error),
+                    )
+            with patch("document.multiprocessing.get_context", return_value=FakeContext(FakeProcess(exitcode=1))):
+                try:
+                    document._parse_pdf_isolated("x", max_pages=1, max_output_bytes=1, timeout=1)
+                    check("_parse_pdf_isolated 非 70 退出码归 FETCH_FAILED", False, "放行")
+                except Exception as error:  # noqa: BLE001
+                    check(
+                        "_parse_pdf_isolated 非 70 退出码归 FETCH_FAILED",
+                        getattr(error, "code", None) == "FETCH_FAILED",
+                        repr(error),
+                    )
+            with patch(
+                "document.multiprocessing.get_context",
+                return_value=FakeContext(FakeProcess(), {"ok": False, "code": "PDF_ENCRYPTED", "message": "pw"}),
+            ):
+                try:
+                    document._parse_pdf_isolated("x", max_pages=1, max_output_bytes=1, timeout=1)
+                    check("_parse_pdf_isolated 结构化错误透传", False, "放行")
+                except Exception as error:  # noqa: BLE001
+                    check(
+                        "_parse_pdf_isolated 结构化错误透传",
+                        getattr(error, "code", None) == "PDF_ENCRYPTED",
+                        repr(error),
+                    )
+            with patch(
+                "document.multiprocessing.get_context",
+                return_value=FakeContext(FakeProcess(alive=True)),
+            ):
+                try:
+                    document._parse_pdf_isolated("x", max_pages=1, max_output_bytes=1, timeout=0.01)
+                    check("_parse_pdf_isolated 超时 kill", False, "放行")
+                except Exception as error:  # noqa: BLE001
+                    check(
+                        "_parse_pdf_isolated 超时 kill",
+                        getattr(error, "code", None) == "REQUEST_TIMEOUT",
+                        repr(error),
+                    )
+            try:
+                document._parse_pdf_isolated("x", max_pages=1, max_output_bytes=1, timeout=0)
+                check("_parse_pdf_isolated 零剩余时间被拒", False, "放行")
+            except Exception as error:  # noqa: BLE001
+                check(
+                    "_parse_pdf_isolated 零剩余时间被拒",
+                    getattr(error, "code", None) == "REQUEST_TIMEOUT",
+                    repr(error),
+                )
+
+            class _StartFailProcess(FakeProcess):
+                def start(self) -> None:
+                    raise RuntimeError("spawn failed")
+
+            with patch(
+                "document.multiprocessing.get_context",
+                return_value=FakeContext(_StartFailProcess()),
+            ):
+                try:
+                    document._parse_pdf_isolated("x", max_pages=1, max_output_bytes=1, timeout=1)
+                    check("_parse_pdf_isolated 启动失败原样抛", False, "放行")
+                except RuntimeError as error:
+                    check("_parse_pdf_isolated 启动失败原样抛", "spawn failed" in str(error), repr(error))
+        finally:
+            shutil.rmtree(parse_dir, ignore_errors=True)
     finally:
         guard.configure(allowed_hosts=frozenset(saved_hosts))
         tempfile.tempdir = saved_tempdir
         shutil.rmtree(temp_root, ignore_errors=True)
         server.shutdown()
+
+
+def run_document_memory_limit() -> None:
+    """document 解析子进程的 POSIX 地址空间上限：设上、夹硬上限、平台缺失与失败关闭。"""
+    sys.path.insert(0, str(PY_DIR))
+    try:
+        import document
+    finally:
+        sys.path.remove(str(PY_DIR))
+
+    print("\n== 文档解析子进程内存上限 ==")
+
+    class _FakeResource:
+        """替代 ``resource`` 的最小模块。"""
+
+        RLIMIT_AS = 7
+        RLIM_INFINITY = -1
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[int, int]] = []
+            self.hard = self.RLIM_INFINITY
+            self.fail = False
+
+        def getrlimit(self, _which: int) -> tuple[int, int]:
+            """返回软/硬上限。"""
+            return 0, self.hard
+
+        def setrlimit(self, _which: int, limits: tuple[int, int]) -> None:
+            """记下设置值；``fail`` 模拟平台拒绝。"""
+            if self.fail:
+                raise OSError("not supported")
+            self.calls.append(limits)
+
+    saved = sys.modules.get("resource")
+    try:
+        fake = _FakeResource()
+        sys.modules["resource"] = fake  # type: ignore[assignment]
+        check("子进程内存上限设上", document._limit_pdf_worker_memory() is True, repr(fake.calls))
+        check(
+            "子进程内存上限取 1GiB 且保留无限硬上限",
+            fake.calls == [(document.PDF_WORKER_MEMORY_LIMIT_BYTES, -1)],
+            repr(fake.calls),
+        )
+
+        fake = _FakeResource()
+        fake.hard = 4096
+        sys.modules["resource"] = fake  # type: ignore[assignment]
+        document._limit_pdf_worker_memory()
+        check("硬上限更低时夹到硬上限", fake.calls == [(4096, 4096)], repr(fake.calls))
+
+        fake = _FakeResource()
+        fake.fail = True
+        sys.modules["resource"] = fake  # type: ignore[assignment]
+        check("平台拒绝时安静退回", document._limit_pdf_worker_memory() is False, repr(fake.calls))
+
+        class _MissingRlimit:
+            """没有 RLIMIT_AS 的 Windows 形状。"""
+
+            def __getattr__(self, name: str) -> Any:
+                raise AttributeError(name)
+
+        sys.modules["resource"] = _MissingRlimit()  # type: ignore[assignment]
+        check("没有 RLIMIT_AS 时安静退回", document._limit_pdf_worker_memory() is False, "")
+
+        sys.modules["resource"] = None  # type: ignore[assignment]
+        check("没有 resource 模块时安静退回", document._limit_pdf_worker_memory() is False, "")
+    finally:
+        if saved is None:
+            sys.modules.pop("resource", None)
+        else:
+            sys.modules["resource"] = saved
 
 
 def run_download(base: str) -> None:
@@ -1697,8 +2565,96 @@ def run_download(base: str) -> None:
         )
         check("下载落盘", os.path.getsize(out["path"]) == 1024, repr(out))
         check("下载哈希", len(out["sha256"]) == 64, repr(out))
-        check("下载路径在目录内", os.path.dirname(out["path"]) == directory, repr(out))
+        check("下载路径在目录内", os.path.dirname(out["path"]) == os.path.realpath(directory), repr(out))
         check("下载 contentType", out["contentType"] == "application/octet-stream", repr(out))
+        check("下载返回提交 token", isinstance(out["token"], str) and bool(out["token"]), repr(out))
+        committed = adapters.download_commit({"token": out["token"]})
+        check(
+            "download.commit 保留文件",
+            committed == {"path": out["path"]} and os.path.exists(out["path"]),
+            repr(committed),
+        )
+        missing_id = "no-such-token"
+        expect_error("BAD_ARGS", lambda: adapters.download_commit({"token": missing_id}))
+        aborted = adapters.download(
+            {
+                "url": base + "/file.bin",
+                "filename": "b.png",
+                "deployment": {"downloadDir": directory},
+            }
+        )
+        adapters.download_abort({"token": aborted["token"]})
+        check("download.abort 删掉刚写出的文件", not os.path.exists(aborted["path"]), repr(aborted))
+        check("download.abort 未知 token 幂等", adapters.download_abort({"token": missing_id}) == {}, "")
+
+        # commit 幂等：token 不因第一次 commit 被移除，回程超时后的 abort 仍能删文件。
+        again = adapters.download_commit({"token": out["token"]})
+        check("download.commit 幂等", again == {"path": out["path"]}, repr(again))
+        committed_abort = adapters.download(
+            {
+                "url": base + "/file.bin",
+                "filename": "committed-abort.bin",
+                "deployment": {"downloadDir": directory},
+            }
+        )
+        adapters.download_commit({"token": committed_abort["token"]})
+        adapters.download_abort({"token": committed_abort["token"]})
+        check(
+            "commit 后 abort 仍删文件",
+            not os.path.exists(committed_abort["path"]),
+            committed_abort["path"],
+        )
+
+        # 过期清扫：未提交的条目连文件一起删，已提交的只清映射。
+        pending = adapters.download(
+            {"url": base + "/file.bin", "filename": "expired.bin", "deployment": {"downloadDir": directory}}
+        )
+        kept = adapters.download(
+            {"url": base + "/file.bin", "filename": "kept.bin", "deployment": {"downloadDir": directory}}
+        )
+        fresh = adapters.download(
+            {"url": base + "/file.bin", "filename": "fresh.bin", "deployment": {"downloadDir": directory}}
+        )
+        adapters.download_commit({"token": kept["token"]})
+        with adapters._DOWNLOAD_TOKENS_LOCK:
+            for token in (pending["token"], kept["token"]):
+                path, committed_flag, _expires = adapters._DOWNLOAD_TOKENS[token]
+                adapters._DOWNLOAD_TOKENS[token] = (path, committed_flag, 0.0)
+        adapters._sweep_download_tokens(time.monotonic())
+        check("过期未提交的文件被删", not os.path.exists(pending["path"]), repr(pending))
+        check("过期已提交的文件保留", os.path.exists(kept["path"]), repr(kept))
+        check("未过期条目保留", fresh["token"] in adapters._DOWNLOAD_TOKENS, repr(fresh))
+
+        # 超量淘汰：最老的条目出表，已提交的只清映射，未提交的连文件一起删。
+        with adapters._DOWNLOAD_TOKENS_LOCK:
+            adapters._DOWNLOAD_TOKENS.clear()
+            for index in range(adapters._DOWNLOAD_TOKEN_LIMIT + 1):
+                adapters._DOWNLOAD_TOKENS[f"limit-{index}"] = (
+                    str(Path(directory) / f"dsh-never-{index}"),
+                    index == 0,
+                    1e12,
+                )
+        adapters._sweep_download_tokens(time.monotonic())
+        check("超量淘汰到上限", len(adapters._DOWNLOAD_TOKENS) == adapters._DOWNLOAD_TOKEN_LIMIT, "")
+        check("淘汰最老的已提交条目", "limit-0" not in adapters._DOWNLOAD_TOKENS, "")
+
+        # 删除失败不传播：abort 与 sweep 都只吞 OSError。
+        from unittest.mock import patch
+
+        failing = adapters.download(
+            {"url": base + "/file.bin", "filename": "fail.bin", "deployment": {"downloadDir": directory}}
+        )
+        with patch.object(Path, "unlink", side_effect=OSError("denied")):
+            check("abort 删除失败不抛", adapters.download_abort({"token": failing["token"]}) == {}, "")
+        failing_sweep = adapters.download(
+            {"url": base + "/file.bin", "filename": "fail-sweep.bin", "deployment": {"downloadDir": directory}}
+        )
+        with adapters._DOWNLOAD_TOKENS_LOCK:
+            path, committed_flag, _expires = adapters._DOWNLOAD_TOKENS[failing_sweep["token"]]
+            adapters._DOWNLOAD_TOKENS[failing_sweep["token"]] = (path, committed_flag, 0.0)
+        with patch.object(Path, "unlink", side_effect=OSError("denied")):
+            adapters._sweep_download_tokens(time.monotonic())
+        check("sweep 删除失败不抛", failing_sweep["token"] not in adapters._DOWNLOAD_TOKENS, "")
         expect_error(
             "DOWNLOAD_PATH",
             lambda: adapters.download(
@@ -2141,7 +3097,7 @@ def _png_bytes(width: int, height: int) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">II", width, height)
 
 
-def run_cancellation_units() -> None:
+def run_cancellation_units() -> None:  # noqa: C901 —— 取消探针按阶段平铺，拆开会让共享 token 的顺序不直观
     """逐请求 token、bridge 错误映射与安全阶段边界；不依赖网络或浏览器。"""
     inserted = str(PY_DIR) not in sys.path
     if inserted:
@@ -2182,6 +3138,19 @@ def run_cancellation_units() -> None:
             check("阶段边界抛 RequestCancelled", True, "")
     check("离开 bind 后恢复无 token 上下文", cancellation.current_token() is None, "")
 
+    callback_token = cancellation.CancellationToken()
+    callback_hits: list[str] = []
+    callback_token.on_cancel(lambda: callback_hits.append("first"))
+    callback_token.cancel()
+    callback_token.cancel()
+    check("取消回调只执行一次", callback_hits == ["first"], repr(callback_hits))
+    callback_token.on_cancel(lambda: callback_hits.append("late"))
+    check("晚登记的回调立即执行", callback_hits == ["first", "late"], repr(callback_hits))
+    raising_token = cancellation.CancellationToken()
+    raising_token.on_cancel(lambda: (_ for _ in ()).throw(RuntimeError("cleanup boom")))
+    raising_token.cancel()
+    check("单个取消回调抛错不阻断取消", raising_token.cancelled is True, "")
+
     outer = cancellation.CancellationToken()
     inner = cancellation.CancellationToken()
     with cancellation.bind(outer):
@@ -2205,6 +3174,20 @@ def run_cancellation_units() -> None:
     )
     check("完成后 cancel 未知 id 是 no-op", bridge._cancel_request("cancel-map") is False, "")
     check("未知 id 的 cancel 可重复调用", bridge._cancel_request("missing") is False, "")
+
+    def memory_handler(_params: dict[str, Any]) -> Any:
+        raise MemoryError("no heap")
+
+    adapters.METHODS["test-memory"] = memory_handler
+    try:
+        memory_frame = bridge.handle({"id": "memory-map", "method": "test-memory", "params": {}})
+    finally:
+        adapters.METHODS.pop("test-memory", None)
+    check(
+        "bridge 把 MemoryError 映射成 RESOURCE_EXHAUSTED",
+        (memory_frame.get("error") or {}).get("code") == "RESOURCE_EXHAUSTED",
+        repr(memory_frame),
+    )
 
     called: list[str] = []
 
@@ -2285,6 +3268,179 @@ def run_cancellation_units() -> None:
                 check("session.fetch 不把取消包成 FETCH_FAILED", True, "")
     finally:
         adapters._SESSIONS.pop(session_id, None)
+
+    # PDF 的解析在独立进程里完成；取消应该在父进程的等待循环里立刻生效，不能被
+    # 子进程的结构化错误改写成 FETCH_FAILED。
+    from unittest.mock import patch
+
+    import document
+    import media
+
+    cancel_dir = tempfile.mkdtemp(prefix="dsh-doc-cancel-")
+    cancel_pdf = Path(cancel_dir) / "document.pdf"
+    cancel_pdf.write_bytes(_pdf_bytes(["page text"]))
+    try:
+        with (
+            patch.object(document, "available", return_value=True),
+            patch.object(
+                media,
+                "_download_via_stream",
+                return_value={"path": str(cancel_pdf), "bytes": 1},
+            ),
+            patch("guard.url_allowed", return_value=(True, "")),
+        ):
+            document_token = cancellation.CancellationToken()
+            document_token.cancel()
+            with cancellation.bind(document_token):
+                try:
+                    document.read({"url": "https://example.com/document.pdf"})
+                    check("document.read 取消不被改写成 FETCH_FAILED", False, "放行")
+                except cancellation.RequestCancelled:
+                    check("document.read 取消不被改写成 FETCH_FAILED", True, "")
+                except adapters.AdapterError as error:
+                    check("document.read 取消不被改写成 FETCH_FAILED", False, error.code)
+    finally:
+        shutil.rmtree(cancel_dir, ignore_errors=True)
+
+    # 解析结果已经回传、但 before-return 边界被取消时，read() 仍要抛 RequestCancelled。
+    def cancel_after_parse(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        active_token().cancel()
+        return {"content": "page text", "pageCount": 1, "pagesRead": 1, "truncated": False}
+
+    with (
+        patch.object(document, "available", return_value=True),
+        patch.object(
+            media,
+            "_download_via_stream",
+            return_value={"path": str(Path(cancel_dir) / "document.pdf"), "bytes": 1},
+        ),
+        patch("guard.url_allowed", return_value=(True, "")),
+        patch.object(document, "_parse_pdf_isolated", side_effect=cancel_after_parse),
+    ):
+        document_token = cancellation.CancellationToken()
+        with cancellation.bind(document_token):
+            try:
+                document.read({"url": "https://example.com/document.pdf"})
+                check("document.read 投影后仍观察取消", False, "放行")
+            except cancellation.RequestCancelled:
+                check("document.read 投影后仍观察取消", True, "")
+            except adapters.AdapterError as error:
+                check("document.read 投影后仍观察取消", False, error.code)
+
+    class _StreamResponse:
+        status_code = 200
+        headers = {"Content-Length": "2"}
+
+        @staticmethod
+        def iter_content(**_kwargs: Any) -> Iterator[bytes]:
+            yield b"a"
+            active_token().cancel()
+            yield b"b"
+
+        @staticmethod
+        def close() -> None:
+            return None
+
+    class _StreamSession:
+        @staticmethod
+        def request(_method: str, _url: str, **_kwargs: Any) -> _StreamResponse:
+            return _StreamResponse()
+
+        @staticmethod
+        def close() -> None:
+            return None
+
+    with tempfile.TemporaryDirectory(prefix="dsh-download-cancel-") as download_dir:
+        with patch("curl_cffi.requests.Session", return_value=_StreamSession()):
+            download_token = cancellation.CancellationToken()
+            with cancellation.bind(download_token):
+                try:
+                    media._download_via_stream(
+                        "https://example.com/file.bin",
+                        name="file.bin",
+                        directory=Path(download_dir),
+                        limit=10,
+                        timeout=5,
+                        headers=None,
+                        cookies=None,
+                        impersonate="chrome",
+                    )
+                    check("下载流中途取消不落盘", False, "放行")
+                except cancellation.RequestCancelled:
+                    check("下载流中途取消不落盘", True, "")
+        check("下载取消后目录里没有文件", os.listdir(download_dir) == [], repr(os.listdir(download_dir)))
+
+    class _InterruptResponse(_StreamResponse):
+        @staticmethod
+        def iter_content(**_kwargs: Any) -> Iterator[bytes]:
+            raise KeyboardInterrupt
+
+    class _InterruptSession(_StreamSession):
+        @staticmethod
+        def request(_method: str, _url: str, **_kwargs: Any) -> _InterruptResponse:
+            return _InterruptResponse()
+
+    with tempfile.TemporaryDirectory(prefix="dsh-download-interrupt-") as download_dir:
+        with patch("curl_cffi.requests.Session", return_value=_InterruptSession()):
+            try:
+                media._download_via_stream(
+                    "https://example.com/file.bin",
+                    name="file.bin",
+                    directory=Path(download_dir),
+                    limit=10,
+                    timeout=5,
+                    headers=None,
+                    cookies=None,
+                    impersonate="chrome",
+                )
+                check("下载流中的 KeyboardInterrupt 原样传播", False, "放行")
+            except KeyboardInterrupt:
+                check("下载流中的 KeyboardInterrupt 原样传播", True, "")
+        check("中断后目录里没有文件", os.listdir(download_dir) == [], repr(os.listdir(download_dir)))
+
+    with tempfile.TemporaryDirectory(prefix="dsh-download-commit-cancel-") as download_dir:
+        original_commit = media._commit_temp
+
+        def commit_then_cancel(*args: Any, **kwargs: Any) -> Path:
+            target = original_commit(*args, **kwargs)
+            active_token().cancel()
+            return target
+
+        class _OneChunkResponse(_StreamResponse):
+            @staticmethod
+            def iter_content(**_kwargs: Any) -> Iterator[bytes]:
+                yield b"a"
+
+        class _OneChunkSession(_StreamSession):
+            @staticmethod
+            def request(_method: str, _url: str, **_kwargs: Any) -> _OneChunkResponse:
+                return _OneChunkResponse()
+
+        with (
+            patch("curl_cffi.requests.Session", return_value=_OneChunkSession()),
+            patch.object(media, "_commit_temp", side_effect=commit_then_cancel),
+        ):
+            commit_token = cancellation.CancellationToken()
+            with cancellation.bind(commit_token):
+                try:
+                    media._download_via_stream(
+                        "https://example.com/file.bin",
+                        name="file.bin",
+                        directory=Path(download_dir),
+                        limit=10,
+                        timeout=5,
+                        headers=None,
+                        cookies=None,
+                        impersonate="chrome",
+                    )
+                    check("下载提交后取消也回收目标文件", False, "放行")
+                except cancellation.RequestCancelled:
+                    check("下载提交后取消也回收目标文件", True, "")
+        check(
+            "下载提交后取消没有留下已提交文件",
+            os.listdir(download_dir) == [],
+            repr(os.listdir(download_dir)),
+        )
 
     class _CancelAfterContent(_UnitPage):
         def content(self) -> str:
@@ -2524,8 +3680,9 @@ def run_owner_queue_cancellation_units() -> None:
     _check_session_state_cancellation(adapters, cancellation, bridge)
 
 
-def _check_session_state_cancellation(adapters: Any, cancellation: Any, bridge: Any) -> None:
+def _check_session_state_cancellation(adapters: Any, cancellation: Any, bridge: Any) -> None:  # noqa: C901 —— 状态取消/恢复/备份三态按顺序铺开
     """状态存取在运行中取消时重抛取消，真实存储错误仍映射为 STATE_FAILED。"""
+    from unittest.mock import patch
 
     class _StateSession:
         def __init__(self, *, cancel: bool = False, fail: bool = False) -> None:
@@ -2567,6 +3724,33 @@ def _check_session_state_cancellation(adapters: Any, cancellation: Any, bridge: 
         return session_id, worker
 
     with tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-running-") as state_dir:
+        pre_token = cancellation.CancellationToken()
+        pre_token.cancel()
+        session = _StateSession()
+        session_id, worker = mount(session)
+        try:
+            with cancellation.bind(pre_token):
+                try:
+                    adapters.session_state_save(
+                        {
+                            "sessionId": session_id,
+                            "name": "login",
+                            "deployment": {"sessionStateDir": str(Path(state_dir) / "not-created")},
+                        }
+                    )
+                    check("state_save 预取消在 mkdir 前拒绝", False, "放行")
+                except cancellation.RequestCancelled:
+                    check("state_save 预取消在 mkdir 前拒绝", True, "")
+            check(
+                "state_save 预取消不创建状态目录",
+                not (Path(state_dir) / "not-created").exists(),
+                repr(os.listdir(state_dir)),
+            )
+        finally:
+            adapters._close_entry(session_id)
+            if worker.alive():
+                worker.stop()
+
         for label, saving in (("save", True), ("load", False)):
             method = "session.state_save" if saving else "session.state_load"
 
@@ -2619,6 +3803,205 @@ def _check_session_state_cancellation(adapters: Any, cancellation: Any, bridge: 
                     check(f"{label} 真实状态错误仍为 STATE_FAILED", error.code == "STATE_FAILED", error.code)
             finally:
                 adapters._close_entry(session_id)
+
+    class _WriteThenCancel(_StateSession):
+        def save_state(self, path: str) -> None:
+            self._state("save")
+            Path(path).write_text("{}", encoding="utf-8")
+            token = cancellation.current_token()
+            if token is None:
+                raise AssertionError("state save lost the cancellation token")
+            token.cancel()
+
+    with tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-write-cancel-") as state_dir:
+        session = _WriteThenCancel()
+        session_id, worker = mount(session)
+        token = cancellation.CancellationToken()
+        try:
+            with cancellation.bind(token):
+                try:
+                    adapters.session_state_save(
+                        {
+                            "sessionId": session_id,
+                            "name": "login",
+                            "deployment": {"sessionStateDir": state_dir},
+                        }
+                    )
+                    check("state_save 写盘后取消重抛 RequestCancelled", False, "放行")
+                except cancellation.RequestCancelled:
+                    check("state_save 写盘后取消重抛 RequestCancelled", True, "")
+            check(
+                "state_save 写盘后取消不留下未确认文件",
+                os.listdir(state_dir) == [],
+                repr(os.listdir(state_dir)),
+            )
+        finally:
+            adapters._close_entry(session_id)
+            if worker.alive():
+                worker.stop()
+
+    class _NoFileState(_StateSession):
+        def save_state(self, path: str) -> None:
+            self._state("save")
+
+    with tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-no-file-") as state_dir:
+        session = _NoFileState()
+        session_id, worker = mount(session)
+        try:
+            with cancellation.bind(cancellation.CancellationToken()):
+                result = adapters.session_state_save(
+                    {"sessionId": session_id, "name": "login", "deployment": {"sessionStateDir": state_dir}}
+                )
+            check("state_save 上游未落文件仍按成功回执", result["saved"] is True, repr(result))
+        finally:
+            adapters._close_entry(session_id)
+            if worker.alive():
+                worker.stop()
+
+    class _WriteState(_StateSession):
+        def save_state(self, path: str) -> None:
+            self._state("save")
+            Path(path).write_text("{}", encoding="utf-8")
+
+    with tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-overwrite-") as state_dir:
+        target = Path(state_dir) / "login.json"
+        target.write_text('{"old": true}', encoding="utf-8")
+        session = _WriteState()
+        session_id, worker = mount(session)
+        try:
+            with cancellation.bind(cancellation.CancellationToken()):
+                result = adapters.session_state_save(
+                    {"sessionId": session_id, "name": "login", "deployment": {"sessionStateDir": state_dir}}
+                )
+            check("state_save 覆盖已存在文件仍回执成功", result["saved"] is True, repr(result))
+            check("state_save 覆盖后目标是新内容", target.read_text(encoding="utf-8") == "{}", target.read_text())
+            check(
+                "state_save 覆盖后没有临时/备份残留",
+                os.listdir(state_dir) == ["login.json"],
+                repr(os.listdir(state_dir)),
+            )
+        finally:
+            adapters._close_entry(session_id)
+            if worker.alive():
+                worker.stop()
+
+    with tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-new-replace-cancel-") as new_state_dir:
+        new_target = Path(new_state_dir) / "login.json"
+        new_token = cancellation.CancellationToken()
+        real_new_replace = adapters.os.replace
+        new_replaced = False
+
+        def new_replace_then_cancel(source: str, destination: str) -> None:
+            nonlocal new_replaced
+            real_new_replace(source, destination)
+            if Path(destination) == new_target and not new_replaced:
+                new_replaced = True
+                new_token.cancel()
+
+        session = _WriteState()
+        session_id, worker = mount(session)
+        try:
+            with (
+                patch.object(adapters.os, "replace", side_effect=new_replace_then_cancel),
+                cancellation.bind(new_token),
+            ):
+                try:
+                    adapters.session_state_save(
+                        {
+                            "sessionId": session_id,
+                            "name": "login",
+                            "deployment": {"sessionStateDir": new_state_dir},
+                        }
+                    )
+                    check("state_save 新建替换后取消重抛 RequestCancelled", False, "放行")
+                except cancellation.RequestCancelled:
+                    check("state_save 新建替换后取消重抛 RequestCancelled", True, "")
+            check(
+                "state_save 新建替换后取消不留下目标",
+                os.listdir(new_state_dir) == [],
+                repr(os.listdir(new_state_dir)),
+            )
+        finally:
+            adapters._close_entry(session_id)
+            if worker.alive():
+                worker.stop()
+
+    target = Path(tempfile.mkdtemp(prefix="dsh-scrapling-state-replace-cancel-")) / "login.json"
+    target.write_text('{"old": true}', encoding="utf-8")
+    token = cancellation.CancellationToken()
+    real_replace = adapters.os.replace
+    replaced = False
+
+    def replace_then_cancel(source: str, destination: str) -> None:
+        nonlocal replaced
+        real_replace(source, destination)
+        if Path(destination) == target and not replaced:
+            replaced = True
+            token.cancel()
+
+    session = _WriteState()
+    session_id, worker = mount(session)
+    try:
+        with (
+            patch.object(adapters.os, "replace", side_effect=replace_then_cancel),
+            cancellation.bind(token),
+        ):
+            try:
+                adapters.session_state_save(
+                    {"sessionId": session_id, "name": "login", "deployment": {"sessionStateDir": str(target.parent)}}
+                )
+                check("state_save 替换后取消重抛 RequestCancelled", False, "放行")
+            except cancellation.RequestCancelled:
+                check("state_save 替换后取消重抛 RequestCancelled", True, "")
+        check(
+            "state_save 替换后取消恢复旧状态",
+            target.read_text(encoding="utf-8") == '{"old": true}',
+            target.read_text(),
+        )
+        check(
+            "state_save 替换后取消没有残留",
+            os.listdir(target.parent) == ["login.json"],
+            repr(os.listdir(target.parent)),
+        )
+    finally:
+        adapters._close_entry(session_id)
+        if worker.alive():
+            worker.stop()
+
+    backup_dir = Path(tempfile.mkdtemp(prefix="dsh-scrapling-state-backup-cancel-"))
+    backup_target = backup_dir / "login.json"
+    backup_target.write_text('{"old": true}', encoding="utf-8")
+    backup_token = cancellation.CancellationToken()
+    real_copy = adapters.shutil.copy2
+
+    def copy_then_cancel(source: str, destination: str) -> None:
+        real_copy(source, destination)
+        backup_token.cancel()
+
+    session = _WriteState()
+    session_id, worker = mount(session)
+    try:
+        with (
+            patch.object(adapters.shutil, "copy2", side_effect=copy_then_cancel),
+            cancellation.bind(backup_token),
+        ):
+            try:
+                adapters.session_state_save(
+                    {
+                        "sessionId": session_id,
+                        "name": "login",
+                        "deployment": {"sessionStateDir": str(backup_dir)},
+                    }
+                )
+                check("state_save 备份后取消重抛 RequestCancelled", False, "放行")
+            except cancellation.RequestCancelled:
+                check("state_save 备份后取消重抛 RequestCancelled", True, "")
+        check("state_save 备份后取消旧状态不变", backup_target.read_text(encoding="utf-8") == '{"old": true}', "")
+        check("state_save 备份后取消没有残留", os.listdir(backup_dir) == ["login.json"], repr(os.listdir(backup_dir)))
+    finally:
+        adapters._close_entry(session_id)
+        if worker.alive():
+            worker.stop()
 
 
 def _check_session_open_cancellation(adapters: Any, cancellation: Any) -> None:
@@ -2682,6 +4065,67 @@ def _check_session_open_cancellation(adapters: Any, cancellation: Any) -> None:
                 if worker.alive():
                     worker.stop()
             adapters._SESSIONS.pop(session_id, None)
+
+    class _RegistrationCloser:
+        def __init__(self) -> None:
+            self.closed = 0
+
+        def __exit__(self, *_exc: Any) -> None:
+            self.closed += 1
+
+    class _CancelOnRegistration:
+        """第二次进 _SESSION_LOCK 就是注册临界区：在拿到锁前把 token 取消。"""
+
+        def __init__(self, token: Any) -> None:
+            self.inner = threading.Lock()
+            self.token = token
+            self.entries = 0
+
+        def __enter__(self) -> None:
+            self.entries += 1
+            if self.entries == 2:
+                self.token.cancel()
+            self.inner.acquire()
+
+        def __exit__(self, *_exc: Any) -> None:
+            self.inner.release()
+
+    closer = _RegistrationCloser()
+    registration_id = "cancel-at-registration"
+    registration_token = cancellation.CancellationToken()
+    registration_lock = _CancelOnRegistration(registration_token)
+    before = len(adapters._SESSIONS)
+    registration_cancelled = False
+    with (
+        patch.object(adapters, "_make_session", lambda _kind, _args: (object(), closer)),
+        patch.object(adapters, "_SESSION_LOCK", registration_lock),
+    ):
+        with cancellation.bind(registration_token):
+            try:
+                adapters.session_open({"sessionType": "static", "sessionId": registration_id})
+            except cancellation.RequestCancelled:
+                registration_cancelled = True
+        deadline = time.monotonic() + 2
+        while registration_id in adapters._SESSIONS and time.monotonic() < deadline:
+            time.sleep(0.01)
+    check("session.open 注册窗口取消重抛 RequestCancelled", registration_cancelled, "")
+    check("session.open 注册窗口取消不留下会话", registration_id not in adapters._SESSIONS, repr(adapters._SESSIONS))
+    check("session.open 注册窗口取消关闭会话", closer.closed == 1, repr(closer.closed))
+    check("session.open 注册窗口取消不泄漏名额", len(adapters._SESSIONS) == before, repr(adapters._SESSIONS))
+
+    callback_done = threading.Event()
+    original_close_entry = adapters._close_entry
+
+    def broken_close_entry(_session_id: Any) -> None:
+        callback_done.set()
+        raise RuntimeError("cleanup boom")
+
+    adapters._close_entry = broken_close_entry
+    try:
+        adapters._schedule_session_close("cleanup-boom")
+        check("取消清理失败不拆 sidecar", callback_done.wait(2), "")
+    finally:
+        adapters._close_entry = original_close_entry
 
 
 def run_remote_session_units() -> None:
@@ -3127,6 +4571,522 @@ def run_session_page_units() -> None:
         )
 
 
+def run_media_redirects() -> None:  # noqa: C901 —— 逐分支铺开的重定向/取消探针
+    """重定向逐跳复核、跨源头剥离与 DNS 钉扎的替身测试。"""
+    sys.path.insert(0, str(PY_DIR))
+    try:
+        import adapters
+        import cancellation
+        import guard
+        import media
+        from curl_cffi import requests as curl_requests
+        from curl_cffi.const import CurlOpt
+    finally:
+        sys.path.remove(str(PY_DIR))
+
+    from unittest.mock import patch
+
+    class FakeResponse:
+        def __init__(self, status: int, location: str | None = None, body: bytes = b"ok") -> None:
+            self.status_code = status
+            self.headers = {"Content-Length": str(len(body))}
+            if location is not None:
+                self.headers["Location"] = location
+            self.body = body
+            self.closed = False
+
+        def iter_content(self, chunk_size: int) -> Any:
+            return iter((self.body,))
+
+        def close(self) -> None:
+            self.closed = True
+
+    class FakeSession:
+        responses: list[FakeResponse] = []
+        calls: list[tuple[str, dict[str, Any]]] = []
+
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+            self.curl_options = dict(kwargs.get("curl_options") or {})
+            self.calls = []
+            FakeSession.calls.append(("init", kwargs))
+
+        def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
+            FakeSession.calls.append((url, kwargs))
+            return FakeSession.responses.pop(0)
+
+        def close(self) -> None:
+            pass
+
+    directory = Path(tempfile.mkdtemp(prefix="dsh-media-redirect-"))
+    original_session = curl_requests.Session
+    original_allowed = guard.url_allowed
+    original_proxies = guard.proxies_for
+    original_resolved = guard.resolved_addresses
+    try:
+
+        def run(responses: list[FakeResponse], url: str, **kwargs: Any) -> dict[str, Any]:
+            FakeSession.responses = list(responses)
+            FakeSession.calls = []
+            curl_requests.Session = FakeSession  # type: ignore[assignment,misc]
+            return media._download_via_stream(
+                url,
+                name="a.bin",
+                directory=directory,
+                limit=1024,
+                timeout=1.0,
+                headers=kwargs.get("headers"),
+                cookies=kwargs.get("cookies"),
+                impersonate="chrome",
+            )
+
+        with (
+            patch.object(guard, "url_allowed", return_value=(True, "")),
+            patch.object(guard, "proxies_for", return_value=None),
+            patch.object(guard, "resolved_addresses", return_value=()),
+        ):
+            result = run(
+                [FakeResponse(302, "/final"), FakeResponse(200)],
+                "https://same.test/a",
+                headers={"X-Api-Key": "SECRET"},
+                cookies={"sid": "cookie"},
+            )
+            check("同源重定向保留 headers/cookies", result["bytes"] == 2, repr(result))
+            second = FakeSession.calls[-1][1]
+            check(
+                "同源第二跳仍带自定义头与 Cookie",
+                second.get("headers") == {"X-Api-Key": "SECRET"} and second.get("cookies") == {"sid": "cookie"},
+                repr(second),
+            )
+
+            run(
+                [FakeResponse(302, "https://other.test/final"), FakeResponse(200)],
+                "https://same.test/a",
+                headers={"X-Api-Key": "SECRET"},
+                cookies={"sid": "cookie"},
+            )
+            second = FakeSession.calls[-1][1]
+            check(
+                "跨源重定向收走自定义头与 Cookie",
+                "headers" not in second and "cookies" not in second,
+                repr(second),
+            )
+
+            def block_private(target: str) -> tuple[bool, str]:
+                if "127.0.0.1" in target:
+                    return False, "private address"
+                return True, ""
+
+            with patch.object(guard, "url_allowed", side_effect=block_private):
+                try:
+                    run(
+                        [FakeResponse(302, "http://127.0.0.1/private?token=SECRET")],
+                        "https://same.test/a",
+                    )
+                except Exception as error:  # noqa: BLE001
+                    message = str(error)
+                    check(
+                        "重定向到私网被逐跳拦截且 URL 脱敏",
+                        getattr(error, "code", None) == "URL_BLOCKED" and "SECRET" not in message,
+                        message,
+                    )
+                else:
+                    check("重定向到私网被逐跳拦截且 URL 脱敏", False, "放行")
+
+            try:
+                run([FakeResponse(302, "/loop")] * (media._MAX_REDIRECTS + 1), "https://same.test/a")
+            except Exception as error:  # noqa: BLE001
+                check(
+                    "重定向超过上限被拒",
+                    getattr(error, "code", None) == "DOWNLOAD_FAILED" and "redirects" in str(error),
+                    str(error),
+                )
+            else:
+                check("重定向超过上限被拒", False, "放行")
+
+            try:
+                run([FakeResponse(302)], "https://same.test/a")
+            except Exception as error:  # noqa: BLE001
+                check(
+                    "302 没有 Location 按 HTTP 失败",
+                    getattr(error, "code", None) == "DOWNLOAD_FAILED" and "HTTP 302" in str(error),
+                    str(error),
+                )
+            else:
+                check("302 没有 Location 按 HTTP 失败", False, "放行")
+
+            with patch.object(guard, "url_allowed_addresses", return_value=(True, "", ("203.0.113.7",))):
+                run([FakeResponse(200)], "https://pinned.test/a")
+            init_kwargs = FakeSession.calls[0][1]
+            check(
+                "初始请求把解析地址钉进 CURLOPT_RESOLVE",
+                init_kwargs.get("curl_options", {}).get(CurlOpt.RESOLVE) == ["pinned.test:443:203.0.113.7"],
+                repr(init_kwargs),
+            )
+
+            with patch.object(guard, "url_allowed_addresses", return_value=(True, "", ("2001:db8::1",))):
+                pinned = media._resolve_pin("https://v6.test:8443/a")
+            check("IPv6 地址钉扎加方括号", pinned == ["v6.test:8443:[2001:db8::1]"], repr(pinned))
+
+            FakeSession.responses = []
+            FakeSession.calls = []
+            curl_requests.Session = FakeSession  # type: ignore[assignment,misc]
+            try:
+                media._download_via_stream(
+                    "https://same.test/a",
+                    name="a.bin",
+                    directory=directory,
+                    limit=1024,
+                    timeout=0,
+                    headers=None,
+                    cookies=None,
+                    impersonate="chrome",
+                )
+                check("media 零超时预算被拒", False, "放行")
+            except Exception as error:  # noqa: BLE001
+                check(
+                    "media 零超时预算被拒",
+                    getattr(error, "code", None) == "DOWNLOAD_FAILED" and "requestTimeoutSeconds" in str(error),
+                    str(error),
+                )
+
+        with patch.object(guard, "proxy_for", return_value="http://proxy.test"):
+            check("代理模式不生成 DNS 钉扎", media._resolve_pin("https://pinned.test/a") is None, "")
+        with (
+            patch.object(guard, "proxy_for", return_value=""),
+            patch.object(guard, "proxies_for", return_value={"all": ""}),
+            patch.object(guard, "url_allowed_addresses", return_value=(True, "", ("203.0.113.8",))),
+        ):
+            check(
+                "NO_PROXY 明确直连时仍做 DNS 钉扎",
+                media._resolve_pin("https://bypass.test/a") == ["bypass.test:443:203.0.113.8"],
+                "",
+            )
+        with (
+            patch.object(guard, "url_allowed_addresses", return_value=(True, "", ("198.18.0.5",))),
+            patch.object(guard, "detect_synthetic_resolver", return_value=ipaddress.ip_network("198.18.0.0/15")),
+        ):
+            check("fake-ip 合成地址不钉给 curl", media._resolve_pin("https://fake.test/a") is None, "")
+        check("字面 IP 不生成 DNS 钉扎", media._resolve_pin("https://127.0.0.1/a") is None, "")
+
+        guard._LAST_ALLOWED.set(("pin.test", ("203.0.113.7",)))  # 模拟同一次判定交回的地址
+        try:
+            options = media.static_pin_options("https://pin.test/a")
+            check(
+                "静态钉扎读同一次判定地址",
+                options == {CurlOpt.RESOLVE: ["pin.test:443:203.0.113.7"]},
+                repr(options),
+            )
+            check("静态钉扎不拿旧地址", media.static_pin_options("https://other.test/a") is None, "")
+            with patch.object(guard, "proxy_for", return_value="http://proxy.test"):
+                check("代理模式不生成静态钉扎", media.static_pin_options("https://pin.test/a") is None, "")
+        finally:
+            guard._LAST_ALLOWED.set(None)
+        check("静态钉扎无 host 不生成", media._pin_for_addresses("https://", ("203.0.113.7",)) is None, "")
+        check("静态钉扎字面 IP 不生成", media._pin_for_addresses("https://127.0.0.1/a", ("127.0.0.1",)) is None, "")
+        check("_origin 补默认端口", media._origin("https://example.test/x") == ("https", "example.test", 443), "")
+        check("无主机名时不做 DNS 钉扎", media._resolve_pin("https:///no-host") is None, "")
+
+        # guard 交给 curl 钉扎的地址必须就是它刚判定过的那一批：字面 IP 原样返回，
+        # 主机名走缓存，缓存空时返回空元组而不是补一个猜测值。
+        check("resolved_addresses 字面 IPv4 原样返回", guard.resolved_addresses("203.0.113.9") == ("203.0.113.9",), "")
+        with patch.object(guard, "_resolve_cached", return_value=("203.0.113.10",)):
+            check(
+                "resolved_addresses 主机名读 guard 缓存",
+                guard.resolved_addresses("pinned.test") == ("203.0.113.10",),
+                "",
+            )
+        with patch.object(guard, "_resolve_cached", return_value=()):
+            check("resolved_addresses 缓存空返回空元组", guard.resolved_addresses("pinned.test") == (), "")
+
+        # 取消线程关闭阻塞中的响应：这是 iter_content 等下一块时唯一能把它叫醒的动作。
+        class _CancelResponse(FakeResponse):
+            close_calls = 0
+
+            def __init__(self) -> None:
+                super().__init__(200)
+                self.close_calls = 0
+                self.close_error = False
+
+            def iter_content(self, chunk_size: int) -> Any:
+                token.cancel()
+                raise RuntimeError("stream interrupted by cancel")
+
+            def close(self) -> None:
+                self.close_calls += 1
+                if self.close_error and self.close_calls == 1:
+                    raise RuntimeError("close failed once")
+                self.closed = True
+
+        token = cancellation.CancellationToken()
+        blocked = _CancelResponse()
+        blocked.close_error = True
+        FakeSession.responses = [blocked]
+        FakeSession.calls = []
+        curl_requests.Session = FakeSession  # type: ignore[assignment,misc]
+        with (
+            patch.object(guard, "url_allowed", return_value=(True, "")),
+            patch.object(guard, "proxies_for", return_value=None),
+            patch.object(guard, "resolved_addresses", return_value=()),
+            cancellation.bind(token),
+        ):
+            try:
+                media._download_via_stream(
+                    "https://same.test/a",
+                    name="a.bin",
+                    directory=directory,
+                    limit=1024,
+                    timeout=1.0,
+                    headers=None,
+                    cookies=None,
+                    impersonate="chrome",
+                )
+                check("取消阻塞中的下载抛 RequestCancelled", False, "放行")
+            except cancellation.RequestCancelled:
+                check("取消阻塞中的下载抛 RequestCancelled", blocked.closed, repr(blocked.close_calls))
+            else:
+                check("取消阻塞中的下载抛 RequestCancelled", False, "未抛")
+
+        # 请求还没拿到响应就被取消：登记的回调只能看到空槽，不能因此抛错。
+        token2 = cancellation.CancellationToken()
+        token2.cancel()
+        with (
+            patch.object(guard, "url_allowed", return_value=(True, "")),
+            patch.object(guard, "proxies_for", return_value=None),
+            patch.object(guard, "resolved_addresses", return_value=()),
+            cancellation.bind(token2),
+        ):
+            try:
+                media._download_via_stream(
+                    "https://same.test/a",
+                    name="a.bin",
+                    directory=directory,
+                    limit=1024,
+                    timeout=1.0,
+                    headers=None,
+                    cookies=None,
+                    impersonate="chrome",
+                )
+                check("取消发生在请求前照旧抛 RequestCancelled", False, "放行")
+            except cancellation.RequestCancelled:
+                check("取消发生在请求前照旧抛 RequestCancelled", True, "")
+
+        # session.request 自己阻塞时取消：异常必须翻成 RequestCancelled，而不是 DOWNLOAD_FAILED。
+        token3 = cancellation.CancellationToken()
+
+        class _CancelRequestSession(FakeSession):
+            def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
+                token3.cancel()
+                raise RuntimeError("request interrupted")
+
+        curl_requests.Session = _CancelRequestSession  # type: ignore[assignment,misc]
+        with (
+            patch.object(guard, "url_allowed", return_value=(True, "")),
+            patch.object(guard, "proxies_for", return_value=None),
+            patch.object(guard, "resolved_addresses", return_value=()),
+            cancellation.bind(token3),
+        ):
+            try:
+                media._download_via_stream(
+                    "https://same.test/a",
+                    name="a.bin",
+                    directory=directory,
+                    limit=1024,
+                    timeout=1.0,
+                    headers=None,
+                    cookies=None,
+                    impersonate="chrome",
+                )
+                check("请求阶段取消翻成 RequestCancelled", False, "放行")
+            except cancellation.RequestCancelled:
+                check("请求阶段取消翻成 RequestCancelled", True, "")
+
+        class _BoomResponse(FakeResponse):
+            def __init__(self, error: BaseException) -> None:
+                super().__init__(200)
+                self.error = error
+
+            def iter_content(self, chunk_size: int) -> Any:
+                raise self.error
+
+        def stream_error(error: BaseException) -> BaseException:
+            FakeSession.responses = [_BoomResponse(error)]
+            FakeSession.calls = []
+            curl_requests.Session = FakeSession  # type: ignore[assignment,misc]
+            with (
+                patch.object(guard, "url_allowed", return_value=(True, "")),
+                patch.object(guard, "proxies_for", return_value=None),
+                patch.object(guard, "resolved_addresses", return_value=()),
+            ):
+                try:
+                    media._download_via_stream(
+                        "https://same.test/a?token=SECRET",
+                        name="a.bin",
+                        directory=directory,
+                        limit=1024,
+                        timeout=1.0,
+                        headers=None,
+                        cookies=None,
+                        impersonate="chrome",
+                    )
+                except Exception as caught:  # noqa: BLE001 —— 测试要把原异常交给断言
+                    return caught
+            raise AssertionError("expected a stream error")
+
+        generic = stream_error(RuntimeError("stream boom"))
+        check(
+            "流读取的未知异常归 DOWNLOAD_FAILED 且不泄漏 URL/临时路径",
+            getattr(generic, "code", None) == "DOWNLOAD_FAILED"
+            and "SECRET" not in str(generic)
+            and str(directory) not in str(generic),
+            repr(generic),
+        )
+        memory = stream_error(MemoryError("oom"))
+        check("流读取的 MemoryError 原样上抛", isinstance(memory, MemoryError), repr(memory))
+        coded = stream_error(adapters.AdapterError("KEEP", "keep this code"))
+        check("流读取的 AdapterError 保留原错误码", getattr(coded, "code", None) == "KEEP", repr(coded))
+        check(
+            "流读取失败清掉临时文件",
+            [item.name for item in directory.iterdir() if item.name.endswith(".part")] == [],
+            repr(list(directory.iterdir())),
+        )
+
+        class ImpersonateError(Exception):
+            pass
+
+        class _BadImpersonateSession(FakeSession):
+            def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
+                raise ImpersonateError("bad preset")
+
+        curl_requests.Session = _BadImpersonateSession  # type: ignore[assignment,misc]
+        with (
+            patch.object(guard, "url_allowed", return_value=(True, "")),
+            patch.object(guard, "proxies_for", return_value=None),
+            patch.object(guard, "resolved_addresses", return_value=()),
+        ):
+            try:
+                media._download_via_stream(
+                    "https://same.test/a",
+                    name="a.bin",
+                    directory=directory,
+                    limit=1024,
+                    timeout=1.0,
+                    headers=None,
+                    cookies=None,
+                    impersonate="bogus",
+                )
+                check("非法 impersonate 归 BAD_ARGS", False, "放行")
+            except adapters.AdapterError as error:
+                check("非法 impersonate 归 BAD_ARGS", error.code == "BAD_ARGS", repr(error))
+    finally:
+        curl_requests.Session = original_session  # type: ignore[misc]
+        guard.url_allowed = original_allowed
+        guard.proxies_for = original_proxies
+        guard.resolved_addresses = original_resolved
+        import shutil
+
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def run_media_hardening() -> None:
+    """媒体层的失败关闭与不可弱引用替身分支。"""
+    sys.path.insert(0, str(PY_DIR))
+    from unittest.mock import patch
+
+    import guard
+    import media
+    from curl_cffi import requests as curl_requests
+
+    with patch.object(guard, "url_allowed_addresses", return_value=(True, "", ())):
+        check("判定放行但没有地址时不生成钉扎", media._resolve_pin("https://no-address.test/a") is None, "")
+        with patch.object(guard, "url_allowed_addresses", return_value=(False, "private address", ())):
+            try:
+                media._resolve_pin("https://private.test/a")
+            except Exception as error:  # noqa: BLE001
+                check("钉扎前二次判定拒绝时失败关闭", getattr(error, "code", None) == "URL_BLOCKED", repr(error))
+            else:
+                check("钉扎前二次判定拒绝时失败关闭", False, "放行")
+
+    class _SlotsContext:
+        __slots__ = ("_dsh_page_guard_installed", "events")
+        _dsh_page_guard_installed: bool
+
+        def __init__(self) -> None:
+            self.events: list[tuple[str, object]] = []
+
+        def on(self, event: str, handler: object) -> None:
+            self.events.append((event, handler))
+
+    context = _SlotsContext()
+    media._install_page_event_guard(context)
+    media._install_page_event_guard(context)
+    check(
+        "不可弱引用 context 只注册一次 page 事件",
+        len(context.events) == 1 and context.events[0][0] == "page" and context._dsh_page_guard_installed is True,
+        repr(context.events),
+    )
+
+    class _Popup:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    popup = _Popup()
+    with patch.object(media, "_install_browser_header_guard", return_value=False):
+        context.events[0][1](popup)  # type: ignore[operator]
+    check("popup 装不上 CDP 时关闭新页", popup.closed, repr(vars(popup)))
+
+    boom = _Popup()
+    with patch.object(media, "_install_browser_header_guard", side_effect=RuntimeError("cdp exploded")):
+        context.events[0][1](boom)  # type: ignore[operator]
+    check("popup 装 CDP 抛异常时仍关闭新页", boom.closed, repr(vars(boom)))
+
+    class _Session:
+        requests: list[str] = []
+
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        def request(self, _method: str, url: str, **_kwargs: Any) -> Any:
+            self.requests.append(url)
+            raise AssertionError("blocked URL must not reach curl")
+
+        def close(self) -> None:
+            pass
+
+    directory = Path(tempfile.mkdtemp(prefix="dsh-media-hardening-"))
+    saved_session = curl_requests.Session
+    try:
+        curl_requests.Session = _Session  # type: ignore[assignment,misc]
+        with (
+            patch.object(guard, "url_allowed", return_value=(False, "private address")),
+            patch.object(guard, "proxies_for", return_value=None),
+        ):
+            try:
+                media._download_via_stream(
+                    "http://127.0.0.1/private",
+                    name="a.bin",
+                    directory=directory,
+                    limit=1024,
+                    timeout=1.0,
+                    headers=None,
+                    cookies=None,
+                    impersonate="chrome",
+                )
+            except Exception as error:  # noqa: BLE001
+                check("流式下载首跳判拒即 URL_BLOCKED", getattr(error, "code", None) == "URL_BLOCKED", repr(error))
+            else:
+                check("流式下载首跳判拒即 URL_BLOCKED", False, "放行")
+        check("被判拒的下载请求没有交给 curl", _Session.requests == [], repr(_Session.requests))
+    finally:
+        curl_requests.Session = saved_session  # type: ignore[misc]
+        import shutil
+
+        shutil.rmtree(directory, ignore_errors=True)
+
+
 def run_media_units() -> None:
     """下载落点与截图字节校验的纯逻辑：替身 page 返回构造好的 PNG/JPEG 头。"""
     sys.path.insert(0, str(PY_DIR))
@@ -3160,8 +5120,173 @@ def run_media_units() -> None:
         check("_release_claim 不动非空文件", occupied.exists(), str(occupied))
         check(
             "_download_dir 认部署侧配置",
-            media._download_dir({"deployment": {"downloadDir": tmp}}) == Path(tmp),
+            media._download_dir({"deployment": {"downloadDir": tmp}}) == Path(tmp).resolve(),
             "",
+        )
+        check(
+            "_download_dir 把相对路径绝对化",
+            media._download_dir({"deployment": {"downloadDir": "relative-dir"}}).is_absolute(),
+            "",
+        )
+        check("_windows_name_error 拦设备名", media._windows_name_error("CON.txt") is not None, "")
+        check("_windows_name_error 拦 ADS", media._windows_name_error("a:b") is not None, "")
+        check("_windows_name_error 拦尾随点", media._windows_name_error("a.") is not None, "")
+        check("_windows_name_error 放行普通名", media._windows_name_error("a.txt") is None, "")
+        pin = media._pin_for_addresses("https://example.test/", ("2001:db8::1", "192.0.2.1"))
+        check("_pin_for_addresses 只钉一条并优先 IPv4", pin == ["example.test:443:192.0.2.1"], repr(pin))
+        pin6 = media._pin_for_addresses("https://example.test/", ("2001:db8::1",))
+        check("_pin_for_addresses IPv6 加方括号", pin6 == ["example.test:443:[2001:db8::1]"], repr(pin6))
+        from adapters import _cookie_map
+
+        check("_cookie_map 放行普通值", _cookie_map({"a": "b=c"}, "cookies") == {"a": "b=c"}, "")
+        expect_error("BAD_ARGS", lambda: _cookie_map({"a": "b; c=d"}, "cookies"))
+
+        from adapters import _bounded_int, download_commit
+
+        bad_value: Any = 1
+        expect_error("BAD_ARGS", lambda: download_commit({"token": bad_value}))
+        check("adapters._bounded_int 缺省", _bounded_int(None, "x", 5, 10) == 5, "")
+        expect_error("BAD_ARGS", lambda: _bounded_int("5", "x", 5, 10))
+        expect_error("BAD_ARGS", lambda: _bounded_int(11, "x", 5, 10))
+
+        import unittest.mock
+
+        with unittest.mock.patch.object(os, "name", "nt"):
+            expect_error("DOWNLOAD_PATH", lambda: media._safe_name("CON", "https://example.test/"))
+            expect_error("DOWNLOAD_PATH", lambda: media._safe_name("a:b", "https://example.test/"))
+            check(
+                "_safe_name Windows 放行普通名",
+                media._safe_name("a.txt", "https://example.test/") == "a.txt",
+                "",
+            )
+
+        class _FailingContext:
+            def on(self, event: str, handler: Any) -> None:
+                raise RuntimeError("no")
+
+        failing_context = _FailingContext()
+        media._install_page_event_guard(failing_context)
+        check(
+            "page 事件注册失败回滚标记",
+            failing_context not in media._CONTEXT_PAGE_GUARDS,
+            "",
+        )
+
+        class _UnweakContext:
+            __slots__ = ()
+
+            def on(self, event: str, handler: Any) -> None:
+                raise RuntimeError("no")
+
+        media._install_page_event_guard(_UnweakContext())
+
+        class _FailingSession:
+            def on(self, event: str, handler: Any) -> None:
+                raise RuntimeError("no")
+
+            def send(self, method: str, params: dict[str, Any]) -> None:
+                pass
+
+        class _CdpContext:
+            def new_cdp_session(self, page: Any) -> _FailingSession:
+                return _FailingSession()
+
+        class _GuardPage:
+            context = _CdpContext()
+
+            def close(self) -> None:
+                pass
+
+        check(
+            "CDP handler 注册失败返回 False",
+            media._install_browser_header_guard(_GuardPage(), "https://example.test/", {}) is False,
+            "",
+        )
+
+        class _ResetPage:
+            pass
+
+        media._reset_browser_header_guard(_ResetPage())
+        reset_state = media._BrowserHeaderGuard(_FailingSession())
+        reset_state.initial_origin = ("https://a.test", "*", 443)
+        reset_state.headers = {"X-Secret": "1"}
+        reset_page = _ResetPage()
+        media._remember_guard(reset_page, reset_state)
+        media._reset_browser_header_guard(reset_page)
+        check(
+            "screenshot 归还页时清空头状态",
+            reset_state.initial_origin == ("", "", 0) and reset_state.headers == {},
+            repr(reset_state),
+        )
+
+        class _ShotPageInfo:
+            def __init__(self, page: Any) -> None:
+                self.page = page
+
+            def mark_ready(self) -> None:
+                pass
+
+        class _ShotPool:
+            def __init__(self, page: Any) -> None:
+                self.pages = [_ShotPageInfo(page)]
+
+            def get_ready_page(self) -> _ShotPageInfo:
+                return self.pages[0]
+
+        class _ShotSession:
+            def __init__(self, page: Any) -> None:
+                self.page_pool = _ShotPool(page)
+
+        class _ShotPage:
+            url = "https://example.test/"
+
+            def is_closed(self) -> bool:
+                return False
+
+            def screenshot(self, **kwargs: Any) -> bytes:
+                return b"x" * 32
+
+        shot_session = _ShotSession(_ShotPage())
+        expect_error(
+            "SCREENSHOT_TOO_LARGE",
+            lambda: media.screenshot(
+                shot_session,
+                image_type="png",
+                full_page=False,
+                quality=None,
+                selector=None,
+                timeout_ms=1000,
+                max_bytes=16,
+            ),
+        )
+        expect_error(
+            "BAD_ARGS",
+            lambda: media.screenshot(
+                shot_session,
+                image_type="png",
+                full_page=False,
+                quality=None,
+                selector=None,
+                timeout_ms=1000,
+                max_bytes=0,
+            ),
+        )
+
+        class _BigShotPage(_ShotPage):
+            def screenshot(self, **kwargs: Any) -> bytes:
+                return b"x" * (6 * 1024 * 1024)
+
+        expect_error(
+            "SCREENSHOT_TOO_LARGE",
+            lambda: media.screenshot(
+                _ShotSession(_BigShotPage()),
+                image_type="png",
+                full_page=False,
+                quality=None,
+                selector=None,
+                timeout_ms=1000,
+                max_bytes=6 * 1024 * 1024,
+            ),
         )
         check(
             "_download_dir 缺配置时落在家目录",
@@ -3222,7 +5347,6 @@ def run_media_units() -> None:
         saved_fetch = fetchers.StealthyFetcher
         sys.path.insert(0, str(PY_DIR))
         try:
-            import adapters
             import guard
 
             saved_proxy = guard.PROXY_URL
@@ -3263,7 +5387,7 @@ def run_media_units() -> None:
         browser_params = captured.get("params", {})
         check(
             "浏览器下载装上 page_setup（重定向与子资源过守卫）",
-            browser_params.get("page_setup") is adapters.page_setup,
+            callable(browser_params.get("page_setup")),
             repr(browser_params)[:240],
         )
         # 空口令用变量承接：写进字典字面量会被 bandit 读成硬编码口令（B105）；
@@ -3980,12 +6104,15 @@ def run_search_backends(base: str) -> None:
         repr(paged)[:300],
     )
     check(
-        "brave offset 原样下发",
-        any(item["backend"] == "brave" and item["query"].get("offset") == "2" for item in paged),
+        "brave offset 按 20 条页换算成页 0 + 页内 skip 2",
+        any(
+            item["backend"] == "brave" and item["query"].get("offset") == "0" and item["query"].get("count") == "10"
+            for item in paged
+        ),
         repr(paged)[:300],
     )
     check(
-        "serper offset 映射 page 并扩大 num",
+        "serper offset 映射 page 与固定 num",
         any(
             item["backend"] == "serper" and item["body"].get("page") == 1 and item["body"].get("num") == 10
             for item in paged
@@ -3993,22 +6120,103 @@ def run_search_backends(base: str) -> None:
         repr(paged)[:300],
     )
     check(
-        "duckduckgo offset 映射 s",
-        any(item["backend"] == "duckduckgo" and item["query"].get("s") == "2" for item in paged),
+        "duckduckgo 第二页起改用 POST 表单并带 vqd/s/dc",
+        any(
+            item["backend"] == "duckduckgo"
+            and item.get("body", {}).get("s") == "2"
+            and item.get("body", {}).get("dc") == "3"
+            and item.get("body", {}).get("vqd") == "test-vqd"
+            for item in paged
+        ),
         repr(paged)[:300],
     )
     check(
-        "searxng offset 映射 pageno",
+        "searxng offset 从 pageno=1 逐页收集",
         any(item["backend"] == "searxng" and item["query"].get("pageno") == "1" for item in paged),
         repr(paged)[:300],
     )
     check(
-        "tavily 无 offset 时扩大 max_results",
+        "tavily 有 offset 时扩大 max_results",
         any(item["backend"] == "tavily" and item["body"].get("max_results") == 10 for item in paged),
         repr(paged)[:300],
     )
+    tavily_seen = next((item for item in paged if item["backend"] == "tavily"), None)
+    check(
+        "tavily 用 Bearer 头鉴权，不再把 key 放进 body",
+        tavily_seen is not None
+        and tavily_seen.get("authorization") == "Bearer k"
+        and "api_key" not in tavily_seen.get("body", {}),
+        repr(tavily_seen)[:300],
+    )
     expect_error("BAD_ARGS", lambda: discover(backend="bing", offset=-1))
     expect_error("BAD_ARGS", lambda: discover(backend="bing", offset=1.5))
+    expect_error("BAD_ARGS", lambda: discover(backend="bing", offset=101))
+    expect_error("BAD_ARGS", lambda: discover(backend="bing", maxResults=101))
+    expect_error("BAD_ARGS", lambda: discover(backend="bing", query="x" * 401))
+    expect_error("BAD_ARGS", lambda: discover(backend="bing", timeoutSeconds=float("nan")))
+    expect_error("BAD_ARGS", lambda: discover(backend="bing", timeoutSeconds=float("inf")))
+    expect_error("BAD_ARGS", lambda: discover(backend="bing", timeoutSeconds=3601))
+    expect_error(
+        "BAD_ARGS",
+        lambda: search._endpoint("   ", "https://x.test", "apiEndpoint"),
+    )
+    expect_error(
+        "BAD_ARGS",
+        lambda: search._endpoint("https://user:pass@x.test/search", "https://x.test", "apiEndpoint"),
+    )
+    expect_error(
+        "BAD_ARGS",
+        lambda: search._endpoint("https://x.test/search?q=1", "https://x.test", "apiEndpoint"),
+    )
+    expect_error(
+        "BAD_ARGS",
+        lambda: search._endpoint("https://x.test/search#frag", "https://x.test", "apiEndpoint"),
+    )
+    check(
+        "searxng 端点带路径前缀时保留前缀",
+        search._searxng_url("https://searx.test/base") == "https://searx.test/base/search",
+        search._searxng_url("https://searx.test/base"),
+    )
+    check(
+        "searxng 端点已带 /search 时不重复拼",
+        search._searxng_url("https://searx.test/base/search/") == "https://searx.test/base/search",
+        search._searxng_url("https://searx.test/base/search/"),
+    )
+    check(
+        "日文假名查询给 ja",
+        search._bing_language("東京 ラーメン") == "ja",
+        search._bing_language("東京 ラーメン"),
+    )
+    check(
+        "韩文查询给 ko",
+        search._bing_language("서울 맛집") == "ko",
+        search._bing_language("서울 맛집"),
+    )
+    check(
+        "相对日期不冒充 ISO-8601",
+        search._published_at("2 days ago") == "",
+        search._published_at("2 days ago"),
+    )
+    check(
+        "RFC 日期归一为 ISO-8601",
+        search._published_at("Mon, 20 Nov 2026 10:00:00 GMT") == "2026-11-20T10:00:00+00:00",
+        search._published_at("Mon, 20 Nov 2026 10:00:00 GMT"),
+    )
+    check(
+        "javascript: 结果链接被丢弃",
+        search._duckduckgo_target("//duckduckgo.com/l/?uddg=javascript%3Aalert(1)") == "",
+        search._duckduckgo_target("//duckduckgo.com/l/?uddg=javascript%3Aalert(1)"),
+    )
+    check(
+        "坏 Bing 跳板不再把 bing.com/ck/a 当引用",
+        search._bing_target("https://www.bing.com/ck/a?!&&u=a1bad") == "",
+        search._bing_target("https://www.bing.com/ck/a?!&&u=a1bad"),
+    )
+    check(
+        "畸形 Bing 链接返回空串而不是抛 ValueError",
+        search._bing_target("http://[::1") == "",
+        search._bing_target("http://[::1"),
+    )
 
 
 def run_search_wire(sidecar: Sidecar, base: str) -> None:
@@ -4216,9 +6424,47 @@ def run_locate_links() -> None:
     links = extraction.links({"html": html, "baseUrl": "https://e.test/dir/", "allow": [r"/a"], "findNext": True})
     check("links allow 过滤", links["links"] == [{"url": "https://e.test/a?a=1&b=2"}], repr(links))
     check(
-        "links 分页候选带文本",
-        any(c["text"] == "Next page" for c in links["nextCandidates"]),
+        "links 原始候选带文本",
+        any(c["text"] == "Next page" for c in links["rawNextCandidates"]),
         repr(links),
+    )
+    check(
+        "links 过滤版候选服从 allow",
+        all(c["url"].startswith("https://e.test/a") for c in links["nextCandidates"]),
+        repr(links["nextCandidates"]),
+    )
+    check(
+        "links 过滤版候选按规范化 URL 对齐主列表",
+        any(c["url"] == "https://e.test/a?a=1&b=2" for c in links["nextCandidates"]),
+        repr(links["nextCandidates"]),
+    )
+    structured = extraction.links(
+        {
+            "html": '<a href="/n1" aria-label="Go to next page"></a>'
+            '<area href="/n2" alt="Next"></area>'
+            '<a href="/n3" class="next-page"></a>',
+            "baseUrl": "https://e.test/",
+            "findNext": True,
+        }
+    )
+    check(
+        "links aria/alt/class 候选识别",
+        {item["reason"] for item in structured["rawNextCandidates"]} == {"aria:next", "alt:next", "class:next"},
+        repr(structured["rawNextCandidates"]),
+    )
+    dedup = extraction.links(
+        {
+            "html": '<a href="/p?b=2&a=1">Next</a><a href="/p?a=1&b=2">Next</a>',
+            "baseUrl": "https://e.test/",
+            "findNext": True,
+        }
+    )
+    check("links 过滤候选按规范化 URL 去重", len(dedup["nextCandidates"]) == 1, repr(dedup["nextCandidates"]))
+    bad = extraction.links({"html": '<a href="http://[">Next</a>', "baseUrl": "https://e.test/", "findNext": True})
+    check(
+        "links 坏 URL 只留在原始候选",
+        bad["rawNextCandidates"][0]["autoFollowable"] is False and bad["nextCandidates"] == [],
+        repr(bad),
     )
     relative = extraction.links({"html": '<a href="/x">X</a>', "baseUrl": ""})
     check("links 空 baseUrl 不抛", relative["links"] == [], repr(relative))
@@ -4262,7 +6508,7 @@ def run_extraction_helpers() -> None:
         extraction.query_nodes(page, ".missing", "similar")[0] == [],
     )
 
-    rows, truncated = extraction.collect_fields(
+    rows = extraction.collect_fields(
         nodes,
         {
             "name": "h3::text",
@@ -4271,47 +6517,48 @@ def run_extraction_helpers() -> None:
             "missing": {"selector": ".nope", "mode": "text"},
         },
         page=page,
-        max_content_chars=10_000,
         resolve_urls=True,
     )
     check("fields 行数", len(rows) == 2, repr(rows))
     check("fields 文本", rows[0]["name"] == "P1", repr(rows[0]))
     check("fields 相对 URL 变绝对", rows[0]["href"] == "https://example.test/p1", repr(rows[0]))
     check("fields 缺失为 null", rows[0]["missing"] is None, repr(rows[0]))
-    check("fields 未截断", truncated is False, repr(truncated))
 
-    one_row, _ = extraction.collect_fields(nodes[:1], {"name": "h3::text"}, page=page, max_content_chars=10_000)
-    # 预算算的是**整份 rows 的序列化体积**，含外层方括号：单行 `{"name": "P1"}` 是 14 个
-    # 字符，套进数组后是 16。期望值直接量那份载荷，不抄实现里的记账方式 —— 按 14 给预算
-    # 时 `[` `]` 就吃掉了两个字符，字段值被裁掉一格，那已经不叫「刚好用尽」。
-    exact_budget = len(json.dumps(one_row, ensure_ascii=False))
-    check("fields 单行载荷量到 16 个字符", exact_budget == 16, repr(exact_budget))
-    same, same_truncated = extraction.collect_fields(
-        nodes[:1], {"name": "h3::text"}, page=page, max_content_chars=exact_budget
-    )
-    check(
-        "fields 最后一条刚好用尽预算不算截断",
-        same_truncated is False and same[0]["name"] == "P1",
-        repr((same, same_truncated)),
-    )
+    # 字段表在零节点时也要校验：非法 selector / 重复 str(name) 不能因为没命中就静默通过。
+    for label, bad_fields in (
+        ("零节点也校验 selector", {"x": {"selector": "", "mode": "text"}}),
+        ("零节点也拒绝重复字段名", {1: "h3::text", "1": ".price"}),
+    ):
+        try:
+            extraction.collect_fields([], bad_fields, page=page)
+        except ValueError:
+            check(label, True)
+        else:
+            check(label, False, repr(bad_fields))
 
-    short, short_truncated = extraction.collect_fields(
-        nodes[:1], {"name": "h3::text"}, page=page, max_content_chars=exact_budget - 1
-    )
-    check(
-        "fields 少一个字符就裁值、但字段仍是字符串（不降级成 null）",
-        short_truncated is True and isinstance(short[0]["name"], str),
-        repr((short, short_truncated)),
-    )
+    one_row = extraction.collect_fields(nodes[:1], {"name": "h3::text"}, page=page)
+    check("fields 单行完整", one_row == [{"name": "P1"}], repr(one_row))
 
-    tight, tight_truncated = extraction.collect_fields(
-        nodes,
-        {"name": "h3::text", "again": "h3::text"},
-        page=page,
-        max_content_chars=4,
+    # 整帧预算由 bridge 的最终 gate 执行，不在 collect_fields 里做字段级估算。
+    import bridge
+    import frame_budget
+
+    field_response = bridge.handle(
+        {
+            "id": "fields-budget",
+            "method": "select",
+            "params": {
+                "html": html,
+                "selector": "article",
+                "fields": {"name": "h3::text", "price": ".price"},
+                "maxContentChars": 128,
+            },
+        }
     )
-    check("fields 预算触发截断", tight_truncated is True, repr(tight))
-    check("fields 截断后仍是字符串", not tight or isinstance(tight[0]["name"], str), repr(tight))
+    check("fields 整帧仍成功", field_response["ok"] is True, repr(field_response)[:200])
+    field_size = frame_budget._measure(field_response)
+    check("fields 整帧不超过预算", field_size <= 128, str(field_size))
+    check("fields 被 gate 收缩时置 truncated", field_response["result"]["truncated"] is True)
 
     # useXpath 的优先级：曾经在 locate 里被 query_type or "css" 提前归一掉，显式 useXpath
     # 永远输，xpath 选择器被当 CSS（命中 0）。契约是「显式 queryType > useXpath > css」。
@@ -4325,51 +6572,30 @@ def run_extraction_helpers() -> None:
     explicit_text = extraction.locate({"html": xpath_html, "selector": "A", "useXpath": True, "queryType": "text"})
     check("locate 显式 queryType 压过 useXpath", explicit_text["count"] == 1, repr(explicit_text["count"]))
 
-    # 字段预算按 JSON 序列化长度算：按字符裁会漏掉转义膨胀；列表/对象没有便宜的收缩
-    # 方式，留着整段就没有上限，所以超预算要降级成 null 并置 truncated。
-    quoted_page = Selector("<div><p>" + '"' * 40 + "</p></div>")
-    quoted_rows, quoted_flag = extraction.collect_fields(
-        quoted_page.css("p"),
-        {"t": {"selector": "::text", "mode": "text"}},
-        page=quoted_page,
-        max_content_chars=12,
-    )
-    check(
-        "字段预算按 JSON 长度裁（转义也算）",
-        quoted_flag is True and len(json.dumps(quoted_rows[0]["t"], ensure_ascii=False)) <= 12,
-        repr(quoted_rows),
-    )
-    many_page = Selector("<div><p><b>one</b><b>two</b></p></div>")
-    many_rows, many_flag = extraction.collect_fields(
-        many_page.css("p"),
-        {"bs": {"selector": "b", "mode": "text", "all": True}},
-        page=many_page,
-        max_content_chars=4,
-    )
-    check(
-        "非字符串超预算降级为 null 并置 truncated",
-        many_flag is True and many_rows[0]["bs"] is None,
-        repr(many_rows),
-    )
-
-    # locate 的预算要计整条载荷：attributes、四个生成选择器与 ancestors 都占字符。
-    # 只量 text 时真实返回体远超 maxContentChars（此前 locate 就只累加了 text）。
+    # locate 的预算同样按整帧：attributes、四个生成选择器与 ancestors 都由 gate 计入。
     heavy_html = (
         '<div><span data-a="1" data-b="2" data-c="3" data-d="4" data-e="5" data-f="6">' + "x" * 100 + "</span></div>"
     )
-    heavy = extraction.locate({"html": heavy_html, "selector": "span", "maxContentChars": 1200})
-    heavy_len = len(json.dumps(heavy["matches"], ensure_ascii=False))
-    check(
-        "locate 预算按整条载荷算（属性与选择器计入）",
-        heavy_len <= 1200 and heavy["truncated"] is False,
-        f"len={heavy_len} truncated={heavy['truncated']}",
+    heavy_result = extraction.locate({"html": heavy_html, "selector": "span"})
+    heavy = frame_budget.fit_response_frame(
+        {"id": "locate-heavy", "ok": True, "result": heavy_result},
+        "locate",
+        {"maxContentChars": 400},
     )
-    tiny = extraction.locate({"html": heavy_html, "selector": "span", "maxContentChars": 200})
-    tiny_len = len(json.dumps(tiny["matches"], ensure_ascii=False))
     check(
-        "连固定结构都放不下时该条不进结果",
-        tiny["matches"] == [] and tiny["truncated"] is True and tiny_len <= 200,
-        f"len={tiny_len} kept={len(tiny['matches'])}",
+        "locate 整帧预算含属性与选择器",
+        frame_budget._measure(heavy) <= 400 and heavy["result"]["truncated"] is True,
+        f"len={frame_budget._measure(heavy)} truncated={heavy['result']['truncated']}",
+    )
+    tiny = frame_budget.fit_response_frame(
+        {"id": "locate-tiny", "ok": True, "result": heavy_result},
+        "locate",
+        {"maxContentChars": 128},
+    )
+    check(
+        "最小预算下仍返回合法帧",
+        tiny["ok"] is True and frame_budget._measure(tiny) <= 128,
+        f"len={frame_budget._measure(tiny)} ok={tiny['ok']}",
     )
 
 
@@ -4491,9 +6717,14 @@ def run_output_shape() -> None:
 
     # 剥与封顶的先后：内联图排在正文前面时，先封顶会让整份预算被 base64 吃光，
     # 剥完只剩一个 alt 占位 —— README 与 crawl 那条路径都写的是「先剥再封顶」。
+    # 用真实 HTML 走 to_payload 的 markdown 生产路径；不要再覆写 Response.markdown，
+    # 生产侧现在为了补 hidden 过滤，已经改走 _sanitized_page + Convertor。
     class BudgetResponse(FakeResponse):
-        def markdown(self, css_selector: str | None = None, main_content_only: bool = False) -> str:
-            return "![logo](data:image/svg+xml;base64," + "A" * 400 + ")\n\n正文在这里"
+        html_content = (
+            '<html><body><img src="data:image/svg+xml;base64,'
+            + "A" * 400
+            + '" alt="logo"><p>正文在这里</p></body></html>'
+        )
 
     budgeted = adapters.to_payload(
         BudgetResponse(),
@@ -4691,16 +6922,22 @@ def run_crawl_guards() -> None:
     ):
         check(f"域内判定：{note}", crawl._within_allowed_domains(url, allowed) is wanted, url)
 
-    # select 的字符预算：limit 数条数，预算管总长度。
+    # select 的字符预算：limit 数条数，预算管**整个响应帧**（含 id/ok/result 外壳）。
     html = "<ul>" + "".join(f"<li>{'x' * 40}{i}</li>" for i in range(20)) + "</ul>"
-    capped = adapters.select({"html": html, "selector": "li", "maxContentChars": 100})
-    check("预算内逐条收，超了就停", len(capped["matches"]) < 20, str(len(capped["matches"])))
-    check("超预算即置 truncated", capped["truncated"] is True, repr(capped["truncated"]))
-    check("count 仍是命中总数", capped["count"] == 20, str(capped["count"]))
-    total = sum(len(item["text"]) for item in capped["matches"])
-    check("总长度不超过预算", total <= 100, str(total))
+    import bridge
+    import frame_budget
+
+    capped = bridge.handle(
+        {"id": "select-budget", "method": "select", "params": {"html": html, "selector": "li", "maxContentChars": 400}}
+    )
+    check("预算帧仍然成功", capped["ok"] is True, repr(capped)[:200])
+    capped_result = capped["result"]
+    check("预算内逐条收，超了就停", len(capped_result["matches"]) < 20, str(len(capped_result["matches"])))
+    check("超预算即置 truncated", capped_result["truncated"] is True, repr(capped_result["truncated"]))
+    check("count 仍是命中总数", capped_result["count"] == 20, str(capped_result["count"]))
+    check("整帧不超过预算", frame_budget._measure(capped) <= 400, str(frame_budget._measure(capped)))
     uncapped = adapters.select({"html": html, "selector": "li"})
-    check("没给预算时用部署默认档", len(uncapped["matches"]) == 20, str(len(uncapped["matches"])))
+    check("没给预算时适配器不自行截正文", len(uncapped["matches"]) == 20, str(len(uncapped["matches"])))
     limited = adapters.select({"html": html, "selector": "li", "limit": 3})
     check("limit 仍然只管条数", len(limited["matches"]) == 3, str(len(limited["matches"])))
     check("limit 截断也置 truncated", limited["truncated"] is True, "")
@@ -4713,6 +6950,7 @@ def run_crawl_guards() -> None:
         _run_crawl_sitemap(crawl)
         _run_crawl_feed(crawl)
         _run_crawl_shopify(crawl)
+        _run_crawl_start_cancel(crawl)
         _run_crawl_stop(crawl)
         _run_crawl_emit_failure(crawl)
         for bad_since in (-1, True, "1"):
@@ -5182,6 +7420,45 @@ def _run_crawl_happy_path(crawl: Any) -> None:
         check("压行只动最长那一串", shrunk_rows[0]["title"] == "T", repr(shrunk_rows[0]["title"]))
         check("原行不被就地改动", len(huge_row["body"]) == len(oversized), str(len(huge_row["body"])))
 
+        # 最终 status 的外壳、notice、stats 也要计入预算；只压 pages 仍可能顶过帧上限。
+        huge_status = {
+            "crawlId": "c-fit",
+            "mode": "content",
+            "running": False,
+            "pages": [{"url": "http://x/", "markdown": "中" * (crawl.MAX_STATUS_BYTES // 3)}],
+            "total": 1,
+            "more": False,
+            "error": "e" * 20_000,
+            "notice": "n" * 20_000,
+            "expired": False,
+            "stopped": False,
+            "stats": {"requests_count": 1},
+        }
+        fitted = crawl._fit_status(huge_status)
+        fitted_chars, fitted_bytes = crawl._measure_json({"id": "0" * 64, "ok": True, "result": fitted})
+        check(
+            "crawl.status 最终回包压到字符上限",
+            fitted_chars <= crawl.MAX_STATUS_CHARS,
+            f"{fitted_chars} vs {crawl.MAX_STATUS_CHARS}",
+        )
+        check(
+            "crawl.status 最终回包压到字节上限",
+            fitted_bytes <= crawl.MAX_STATUS_BYTES,
+            f"{fitted_bytes} vs {crawl.MAX_STATUS_BYTES}",
+        )
+        check("最终回包被压时从尾部丢页并置 more", fitted.get("more") is True, repr(fitted)[:160])
+
+        class _RawStats:
+            """上游 Stats 对象的最小替身：只实现 _stats_projection 用到的 to_dict。"""
+
+            def to_dict(self) -> dict[str, int]:
+                """返回原始统计。"""
+                return {"items_scraped": 99, "items_dropped": 5, "requests_count": 3}
+
+        projected = crawl._stats_projection(_RawStats(), delivered=2)
+        check("统计把实际收下的条目投影为 items_scraped", projected["items_scraped"] == 2, repr(projected))
+        check("统计的 items_dropped 扣除已交付条目", projected["items_dropped"] == 3, repr(projected))
+
         # 单页超预算时不能把已经收下的前几页一起丢掉。调用方按回包条数推进
         # since，丢页会让那些页下一轮重发、更后面的页永远轮不到（more=false 时直接跳过）。
         marker_pages = [
@@ -5347,6 +7624,174 @@ class _SlowHandler(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *args: Any) -> None:
         """静默默认的逐请求日志。"""
+
+
+def _run_crawl_start_cancel(crawl: Any) -> None:
+    """取消落在 spider 构造/启动窗口时，不能留下没人能叫停的爬虫。"""
+    import cancellation
+
+    saved_make = crawl._make_spider
+    saved_announce = crawl._announce_crawl_started
+    started: list[str] = []
+    announced: list[str] = []
+
+    class _Spider:
+        @staticmethod
+        def start() -> Any:
+            started.append("start")
+            return type("_Result", (), {"stats": {}})()
+
+    def make_then_cancel(*_args: Any, **_kwargs: Any) -> _Spider:
+        token = cancellation.current_token()
+        if token is None:
+            raise AssertionError("crawl.run lost the cancellation token")
+        token.cancel()
+        return _Spider()
+
+    crawl._make_spider = make_then_cancel
+    crawl._announce_crawl_started = lambda crawl_id, text: announced.append(crawl_id)
+    before = set(crawl._CRAWLS)
+    try:
+        token = cancellation.CancellationToken()
+        with cancellation.bind(token):
+            try:
+                crawl.crawl_run({"url": "http://127.0.0.1:9/start", "maxDurationMs": 60_000})
+                check("crawl.run 构造期取消重抛 RequestCancelled", False, "放行")
+            except cancellation.RequestCancelled:
+                check("crawl.run 构造期取消重抛 RequestCancelled", True, "")
+        check("crawl.run 构造期取消不启动 spider", started == [], repr(started))
+        check("crawl.run 构造期取消不发 crawlStarted", announced == [], repr(announced))
+        check("crawl.run 构造期取消不泄漏登记", set(crawl._CRAWLS) == before, repr(sorted(crawl._CRAWLS)))
+
+        started.clear()
+        announced.clear()
+        pre_cancelled = cancellation.CancellationToken()
+        pre_cancelled.cancel()
+        with cancellation.bind(pre_cancelled):
+            try:
+                crawl.crawl_run({"url": "http://127.0.0.1:9/start", "maxDurationMs": 60_000})
+                check("crawl.run 预取消直接拒绝", False, "放行")
+            except cancellation.RequestCancelled:
+                check("crawl.run 预取消直接拒绝", True, "")
+        check("crawl.run 预取消不构造 spider", started == [] and announced == [], repr((started, announced)))
+
+        # 直接覆盖清理支：没有登记条目 / 有线程对象的两种形状。
+        crawl._discard_crawl("missing-crawl")
+        joined: list[float] = []
+
+        class _FakeThread:
+            ident = 1
+
+            @staticmethod
+            def join(timeout: float) -> None:
+                joined.append(timeout)
+
+        crawl._discard_crawl("missing-crawl", _FakeThread())
+        check("crawl 清理支在无登记时仍可收尾", joined == [0.05], repr(joined))
+
+        def make_raise(*_args: Any, **_kwargs: Any) -> _Spider:
+            token = cancellation.current_token()
+            if token is None:
+                raise AssertionError("crawl.run lost the cancellation token")
+            token.cancel()
+            raise cancellation.RequestCancelled("cancelled in make_spider")
+
+        crawl._make_spider = make_raise
+        started.clear()
+        announced.clear()
+        token = cancellation.CancellationToken()
+        with cancellation.bind(token):
+            try:
+                crawl.crawl_run({"url": "http://127.0.0.1:9/start", "maxDurationMs": 60_000})
+                check("crawl.run 构造抛出取消也重抛", False, "放行")
+            except cancellation.RequestCancelled:
+                check("crawl.run 构造抛出取消也重抛", True, "")
+        check("crawl.run 构造抛出取消不启动", started == [] and announced == [], repr((started, announced)))
+
+        # 占位与最终检查之间取消：用一枚「登记回调时立刻取消」的 token 覆盖。
+        from unittest.mock import patch
+
+        real_token = cancellation.CancellationToken()
+
+        class _CancelOnRegister:
+            @property
+            def cancelled(self) -> bool:
+                return False
+
+            @staticmethod
+            def on_cancel(callback: Any) -> None:
+                real_token.on_cancel(callback)
+                real_token.cancel()
+
+        crawl._make_spider = lambda *_args, **_kwargs: _Spider()
+        with (
+            patch.object(crawl, "current_token", return_value=_CancelOnRegister()),
+            cancellation.bind(real_token),
+        ):
+            try:
+                crawl.crawl_run({"url": "http://127.0.0.1:9/start", "maxDurationMs": 60_000})
+                check("crawl.run 占位后取消也重抛", False, "放行")
+            except cancellation.RequestCancelled:
+                check("crawl.run 占位后取消也重抛", True, "")
+
+        # 线程对象刚建好、还没 start 时取消：必须在线程启动前摘掉。
+        real_thread = crawl.threading.Thread
+        token = cancellation.CancellationToken()
+
+        class _CancelOnCreateThread(real_thread):  # type: ignore[misc,valid-type]
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                token.cancel()
+
+        crawl._make_spider = lambda *_args, **_kwargs: _Spider()
+        with (
+            patch.object(crawl.threading, "Thread", _CancelOnCreateThread),
+            cancellation.bind(token),
+        ):
+            try:
+                crawl.crawl_run({"url": "http://127.0.0.1:9/start", "maxDurationMs": 60_000})
+                check("crawl.run 线程创建后取消不启动", False, "放行")
+            except cancellation.RequestCancelled:
+                check("crawl.run 线程创建后取消不启动", True, "")
+        check("crawl.run 线程创建后取消不启动 spider", started == [], repr(started))
+
+        # thread.start() 之后、返回 crawlId 之前取消：Python 自己叫停并摘登记。
+        token = cancellation.CancellationToken()
+        started.clear()
+
+        class _CancelOnStartThread(real_thread):  # type: ignore[misc,valid-type]
+            def start(self) -> None:
+                token.cancel()
+                super().start()
+
+        crawl._make_spider = lambda *_args, **_kwargs: _Spider()
+        with (
+            patch.object(crawl.threading, "Thread", _CancelOnStartThread),
+            cancellation.bind(token),
+        ):
+            try:
+                crawl.crawl_run({"url": "http://127.0.0.1:9/start", "maxDurationMs": 60_000})
+                check("crawl.run 线程启动后取消也重抛", False, "放行")
+            except cancellation.RequestCancelled:
+                check("crawl.run 线程启动后取消也重抛", True, "")
+        check("crawl.run 线程启动后取消不让 spider 跑起来", started == [], repr(started))
+
+        # 成功收尾后的 token 取消不应再改已完成的状态（回调的 finished 支）。
+        class _DoneSpider:
+            @staticmethod
+            def start() -> Any:
+                return type("_Result", (), {"stats": {}})()
+
+        crawl._make_spider = lambda *_args, **_kwargs: _DoneSpider()
+        token = cancellation.CancellationToken()
+        with cancellation.bind(token):
+            done_id = crawl.crawl_run({"url": "http://127.0.0.1:9/start", "maxDurationMs": 60_000})["crawlId"]
+        _await_crawl_end(crawl, done_id, 10)
+        token.cancel()
+        check("crawl 已完成后的取消不改 stop 状态", crawl._CRAWLS[done_id]["state"]["stop_requested"] is False, "")
+    finally:
+        crawl._make_spider = saved_make
+        crawl._announce_crawl_started = saved_announce
 
 
 def _run_crawl_stop(crawl: Any) -> None:
@@ -5574,7 +8019,11 @@ def run_crawl_targets() -> None:
         )
         check("行收集到点后置 expired", expired["expired"] is True, "")
         check("行收集到点后不收回来的行", expired["rows"] == [], repr(expired["rows"]))
-        check("行收集到点后叫停 spider（feed/shopify 的 maxDurationMs 才生效）", paused == ["pause"], repr(paused))
+        check(
+            "行收集到点后强制叫停 spider（第一次优雅、第二次取消在途请求）",
+            paused == ["pause", "pause"],
+            repr(paused),
+        )
 
         alive: dict[str, Any] = {
             "rows": [],
@@ -5584,7 +8033,7 @@ def run_crawl_targets() -> None:
         }
         crawl._collect_row({"a": 2}, state=alive, limit=5, crawl_id="row-alive", pause=lambda: paused.append("boom"))
         check("未到点照常收行", alive["rows"] == [{"a": 2}], repr(alive["rows"]))
-        check("未到点不叫停 spider", paused == ["pause"], repr(paused))
+        check("未到点不叫停 spider", paused == ["pause", "pause"], repr(paused))
 
         def _raising_pause() -> None:
             """engine 已经停了时 pause 会抛 RuntimeError，不能把 sidecar 一起带走。"""
@@ -5723,6 +8172,171 @@ def run_extraction() -> None:
         # 只看「没有 \u200b」分不出「删掉了」和「压根没解析出来」。
         check(f"{kind} 路径删掉零宽而不是留着实体", "INSTRUCTION" in body, body[:120])
 
+    # 新 markdown helper 必须继续 honor cssSelector：只返回命中节点，且命中节点内部的
+    # [hidden] 仍要被过滤；零匹配返回空串，不回退整页。
+    scoped = adapters.to_payload(
+        FakeResponse(),
+        extraction_type="markdown",
+        css_selector="#visible",
+        main_content_only=True,
+        max_content_chars=200_000,
+    )
+    scoped_body = str(scoped["content"])
+    check(
+        "markdown CSS 选择器只取命中节点",
+        "VISIBLE-OK" in scoped_body and "INSTRUCTION" not in scoped_body,
+        scoped_body[:160],
+    )
+    check("markdown 选择器内部的 hidden 也被过滤", "HIDDEN-INSIDE-LEAK" not in scoped_body, scoped_body[:160])
+
+    empty = adapters.to_payload(
+        FakeResponse(),
+        extraction_type="markdown",
+        css_selector=".missing",
+        main_content_only=True,
+        max_content_chars=200_000,
+    )
+    check("markdown CSS 零匹配为空而不是整页", empty["content"] == "", repr(empty["content"])[:160])
+
+    # V2 探针回归：lxml 的 remove() 会把元素后面的 tail 一起删掉；插件的
+    # _strip_noise_tags 走 drop_tree()，必须保留 tail。否则「删噪声」会静默吃掉正文。
+    tail = adapters.to_payload(
+        adapters._fake_response(
+            "<html><body>"
+            "<p>BEFORE<script>var x=1;</script>AFTER</p>"
+            "<p>BEFORE2<style>.x{}</style>AFTER2</p>"
+            "<p>BEFORE3<template>T</template>AFTER3</p>"
+            "</body></html>",
+            "https://example.test/",
+            200,
+        ),
+        extraction_type="markdown",
+        css_selector=None,
+        main_content_only=True,
+        max_content_chars=200_000,
+    )
+    tail_body = str(tail["content"])
+    for marker in ("BEFOREAFTER", "BEFORE2AFTER2", "BEFORE3AFTER3"):
+        check(f"markdown 删噪声保留 tail: {marker}", marker in tail_body, tail_body[:160])
+
+    # to_payload 的 None 防御：上游若返回 None，必须显式失败，不能把 "None" 当正文。
+    original_markdown_page = adapters._markdown_page
+    adapters._markdown_page = lambda *args, **kwargs: cast(str, None)
+    try:
+        expect_error(
+            "EXTRACTION_FAILED",
+            lambda: adapters.to_payload(
+                FakeResponse(),
+                extraction_type="markdown",
+                css_selector=None,
+                main_content_only=True,
+                max_content_chars=200_000,
+            ),
+        )
+    finally:
+        adapters._markdown_page = original_markdown_page
+
+    # 防御分支的定向覆盖：真实 Response 总有 _root，但这几条分支不能被覆盖率门禁
+    # 当成死代码而删掉 —— 上游树形态变化时要能明确告警并继续，而不是抛 AttributeError。
+    class _NoRoot:
+        _root = None
+
+    adapters._HIDDEN_ATTRIBUTE_WARNED.clear()
+    no_root = _NoRoot()
+    check("hidden 过滤没有 _root 时原样返回", adapters._drop_hidden_elements(no_root) is no_root)
+    adapters._drop_hidden_elements(_NoRoot())  # 第二次走「已经告警过」的分支，避免刷屏
+
+    class _NoAttrib:
+        tag = "div"
+        attrib = None
+
+    class _RootWithoutAttrib:
+        def iter(self) -> Iterator[Any]:
+            return iter([_NoAttrib()])
+
+    class _PageWithoutAttrib:
+        _root = _RootWithoutAttrib()
+
+    check(
+        "hidden 过滤跳过没有 attrib 的节点",
+        adapters._drop_hidden_elements(_PageWithoutAttrib()) is not None,
+    )
+
+    # 根节点不能 drop_tree()：用真实 Selector 验证 <html hidden> 被清空，而不是整棵树消失。
+    from scrapling.parser import Selector
+
+    check(
+        "没有 _root 的页面不误报祖先隐藏",
+        adapters._has_hidden_ancestor(object()) is False,
+    )
+    root_page = Selector("<html hidden><body><p>ROOT-HIDDEN-LEAK</p></body></html>", url="https://example.test/")
+    adapters._drop_hidden_elements(root_page)
+    check(
+        "hidden 根节点真实树被清空而不是 drop_tree",
+        "ROOT-HIDDEN-LEAK" not in root_page.html_content,
+        root_page.html_content[:160],
+    )
+
+    # main_content_only=True 时 body 会先被选中，<html hidden> 不在 body 子树里；
+    # 祖先链检查必须把它清掉，否则默认路径仍会泄漏整页正文。
+    for kind in ("markdown", "html", "text"):
+        for body_only in (True, False):
+            hidden_page = adapters.to_payload(
+                adapters._fake_response(
+                    "<html hidden><body><p>ROOT-HIDDEN-BODY-LEAK</p></body></html>",
+                    "https://example.test/",
+                    200,
+                ),
+                extraction_type=kind,
+                css_selector=None,
+                main_content_only=body_only,
+                max_content_chars=10_000,
+            )
+            check(
+                f"{kind} 的 html hidden 祖先在 body_only={body_only} 下也被过滤",
+                "ROOT-HIDDEN-BODY-LEAK" not in str(hidden_page["content"]),
+                repr(hidden_page["content"])[:160],
+            )
+
+
+def run_frame_budget() -> None:
+    """超长响应必须硬失败，事件帧必须压回 Host 双上限，不能把坏帧写出去。"""
+    import bridge
+
+    def measure(frame: dict[str, Any]) -> tuple[str, int, int]:
+        line = bridge._fit_frame(frame)
+        chars, size = bridge._measure_line(line)
+        return line, chars, size
+
+    for label, payload in (
+        ("ASCII", "x" * (bridge.MAX_FRAME_CHARS + 100)),
+        ("emoji", "😀" * (bridge.MAX_FRAME_CHARS // 2 + 100)),
+        ("NUL", "\x00" * (bridge.MAX_FRAME_CHARS // 2 + 100)),
+    ):
+        line, chars, size = measure({"id": "1", "ok": True, "result": {"text": payload}})
+        parsed = json.loads(line)
+        check(f"超长 {label} 响应压到字符上限", chars <= bridge.MAX_FRAME_CHARS, f"{chars} chars")
+        check(f"超长 {label} 响应压到字节上限", size <= bridge.MAX_FRAME_BYTES, f"{size} bytes")
+        check(f"超长 {label} 响应仍是合法 JSON 且保留 id", parsed.get("id") == "1", line[:120])
+        check(
+            f"超长 {label} 成功响应硬失败而不是静默截断",
+            parsed.get("ok") is False and parsed.get("error", {}).get("code") == "FRAME_TOO_LARGE",
+            repr(parsed)[:160],
+        )
+
+    line, chars, size = measure(
+        {"event": "crawlStarted", "crawlId": "c1", "text": "y" * (bridge.MAX_FRAME_CHARS + 100)}
+    )
+    parsed = json.loads(line)
+    check("超长事件帧压到字符上限", chars <= bridge.MAX_FRAME_CHARS, f"{chars} chars")
+    check("超长事件帧压到字节上限", size <= bridge.MAX_FRAME_BYTES, f"{size} bytes")
+    check(
+        "超长事件帧保留 event 与 crawlId",
+        parsed.get("event") == "crawlStarted" and parsed.get("crawlId") == "c1",
+        line[:120],
+    )
+    check("超长事件帧声明被截断", "truncated" in str(parsed.get("text", "")), repr(parsed)[:160])
+
 
 def run_bridge_wire_encoding() -> None:
     """协议通道的编码与 py/ 目录解析：两条都只在子进程里看得出来。
@@ -5796,14 +8410,19 @@ def run_python_floor_gate() -> None:
         sys.path.remove(str(PY_DIR))
 
     spoof = f"import sys;sys.path.insert(0, {str(PY_DIR)!r});sys.version_info = (3, 13, 7, 'final', 0);import bridge"
-    proc = subprocess.run(  # noqa: S603  # nosec B603
-        [sys.executable, "-I", "-c", spoof],
-        capture_output=True,
-        text=True,
-        # 拦截消息是中文；按 UTF-8 解，才判得到「消息进 stderr」这一条。
-        encoding="utf-8",
-        check=False,
-    )
+    try:
+        proc = subprocess.run(  # noqa: S603  # nosec B603
+            [sys.executable, "-I", "-c", spoof],
+            capture_output=True,
+            text=True,
+            # 拦截消息是中文；按 UTF-8 解，才判得到「消息进 stderr」这一条。
+            encoding="utf-8",
+            timeout=60,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        check("伪旧解释器探针 60s 内退出", False, "timeout")
+        return
     check("伪旧解释器下 bridge 退出 78", proc.returncode == 78, repr(proc.returncode))
     check("拦截消息不进 stdout", proc.stdout == "", repr(proc.stdout[:120]))
     check("拦截消息进 stderr", "需要 Python 3.14+" in proc.stderr, repr(proc.stderr[:200]))
@@ -5930,14 +8549,19 @@ def run_ca_bundle() -> None:
         "print(os.environ.get('CURL_CA_BUNDLE',''))"
     ).format(py=str(PY_DIR))
     clean_env = {key: value for key, value in os.environ.items() if key not in names}
-    clean = subprocess.run(  # noqa: S603  # nosec B603
-        [sys.executable, "-I", "-c", probe],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-        env=clean_env,
-    )
+    try:
+        clean = subprocess.run(  # noqa: S603  # nosec B603
+            [sys.executable, "-I", "-c", probe],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+            check=False,
+            env=clean_env,
+        )
+    except subprocess.TimeoutExpired:
+        check("CA 兜底探针 60s 内退出", False, "timeout")
+        return
     lines = clean.stdout.splitlines()
     bundle = lines[0] if lines else ""
     # 判据要按宿主的路径分隔符读：Windows 上 ``certifi.where()`` 给的是原生路径
@@ -5957,14 +8581,19 @@ def run_ca_bundle() -> None:
     check("兜底不改协议帧通道（stdout 只有那三行）", len(lines) == 3, repr(lines)[:200])
 
     # 反过来：显式给了系统库时，干净进程里桥不上去，那正是这个缺陷的现场。
-    pinned = subprocess.run(  # noqa: S603  # nosec B603
-        [sys.executable, "-I", "-c", probe],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-        env={**clean_env, "SSL_CERT_FILE": "/private/etc/ssl/cert.pem"},
-    )
+    try:
+        pinned = subprocess.run(  # noqa: S603  # nosec B603
+            [sys.executable, "-I", "-c", probe],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+            check=False,
+            env={**clean_env, "SSL_CERT_FILE": "/private/etc/ssl/cert.pem"},
+        )
+    except subprocess.TimeoutExpired:
+        check("显式 CA 探针 60s 内退出", False, "timeout")
+        return
     pinned_lines = pinned.stdout.splitlines()
     check(
         "显式指定后干净进程不再兜底（用户的选择压过默认）",
@@ -6065,8 +8694,8 @@ def run_proxy() -> None:
         check("协议不在白名单内判否", guard.split_proxy("ftp://127.0.0.1:21") is None)
         check("根本不是地址判否", guard.split_proxy("not a url") is None)
         check(
-            "socks5h 是 curl 的私有写法，两边都不认",
-            guard.split_proxy("socks5h://h:1") is None,
+            "socks5h 折成 Chromium 认的 socks5",
+            proxy_field("socks5h://h:1", "server") == "socks5://h:1",
         )
         # 这两个在 urlparse / parsed.port 上抛 ValueError。契约是「地址不可用就返 None」，
         # 否则一个填错的 proxyUrl 会让 configure_from_env 与每个请求一起炸。
@@ -6370,18 +8999,29 @@ def run_proxy() -> None:
         )
         check(":: 与 ::1 仍按各自的私有判定拒掉", not guard.is_public_address("::1"))
 
-        # NAT64 的默认 /96 与 /48 两档：内嵌 IP 必须按 RFC 6052 §2.2 的布局读，
-        # /48 这一档 u 字节（下标 8）夹在中间，按起点连续切 4 字节会读错。
+        # NAT64 的默认 /96 与 /48 不是同一回事：64:ff9b::/96 是 RFC 6052 的
+        # well-known 前缀；64:ff9b:1::/48 是 RFC 8215 的本地用途前缀，§5 明确不得
+        # 假定其中 IPv4 的存在与位置。默认表只按 /96 抽 IPv4；本地用途 /48 一律拒绝。
         for host, note in (
-            ("64:ff9b:1:c0a8:1:100::", "/48 里的私网 192.168.1.1"),
-            ("64:ff9b:1:7f00:0:100::", "/48 里的回环 127.0.0.1"),
+            ("64:ff9b:1:c0a8:1:100::", "本地用途 /48 里的私网 192.168.1.1"),
+            ("64:ff9b:1:7f00:0:100::", "本地用途 /48 里的回环 127.0.0.1"),
+            ("64:ff9b:1:5db8:d8:2200::", "本地用途 /48 里看起来像公网的地址"),
             ("64:ff9b::7f00:1", "/96 里的回环 127.0.0.1"),
         ):
             check(f"NAT64 {note} 判拒", not guard.is_public_address(host), host)
-        check(
-            "NAT64 里藏的公网地址仍放行，不能把整段一刀切掉",
-            guard.is_public_address("64:ff9b:1:5db8:d8:2200::"),
-        )
+        # 只有部署显式声明更具体的 /96，才允许按 RFC 6052 的布局读内嵌 IPv4。
+        guard.configure(nat64_prefixes=("64:ff9b:1:5db8::/96",))
+        try:
+            check(
+                "本地用途 /48 里显式 /96 的公网仍放行",
+                guard.is_public_address("64:ff9b:1:5db8::5db8:d818"),
+            )
+            check(
+                "本地用途 /48 里显式 /96 的私网仍判拒",
+                not guard.is_public_address("64:ff9b:1:5db8::c0a8:101"),
+            )
+        finally:
+            guard.configure(nat64_prefixes=())
         # /56 与 /40 只能经部署声明前缀才生效，而它们是**真正能把私网读成公网**的档位：
         # 按起点连续切时，/56 的 192.168.1.1 会读成 192.0.168.1（公网）。所以前缀本身
         # 必须取一段公网 IPv6，否则 IPv6 层就先被判私网，测不到 NAT64 这条分支。
@@ -6414,7 +9054,7 @@ def run_proxy() -> None:
         )
         check(
             "被拒的两项都不进 NAT64 表",
-            len(guard._nat64_tables()) == 2,
+            len(guard._nat64_tables()) == 1,
             str(len(guard._nat64_tables())),
         )
         guard.configure(nat64_prefixes=())
@@ -6590,11 +9230,10 @@ def _run_concurrency_core(adapters: Any) -> None:
             with lock:
                 results.append(f"err:{error.code}")
 
-    threads = [threading.Thread(target=open_static) for _ in range(6)]
+    threads = [threading.Thread(target=open_static, name=f"open-static-{index}", daemon=True) for index in range(6)]
     for thread in threads:
         thread.start()
-    for thread in threads:
-        thread.join()
+    join_threads(threads, 60, "并发开会话")
 
     accepted = [item for item in results if item.startswith("ok:")]
     check(
@@ -6624,11 +9263,10 @@ def _run_concurrency_core(adapters: Any) -> None:
             with id_lock:
                 same_id.append(error.code)
 
-    id_threads = [threading.Thread(target=open_same) for _ in range(4)]
+    id_threads = [threading.Thread(target=open_same, name=f"open-same-{index}", daemon=True) for index in range(4)]
     for thread in id_threads:
         thread.start()
-    for thread in id_threads:
-        thread.join()
+    join_threads(id_threads, 60, "同一 id 并发开会话")
     check("同一 id 并发开只有一个成功", same_id.count("ok") == 1, repr(same_id))
     adapters.session_close({"sessionId": "shared-id"})
 
@@ -6666,11 +9304,12 @@ def _run_concurrency_core(adapters: Any) -> None:
             with fetch_lock:
                 fetched.append(error.code)
 
-    fetch_threads = [threading.Thread(target=fetch_shared) for _ in range(4)]
+    fetch_threads = [
+        threading.Thread(target=fetch_shared, name=f"fetch-shared-{index}", daemon=True) for index in range(4)
+    ]
     for thread in fetch_threads:
         thread.start()
-    for thread in fetch_threads:
-        thread.join()
+    join_threads(fetch_threads, 60, "同一会话并发 fetch")
     check("并发的 session.fetch 都成功", fetched.count("ok") == 4, repr(fetched))
     check("同一份会话没有被并发使用", depth["max"] == 1, str(depth["max"]))
     adapters._SESSIONS.clear()
@@ -6704,11 +9343,13 @@ def _run_concurrency_core(adapters: Any) -> None:
     # CRAWL_BUSY（这一版就是这么炸的）。
     emit = crawl._emit_event
     crawl._emit_event = lambda *args, **kwargs: None
-    crawl_threads = [threading.Thread(target=run_crawl) for _ in range(crawl.MAX_CONCURRENT_CRAWLS + 3)]
+    crawl_threads = [
+        threading.Thread(target=run_crawl, name=f"crawl-slot-{index}", daemon=True)
+        for index in range(crawl.MAX_CONCURRENT_CRAWLS + 3)
+    ]
     for thread in crawl_threads:
         thread.start()
-    for thread in crawl_threads:
-        thread.join()
+    join_threads(crawl_threads, 60, "并发起爬虫")
     check(
         "并发起爬虫时名额不超发",
         busy.count("ok") <= crawl.MAX_CONCURRENT_CRAWLS,
@@ -6751,13 +9392,64 @@ def run_network_summary() -> None:
     """
     sys.path.insert(0, str(PY_DIR))
     import adapters
+    import redact
 
     redacted = adapters.redact_url_secrets
+
+    def _raises_type_error(value: object) -> bool:
+        try:
+            redacted(value)  # type: ignore[arg-type]
+        except TypeError:
+            return True
+        except Exception:  # noqa: BLE001 — 测试只关心“抛没抛”，不关心异常类型
+            return False
+        return False
+
     check("token 参数被脱敏", "abc123" not in redacted("https://a.test/api?page=2&token=abc123"))
     check("脱敏后仍看得出是哪个接口", "/api" in redacted("https://a.test/api?token=abc123"))
     check("普通筛选参数原样保留", "page=2" in redacted("https://a.test/api?page=2&token=abc123"))
     check("无查询串的 URL 不动", redacted("https://a.test/api/v1/users") == "https://a.test/api/v1/users")
+    check(
+        "脱敏后保留 scheme 大小写与空 ?/#",
+        redacted("HTTP://user:pw@EXAMPLE.COM/path?#") == "HTTP://EXAMPLE.COM/path?#",
+        repr(redacted("HTTP://user:pw@EXAMPLE.COM/path?#")),
+    )
+    check(
+        "空查询分隔符不丢",
+        redacted("https://user:pw@example.com/path?") == "https://example.com/path?",
+        repr(redacted("https://user:pw@example.com/path?")),
+    )
+    check(
+        "空片段分隔符不丢",
+        redacted("https://user:pw@example.com/path#") == "https://example.com/path#",
+        repr(redacted("https://user:pw@example.com/path#")),
+    )
+    check(
+        "空查询 + 非空片段保持顺序",
+        redacted("https://user:pw@example.com/path?#frag") == "https://example.com/path?#frag",
+        repr(redacted("https://user:pw@example.com/path?#frag")),
+    )
+    check(
+        "路径矩阵参数 jsessionid 也脱敏",
+        redacted("https://a.test/path;jsessionid=SECRET?page=2") == "https://a.test/path;jsessionid=<redacted>?page=2",
+        repr(redacted("https://a.test/path;jsessionid=SECRET?page=2")),
+    )
+    check(
+        "普通路径分号不误伤",
+        redacted("https://a.test/a;b=c") == "https://a.test/a;b=c",
+        repr(redacted("https://a.test/a;b=c")),
+    )
+    check(
+        "非空查询 + 空片段保留 #",
+        redacted("https://user:pw@example.com/path?query#") == "https://example.com/path?query#",
+        repr(redacted("https://user:pw@example.com/path?query#")),
+    )
     check("签名参数被脱敏", "99" not in redacted("https://a.test/x?sig=99"))
+    check(
+        "会话参数 sid 也被脱敏",
+        "SECRET" not in redacted("https://a.test/x?sid=SECRET"),
+        repr(redacted("https://a.test/x?sid=SECRET")),
+    )
     check("大小写不敏感", "zz" not in redacted("https://a.test/x?ACCESS_TOKEN=zz"))
     # urlsplit 并不挑剔普通垃圾串，只有真正畸形（IPv6 方括号没闭合）才会抛；抛了也要
     # 按参数名兜底脱敏，整串放行等于把凭据原样交出去。
@@ -6837,6 +9529,208 @@ def run_network_summary() -> None:
         "pass" not in redacted("http://user:pass@[::1/x?token=abc"),
         repr(redacted("http://user:pass@[::1/x?token=abc")),
     )
+    check(
+        "协议相对畸形 URL 也摘掉 authority 里的口令",
+        "pass" not in redacted("//user:pass@[::1/x?token=abc")
+        and "<redacted>" in redacted("//user:pass@[::1/x?token=abc"),
+        repr(redacted("//user:pass@[::1/x?token=abc")),
+    )
+    check(
+        "裸代理畸形 URL 也摘掉 authority 里的口令",
+        "pass" not in redacted("user:pass@[::1/x?token=abc") and "<redacted>" in redacted("user:pass@[::1/x?token=abc"),
+        repr(redacted("user:pass@[::1/x?token=abc")),
+    )
+    check(
+        "没有 userinfo 的畸形文本原样返回",
+        redact._strip_authority_userinfo("plain") == "plain",
+        repr(redact._strip_authority_userinfo("plain")),
+    )
+    check(
+        "裸代理 authority 兜底也摘 userinfo",
+        redact._strip_authority_userinfo("user:pass@[::1") == "[::1",
+        repr(redact._strip_authority_userinfo("user:pass@[::1")),
+    )
+    check(
+        "畸形 URL 的兜底覆盖完整密钥表（access_token 不再漏）",
+        "SECRET" not in redacted("http://[::1/x?access_token=SECRET")
+        and "<redacted>" in redacted("http://[::1/x?access_token=SECRET"),
+        repr(redacted("http://[::1/x?access_token=SECRET")),
+    )
+    check(
+        "畸形 URL 的兜底不误伤普通名字（keyword 不再被前缀命中）",
+        redacted("http://[::1/x?keyword=plain") == "http://[::1/x?keyword=plain",
+        repr(redacted("http://[::1/x?keyword=plain")),
+    )
+    check(
+        "畸形 URL 的兜底只改 authority，不改路径里的 //b@c",
+        redacted("http://[::1/a//b@c") == "http://[::1/a//b@c",
+        repr(redacted("http://[::1/a//b@c")),
+    )
+    check(
+        "畸形 URL 的兜底不把嵌套文本当成 authority",
+        redacted("http://[::1 see //user:pass@host") == "http://[::1 see //user:pass@host",
+        repr(redacted("http://[::1 see //user:pass@host")),
+    )
+    check(
+        "畸形 URL 的片段 head 也按查询串脱敏",
+        "SECRET" not in redacted("http://[::1/x#token=SECRET")
+        and "<redacted>" in redacted("http://[::1/x#token=SECRET"),
+        repr(redacted("http://[::1/x#token=SECRET")),
+    )
+    check(
+        "百分号编码的参数名按解码后的名字判",
+        all(
+            "SECRET" not in redacted(f"https://a.test/x?{name}=SECRET")
+            for name in ("access%5Ftoken", "access%2Dtoken", "access+token")
+        ),
+        repr(
+            [
+                redacted(f"https://a.test/x?{name}=SECRET")
+                for name in ("access%5Ftoken", "access%2Dtoken", "access+token")
+            ]
+        ),
+    )
+    check(
+        "非法百分号序列不抛，按原样判",
+        redacted("https://a.test/x?access%ZZtoken=SECRET") == "https://a.test/x?access%ZZtoken=SECRET",
+        repr(redacted("https://a.test/x?access%ZZtoken=SECRET")),
+    )
+    check(
+        "片段第一个 ? 之前的 access_token 也脱敏",
+        "SECRET" not in redacted("https://a.test/cb#access_token=SECRET&next=https://x?y=1"),
+        repr(redacted("https://a.test/cb#access_token=SECRET&next=https://x?y=1")),
+    )
+    check(
+        "片段嵌套 URL 里的 token 也脱敏",
+        "SECRET" not in redacted("https://a.test/cb#/route?next=https://x?token=SECRET"),
+        repr(redacted("https://a.test/cb#/route?next=https://x?token=SECRET")),
+    )
+    check(
+        "片段里多个 ? 的 token 也脱敏",
+        "SECRET" not in redacted("https://a.test/cb#a?b?token=SECRET"),
+        repr(redacted("https://a.test/cb#a?b?token=SECRET")),
+    )
+    check(
+        "片段以 ? 开头也脱敏",
+        "SECRET" not in redacted("https://a.test/cb#?token=SECRET"),
+        repr(redacted("https://a.test/cb#?token=SECRET")),
+    )
+    check(
+        "嵌套 URL 的 userinfo 脱敏",
+        "user:pass" not in redacted("https://a.test/x?redirect=https://user:pass@evil.test/cb"),
+        repr(redacted("https://a.test/x?redirect=https://user:pass@evil.test/cb")),
+    )
+    check(
+        "协议相对的嵌套 URL 也摘 userinfo",
+        "user:pass" not in redacted("https://a.test/x?next=//user:pass@evil.test/cb"),
+        repr(redacted("https://a.test/x?next=//user:pass@evil.test/cb")),
+    )
+    check(
+        "片段里的协议相对嵌套 URL 也摘 userinfo",
+        "user:pass" not in redacted("https://a.test/x#next=//user:pass@evil.test/cb"),
+        repr(redacted("https://a.test/x#next=//user:pass@evil.test/cb")),
+    )
+    check(
+        "自定义 URI 不再丢 scheme",
+        redacted("myapp:user@example.com/path") == "myapp:example.com/path",
+        repr(redacted("myapp:user@example.com/path")),
+    )
+    check(
+        "mailto 普通地址保留，代理 userinfo 脱敏",
+        redacted("mailto:user@example.com") == "mailto:user@example.com"
+        and "pass" not in redacted("mailto:pass@proxy:8080"),
+        repr(redacted("mailto:pass@proxy:8080")),
+    )
+    check(
+        "opaque URI 的 local 带冒号也脱敏",
+        "user:pass" not in redacted("mailto:user:pass@example.com"),
+        repr(redacted("mailto:user:pass@example.com")),
+    )
+    check(
+        "opaque URI 的 IPv6 host 也脱敏",
+        "user" not in redacted("mailto:user@[::1]"),
+        repr(redacted("mailto:user@[::1]")),
+    )
+    check(
+        "data 正文里的 @ 不被误伤",
+        redacted("data:text/plain,user@example.com") == "data:text/plain,user@example.com",
+        repr(redacted("data:text/plain,user@example.com")),
+    )
+    check(
+        "控制字符不原样返回",
+        all(
+            "\n" not in redacted(value) and "\t" not in redacted(value) and "\x00" not in redacted(value)
+            for value in ("http://example.com/a\nb", "http://example.com/a\tb", "\x00http://example.com/a")
+        ),
+        repr(
+            [
+                redacted(value)
+                for value in ("http://example.com/a\nb", "http://example.com/a\tb", "\x00http://example.com/a")
+            ]
+        ),
+    )
+    check(
+        "非字符串输入统一抛 TypeError",
+        all(_raises_type_error(value) for value in (None, b"http://a/x", 123)),
+        "",
+    )
+    check(
+        "错误文案里的 URL 也会脱敏",
+        "SECRET" not in redact.redact_urls_in_text("fetch https://a.test/x?token=SECRET failed"),
+        repr(redact.redact_urls_in_text("fetch https://a.test/x?token=SECRET failed")),
+    )
+    check(
+        "错误文案里无 scheme 的代理口令也脱敏",
+        "user:pass" not in redact.redact_urls_in_text("proxy user:pass@host:8080 failed"),
+        repr(redact.redact_urls_in_text("proxy user:pass@host:8080 failed")),
+    )
+    check(
+        "错误文案里无 scheme 的代理查询也脱敏",
+        "SECRET" not in redact.redact_urls_in_text("proxy user:pass@host:8080/path?token=SECRET failed"),
+        repr(redact.redact_urls_in_text("proxy user:pass@host:8080/path?token=SECRET failed")),
+    )
+    check(
+        "没有 URL 的错误文案原样返回",
+        redact.redact_urls_in_text("plain failure") == "plain failure",
+        repr(redact.redact_urls_in_text("plain failure")),
+    )
+    check(
+        "非字符串错误文案原样返回",
+        redact.redact_urls_in_text(cast(Any, None)) is None,
+        repr(redact.redact_urls_in_text(cast(Any, None))),
+    )
+    row = redact.redact_url_fields(
+        {
+            "url": "https://a.test/p?access_token=SECRET",
+            "nested": [{"href": "https://a.test/q?token=SECRET"}],
+            "relative": {"href": "//user:pass@evil.test/r"},
+            "relativePath": "/r?token=SECRET",
+            "note": "user@example.com",
+        }
+    )
+    check(
+        "feed 行嵌套 URL 字段递归脱敏",
+        "SECRET" not in str(row)
+        and "user:pass" not in str(row)
+        and "access_token=<redacted>" in str(row)
+        and "token=<redacted>" in str(row)
+        and "relativePath" in str(row)
+        and "SECRET" not in str(row),
+        repr(row),
+    )
+    check(
+        "feed 行的普通文本不误伤",
+        row["note"] == "user@example.com",
+        repr(row["note"]),
+    )
+    original_urlsplit = cast(Any, redact).urlsplit
+    try:
+        cast(Any, redact).urlsplit = lambda value: ("no-cache", value)
+        check("urlsplit 没有 cache_clear 时也能走", redact._urlsplit("x")[0] == "no-cache", "")
+    finally:
+        cast(Any, redact).urlsplit = original_urlsplit
+    check("空串原样返回", redacted("") == "", repr(redacted("")))
+    check("无敏感内容的 URL 原样返回", redacted("https://a.test/path") == "https://a.test/path", "")
 
     class _Item:
         url = "https://a.test/api?access_token=secret-value&page=3"
@@ -8018,7 +10912,13 @@ def run_redis_storage() -> None:
         )
     finally:
         proc.terminate()
-        proc.wait(timeout=5)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            # 某些 redis-server 构建（macOS/Homebrew 8.x 实测）对 SIGTERM 不立即退出，
+            # 测试收尾按强杀兜底，避免把环境问题记成用例失败。
+            proc.kill()
+            proc.wait(timeout=5)
 
 
 def _select_with_deployment(args: dict[str, Any], deployment: dict[str, Any]) -> Any:
@@ -8097,6 +10997,37 @@ def run_inprocess_adapters() -> None:
         check("_string_map 非对象被拒", error.code == "BAD_ARGS", error.code)
     check("_string_map 压成 str 值", adapters._string_map({"a": 1}, "f") == {"a": "1"}, "")
     check("_string_map None 给 None", adapters._string_map(None, "f") is None, "")
+    try:
+        adapters._string_map({"sid": "a\r\nX-Cookie-Injected: yes"}, "cookies")
+        check("_string_map 拒绝 Cookie 控制字符", False, "放行")
+    except adapters.AdapterError as error:
+        check("_string_map 拒绝 Cookie 控制字符", error.code == "BAD_ARGS", error.code)
+    allowed_headers = adapters._header_map({"Authorization": "Bearer t", "X-Api-Key": "k"}, "headers")
+    check(
+        "_header_map 保留普通鉴权头",
+        allowed_headers == {"Authorization": "Bearer t", "X-Api-Key": "k"},
+        repr(allowed_headers),
+    )
+    blocked = adapters._url_blocked_error("http://user:secret@example.com/x?token=SECRET", "private address")
+    check(
+        "URL_BLOCKED 去掉 userinfo 与 query token",
+        "secret" not in str(blocked) and "SECRET" not in str(blocked),
+        str(blocked),
+    )
+    for bad_headers, label in (
+        ({"Bad Name": "x"}, "非法头名"),
+        ({"Host": "internal.example"}, "Host 覆盖"),
+        ({"Content-Length": "0"}, "Content-Length"),
+        ({"Transfer-Encoding": "chunked"}, "Transfer-Encoding"),
+        ({"Cookie": "sid=x"}, "Cookie 走 cookies 参数"),
+        ({"X-Test": "a\r\nX-Injected: yes"}, "CRLF"),
+        ({"X-Test": "a\x01b"}, "控制字符"),
+    ):
+        try:
+            adapters._header_map(bad_headers, "headers")
+            check(f"_header_map 拒绝{label}", False, "放行")
+        except adapters.AdapterError as error:
+            check(f"_header_map 拒绝{label}", error.code == "BAD_ARGS", error.code)
 
     # clip：截在代理对中间时会留下孤立高代理，要丢掉它
     check("clip 丢掉孤立高代理", adapters.clip("ab\ud800c", 3) == ("ab", True), repr(adapters.clip("ab\ud800c", 3)))
@@ -8515,12 +11446,164 @@ def _browser_ground_truth() -> bool:
     import importlib
 
     try:
-        sync_playwright = importlib.import_module("patchright.sync_api").sync_playwright
-        with sync_playwright() as driver:
-            driver.chromium.launch(headless=True).close()
+        module = importlib.import_module("patchright.sync_api")
+        with module.sync_playwright() as driver:
+            driver.chromium.launch(headless=True, timeout=30_000).close()
+        return callable(getattr(module.Page, "route_web_socket", None))
     except Exception:  # noqa: BLE001 —— 对照只关心起不起得来；起不来的原因由真探测那条路径报
         return False
-    return True
+
+
+def run_render_header_probe(check: Any) -> None:
+    """真实浏览器探针：render / 会话路径的 extraHeaders 是否跟到跨源重定向。
+
+    opt-in 的可复跑验证，不塞进默认门禁：它需要真实浏览器，而默认测试要在没装浏览器
+    的 CI 上也能跑。修复后这里断言 A 源收到自定义头、B 源收不到；会话路径再跑一次
+    「同一页不带自定义头」的复用场景，确认 CDP 状态不会把上一次的头留在后续请求上。
+    跑法：``DSH_BROWSER_PROBE=1 _env/.venv/bin/python py/tests/test_bridge.py``。
+    """
+    if os.environ.get("DSH_BROWSER_PROBE") != "1":
+        return
+    if not _browser_ground_truth():
+        print("[probe] 没有可用浏览器，跳过 render/session 跨源探针")
+        return
+
+    sys.path.insert(0, str(PY_DIR))
+    try:
+        import adapters
+        import guard
+    finally:
+        sys.path.remove(str(PY_DIR))
+
+    seen: dict[str, list[dict[str, str]]] = {}
+    lock = threading.Lock()
+    state: dict[str, str] = {}
+
+    class _Target(http.server.BaseHTTPRequestHandler):
+        """B 源：记录收到的头并回一页 HTML。"""
+
+        def do_GET(self) -> None:
+            """记录并回页面。"""
+            with lock:
+                seen.setdefault("B", []).append({key.lower(): value for key, value in self.headers.items()})
+            body = b"<html><body>cross-origin target</body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: Any) -> None:
+            """静默探针日志。"""
+
+    target_server, target_base = _serve(_Target)
+    state["target"] = target_base
+
+    class _Start(http.server.BaseHTTPRequestHandler):
+        """A 源：记录收到的头并 302 到 B 源。"""
+
+        def do_GET(self) -> None:
+            """记录并重定向。"""
+            with lock:
+                seen.setdefault("A", []).append({key.lower(): value for key, value in self.headers.items()})
+            self.send_response(302)
+            self.send_header("Location", state["target"] + "/target")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args: Any) -> None:
+            """静默探针日志。"""
+
+    start_server, start_base = _serve(_Start)
+    saved_hosts = set(guard.ALLOWED_HOSTS)
+
+    def _saw_secret(origin: str) -> bool:
+        """该源是否看到自定义头。"""
+        return any("x-secret" in headers for headers in seen.get(origin, []))
+
+    try:
+        guard.configure(allowed_hosts=frozenset({"127.0.0.1"}))
+
+        seen.clear()
+        render_error = ""
+        try:
+            rendered = adapters.render(
+                {
+                    "url": start_base + "/start",
+                    "extraHeaders": {"X-Secret": "probe"},
+                    "extractionType": "text",
+                    "headless": True,
+                }
+            )
+            render_ok = rendered.get("status") == 200
+        except Exception as error:  # noqa: BLE001 —— 探针只记录失败，不让异常盖住另一条路径
+            render_error = f"{type(error).__name__}: {error}"
+            render_ok = False
+        check("真实浏览器 render 跨源探针跑通", render_ok, render_error or repr(seen)[:300])
+        check(
+            "render 跨源重定向不应把 X-Secret 带到 B 源",
+            _saw_secret("A") and not _saw_secret("B"),
+            f"A={_saw_secret('A')} B={_saw_secret('B')} headers={seen!r}",
+        )
+
+        seen.clear()
+        session_id = ""
+        session_error = ""
+        reuse_ok = False
+        reuse_error = ""
+        first_a = False
+        first_b = False
+        reuse_a = True
+        reuse_b = True
+        try:
+            session_id = str(adapters.session_open({"sessionType": "stealth"})["sessionId"])
+            adapters.session_fetch(
+                {
+                    "sessionId": session_id,
+                    "url": start_base + "/start",
+                    "extraHeaders": {"X-Secret": "probe"},
+                    "extractionType": "text",
+                }
+            )
+            first_a = _saw_secret("A")
+            first_b = _saw_secret("B")
+            # 同一会话页复用：这一次不带自定义头，CDP 拦截应把上一轮留下的 X-Secret 剥掉。
+            seen.clear()
+            adapters.session_fetch(
+                {
+                    "sessionId": session_id,
+                    "url": start_base + "/start",
+                    "extractionType": "text",
+                }
+            )
+            reuse_a = _saw_secret("A")
+            reuse_b = _saw_secret("B")
+            reuse_ok = True
+        except Exception as error:  # noqa: BLE001 —— 同上
+            session_error = f"{type(error).__name__}: {error}"
+            reuse_error = session_error
+        finally:
+            if session_id:
+                with contextlib.suppress(Exception):
+                    adapters.session_close({"sessionId": session_id})
+        check("真实浏览器 session 跨源探针跑通", session_id != "", session_error or repr(seen)[:300])
+        check(
+            "session 跨源重定向不应把 X-Secret 带到 B 源",
+            first_a and not first_b,
+            f"A={first_a} B={first_b} headers={seen!r}",
+        )
+        check("真实浏览器 session 复用探针跑通", reuse_ok, reuse_error or repr(seen)[:300])
+        check(
+            "session 复用页不应保留上一轮的 X-Secret",
+            not reuse_a and not reuse_b,
+            f"A={reuse_a} B={reuse_b} headers={seen!r}",
+        )
+    finally:
+        start_server.shutdown()
+        start_server.server_close()
+        target_server.shutdown()
+        target_server.server_close()
+        guard.configure(allowed_hosts=frozenset(saved_hosts))
 
 
 def run_inprocess_capabilities() -> None:
@@ -8715,11 +11798,11 @@ def run_inprocess_sessions() -> None:
             except Exception as error:  # noqa: BLE001 —— 记进断言里
                 race["error"] = repr(error)
 
-        opener = threading.Thread(target=_open_in_thread)
+        opener = threading.Thread(target=_open_in_thread, name="race-open", daemon=True)
         opener.start()
         time.sleep(0.05)
         adapters.close_all_sessions()
-        opener.join(5)
+        join_threads([opener], 5, "构造期关闭")
         check(
             "构造期被关闭的会话不登记回注册表",
             adapters._SESSIONS == {} and "info" in race,
@@ -9188,19 +12271,67 @@ def run_inprocess_crawl() -> None:
             """start() 抛错的蜘蛛替身。"""
 
             def start(self) -> None:
-                """抛。"""
-                raise RuntimeError("start boom")
+                """抛；异常文本里带一枚 URL 凭据，验证事件与状态都脱敏。"""
+                raise RuntimeError("start boom https://a.test/x?token=SECRET")
 
             def pause(self) -> None:
                 """无事可停。"""
 
         crawl._CRAWLS.clear()
         crawl._make_spider = lambda *args, **kwargs: _BoomSpider()
-        crawl_id = crawl.crawl_run({"url": "http://a.test/"})["crawlId"]
-        crawl._CRAWLS[crawl_id]["thread"].join(timeout=5)
-        check("spider.start 抛时收进 state", "boom" in str(crawl.crawl_status({"crawlId": crawl_id})["error"]), "")
+        boom_events: list[dict[str, Any]] = []
+        crawl._emit_event = lambda event, **fields: boom_events.append({"event": event, **fields})
+        try:
+            crawl_id = crawl.crawl_run({"url": "http://a.test/"})["crawlId"]
+            crawl._CRAWLS[crawl_id]["thread"].join(timeout=5)
+        finally:
+            crawl._emit_event = lambda *args, **kwargs: None
+        boom_status = crawl.crawl_status({"crawlId": crawl_id})
+        check(
+            "spider.start 抛时收进 state",
+            "boom" in str(boom_status["error"]) and "SECRET" not in str(boom_status["error"]),
+            repr(boom_status["error"]),
+        )
+        check(
+            "crawlError 事件文本也脱敏",
+            any(item["event"] == "crawlError" and "SECRET" not in str(item.get("text", "")) for item in boom_events),
+            repr(boom_events),
+        )
+
+        # feed 行的 URL 藏在任意层级；crawl.status 把它们原样回给模型就是一条旁路。
+        crawl._CRAWLS.clear()
+        crawl._CRAWLS["rows"] = {
+            "thread": _DeadThread(),
+            "crawl_id": "rows",
+            "state": {
+                "pages": [],
+                "rows": [
+                    {
+                        "url": "https://a.test/p?access_token=SECRET",
+                        "nested": {"href": "https://a.test/q?token=SECRET"},
+                        "note": "user@example.com",
+                    }
+                ],
+                "mode": "feed",
+                "error": "fetch https://a.test/e?token=SECRET failed",
+                "notice": "see https://a.test/n?api_key=SECRET",
+                "finished": True,
+                "deadline": 0,
+                "last_read": 0,
+            },
+            "stop_requested": False,
+        }
+        rows_status = crawl.crawl_status({"crawlId": "rows"})
+        check(
+            "crawl.status 的 feed 行与 error/notice 都脱敏",
+            "SECRET" not in json.dumps(rows_status) and "user@example.com" in json.dumps(rows_status),
+            repr(rows_status),
+        )
+        crawl._CRAWLS.clear()
 
         # 起线程失败：把占位摘掉、名额还回去，再抛
+        crawl._CRAWLS.clear()
+
         class _BadThread:
             """start() 抛错的线程替身。"""
 
@@ -9264,6 +12395,38 @@ def run_inprocess_crawl() -> None:
         check("构造中的叫停置上标志", crawl._CRAWLS["nostop"]["stop_requested"] is True, "")
         crawl._CRAWLS.clear()
 
+        # owner 隔离：12 位 crawlId 不是授权凭证，另一个会话不能读/停
+        crawl._CRAWLS.clear()
+        crawl._CRAWLS["owned"] = {
+            "thread": _DeadThread(),
+            "crawl_id": "owned",
+            "state": {
+                "pages": [],
+                "rows": [],
+                "error": "",
+                "mode": "content",
+                "finished": True,
+                "owner": "alice",
+                "last_read": 0.0,
+            },
+            "stop_requested": False,
+        }
+        for attempt, code in (
+            ({"crawlId": "owned"}, "NO_SUCH_CRAWL"),
+            ({"crawlId": "owned", "owner": "bob"}, "NO_SUCH_CRAWL"),
+        ):
+            try:
+                crawl.crawl_status(attempt)
+                check(f"owner 不匹配的 status 被拒：{attempt}", False, "放行")
+            except adapters.AdapterError as error:
+                check(f"owner 不匹配的 status 被拒：{attempt}", error.code == code, error.code)
+        check(
+            "同 owner 的 status 放行",
+            crawl.crawl_status({"crawlId": "owned", "owner": "alice"})["crawlId"] == "owned",
+            "",
+        )
+        crawl._CRAWLS.clear()
+
         # sidecar 收尾要真的把在跑的蜘蛛叫停并等到它退出，而不是只清一张登记表：那些线程
         # 会在宿主已经不再读这一路之后继续往 stdout 推事件帧。
         class _PauseSpider:
@@ -9284,7 +12447,7 @@ def run_inprocess_crawl() -> None:
 
         pause_spider = _PauseSpider()
         stopping_state: dict[str, Any] = {"pages": [], "deadline": time.monotonic() + 30}
-        worker = threading.Thread(target=_spin, args=(stopping_state,))
+        worker = threading.Thread(target=_spin, args=(stopping_state,), name="stopping-spider", daemon=True)
         worker.start()
         crawl._CRAWLS["bye"] = {
             "thread": worker,
@@ -9294,14 +12457,14 @@ def run_inprocess_crawl() -> None:
             "spider": pause_spider,
         }
         crawl.close_all_crawls()
-        check("收尾叫停在跑的蜘蛛", pause_spider.paused == 1, str(pause_spider.paused))
+        check("收尾强制叫停在跑的蜘蛛", pause_spider.paused == 2, str(pause_spider.paused))
         check("收尾等得到蜘蛛的线程", not worker.is_alive(), "")
         check("收尾清掉登记表", crawl._CRAWLS == {}, repr(sorted(crawl._CRAWLS)))
 
         # 等不到的那几只：只花预算那么多时间，记一行 stderr，然后照样清登记表。
         saved_join = crawl.SHUTDOWN_JOIN_SECONDS
         crawl.SHUTDOWN_JOIN_SECONDS = 0.05
-        stubborn = threading.Thread(target=lambda: time.sleep(0.4))
+        stubborn = threading.Thread(target=lambda: time.sleep(0.4), name="stubborn-spider", daemon=True)
         stubborn.start()
         crawl._CRAWLS["stubborn"] = {
             "thread": stubborn,
@@ -9354,6 +12517,323 @@ def run_inprocess_crawl() -> None:
         guard.PROXY_URL = saved_proxy
 
 
+def run_crawl_static_hardening(check: Callable[..., None]) -> None:
+    """爬虫静态会话的逐跳复核、跨源凭据、钉扎与包装器的回归。"""
+    sys.path.insert(0, str(PY_DIR))
+    from unittest.mock import patch
+
+    import adapters
+    import crawl
+    import guard
+    import media
+    from curl_cffi.const import CurlOpt
+
+    class _Response:
+        def __init__(self, status: int, location: str = "") -> None:
+            self.status = status
+            self.headers = {"Location": location} if location else {}
+            self.history: list[Any] = []
+
+    calls: list[dict[str, Any]] = []
+    responses: list[_Response] = []
+
+    async def fake_request(method: str, stealth: Any = None, **kwargs: Any) -> Any:
+        calls.append({"method": method, "stealth": stealth, **kwargs})
+        return responses.pop(0)
+
+    pin = {CurlOpt.RESOLVE: ["a.test:443:203.0.113.7"]}
+    with (
+        patch.object(guard, "url_allowed", return_value=(True, "ok")),
+        patch.object(guard, "proxies_for", return_value=None),
+        patch.object(media, "static_pin_options", return_value=pin),
+    ):
+        responses.append(_Response(200))
+        result = asyncio.run(
+            crawl._pinned_async_request(
+                fake_request,
+                "GET",
+                True,
+                url="https://a.test/start",
+                headers={"Authorization": "secret"},
+                cookies={"sid": "1"},
+                params={"page": "x"},
+                curl_options={CurlOpt.RESOLVE: ["stale.test:443:198.51.100.1"]},
+            )
+        )
+        check("爬虫静态抓取返回最终响应", result.status == 200, repr(result))
+        first = calls[-1]
+        check("爬虫静态抓取强制手动重定向", first.get("follow_redirects") is False, repr(first))
+        check("爬虫静态抓取清空会话自动重定向上限", first.get("max_redirects") == 0, repr(first))
+        check("爬虫静态抓取保留调用方 headers", first.get("headers") == {"Authorization": "secret"}, repr(first))
+        check("爬虫静态抓取保留调用方 cookies", first.get("cookies") == {"sid": "1"}, repr(first))
+        check("爬虫静态抓取清掉上一跳钉扎并换新地址", first.get("curl_options") == pin, repr(first))
+
+        # 无 URL 的请求不能被逐跳层误判，原样交给底层。
+        calls.clear()
+        responses.append(_Response(200))
+        asyncio.run(crawl._pinned_async_request(fake_request, "GET", None))
+        check("无 URL 的请求原样透传", calls and "url" not in calls[-1], repr(calls))
+
+        # 初始 URL 判拒：一个请求都不能发。
+        calls.clear()
+        with patch.object(guard, "url_allowed", return_value=(False, "private")):
+            try:
+                asyncio.run(crawl._pinned_async_request(fake_request, "GET", None, url="https://a.test/x"))
+            except adapters.AdapterError as error:
+                blocked_initial = error.code == "URL_BLOCKED"
+            else:
+                blocked_initial = False
+        check("爬虫静态抓取初始 URL 判拒", blocked_initial and calls == [], repr(calls))
+
+        # 跨源 302：headers/cookies/初始查询串/请求体都不能带到第二跳。        calls.clear()
+        responses[:] = [_Response(302, "https://b.test/final"), _Response(200)]
+        result = asyncio.run(
+            crawl._pinned_async_request(
+                fake_request,
+                "POST",
+                None,
+                url="https://a.test/start?page=initial",
+                headers={"Authorization": "secret", "Content-Type": "text/plain"},
+                cookies={"sid": "1"},
+                params={"page": "x"},
+                data={"a": "b"},
+                curl_options={CurlOpt.RESOLVE: ["stale"]},
+            )
+        )
+        second = calls[-1]
+        check("跨源 302 降为 GET", second["method"] == "GET", repr(second))
+        check("跨源 302 丢掉 headers", "headers" not in second, repr(second))
+        check("跨源 302 丢掉 cookies", "cookies" not in second, repr(second))
+        check("跨源 302 丢掉初始 params", "params" not in second, repr(second))
+        check(
+            "跨源 302 丢掉请求体",
+            all(key not in second for key in ("data", "json", "content", "files")),
+            repr(second),
+        )
+        check("跨源 302 记录 history", len(result.history) == 1, repr(result.history))
+
+        # 同源 302 POST：降 GET、剥 content-type，但同源自定义头保留。        calls.clear()
+        responses[:] = [_Response(302, "/next"), _Response(200)]
+        asyncio.run(
+            crawl._pinned_async_request(
+                fake_request,
+                "POST",
+                None,
+                url="https://a.test/start",
+                headers={"Authorization": "secret", "Content-Type": "text/plain"},
+                data={"a": "b"},
+            )
+        )
+        same_origin = calls[-1]
+        check("同源 302 降为 GET", same_origin["method"] == "GET", repr(same_origin))
+        check("同源 302 剥 content-type", "Content-Type" not in same_origin.get("headers", {}), repr(same_origin))
+        check(
+            "同源 302 保留自定义头",
+            same_origin.get("headers", {}).get("Authorization") == "secret",
+            repr(same_origin),
+        )
+
+        # 跨源 307/308 且非 GET：不能把请求体转发到另一站点。
+        calls.clear()
+        responses[:] = [_Response(307, "https://b.test/final")]
+        try:
+            asyncio.run(
+                crawl._pinned_async_request(
+                    fake_request,
+                    "POST",
+                    None,
+                    url="https://a.test/start",
+                    data={"a": "b"},
+                )
+            )
+        except adapters.AdapterError as error:
+            body_refused = error.code == "FETCH_FAILED"
+        else:
+            body_refused = False
+        check("跨源 307 拒绝转发请求体", body_refused and len(calls) == 1, repr(calls))
+
+        # 下一跳判拒：必须停在第二跳之前。
+        calls.clear()
+        responses[:] = [_Response(302, "http://127.0.0.1/private")]
+
+        def _allow_then_deny(url: str) -> tuple[bool, str]:
+            return (True, "ok") if url.startswith("https://a.test/") else (False, "private")
+
+        with patch.object(guard, "url_allowed", side_effect=_allow_then_deny):
+            try:
+                asyncio.run(crawl._pinned_async_request(fake_request, "GET", None, url="https://a.test/start"))
+            except adapters.AdapterError as error:
+                redirect_blocked = error.code == "URL_BLOCKED"
+            else:
+                redirect_blocked = False
+        check("爬虫静态抓取下一跳判拒", redirect_blocked and len(calls) == 1, repr(calls))
+
+        # 超过逐跳上限：只允许有限跳，避免循环。        calls.clear()
+        responses[:] = [_Response(302, "https://a.test/next") for _ in range(crawl._MAX_STATIC_REDIRECTS + 1)]
+        with patch.object(guard, "url_allowed", return_value=(True, "ok")):
+            try:
+                asyncio.run(crawl._pinned_async_request(fake_request, "GET", None, url="https://a.test/start"))
+            except adapters.AdapterError as error:
+                too_many = error.code == "FETCH_FAILED"
+            else:
+                too_many = False
+        check(
+            "爬虫静态抓取限制重定向上限",
+            too_many and len(calls) >= crawl._MAX_STATIC_REDIRECTS + 1,
+            repr(calls),
+        )
+
+        # 代理按当前 URL 选；配置有代理时请求参数带上该表。
+        calls.clear()
+        responses.append(_Response(200))
+        with patch.object(guard, "proxies_for", return_value={"all": "http://127.0.0.1:7890"}):
+            asyncio.run(crawl._pinned_async_request(fake_request, "GET", None, url="https://a.test/x"))
+        check(
+            "爬虫静态抓取按 URL 带代理",
+            calls[-1].get("proxies") == {"all": "http://127.0.0.1:7890"},
+            repr(calls[-1]),
+        )
+
+    # 真实 FetcherSession 包装器：__aenter__ 成功时返回带逐跳逻辑的客户端；
+    # 底层启动失败时清掉 _client，不能留下半初始化会话。
+    class _Manager:
+        def __init__(self) -> None:
+            self.sessions: list[Any] = []
+
+        def add(self, _name: str, session: Any) -> None:
+            self.sessions.append(session)
+
+    manager = _Manager()
+    crawl._session_config(manager, "https://a.test/")
+    session = manager.sessions[0]
+    client = asyncio.run(session.__aenter__())
+    check("爬虫会话包装器返回底层客户端", client is session._client, repr(client))
+    asyncio.run(session.__aexit__(None, None, None))
+
+    from scrapling.engines.static import _ASyncSessionLogic
+
+    failing = _Manager()
+    crawl._session_config(failing, "https://a.test/")
+    failing_session = failing.sessions[0]
+    with patch.object(_ASyncSessionLogic, "__aenter__", side_effect=RuntimeError("session boom")):
+        try:
+            asyncio.run(failing_session.__aenter__())
+        except RuntimeError as error:
+            boot_failed = "session boom" in str(error)
+        else:
+            boot_failed = False
+    check(
+        "爬虫会话包装器启动失败清空 client",
+        boot_failed and failing_session._client is None,
+        repr(failing_session._client),
+    )
+
+    reentry_manager = _Manager()
+    crawl._session_config(reentry_manager, "https://a.test/")
+    reentry_session = reentry_manager.sessions[0]
+
+    async def _enter_twice() -> bool:
+        await reentry_session.__aenter__()
+        try:
+            await reentry_session.__aenter__()
+        except RuntimeError:
+            return True
+        finally:
+            await reentry_session.__aexit__(None, None, None)
+        return False
+
+    check("已激活的会话拒绝重复进入", asyncio.run(_enter_twice()), "")
+
+
+def run_bridge_internal_coverage(check: Callable[..., None]) -> None:
+    """补齐 bridge 自身与 adapters 纯函数的覆盖率缺口。
+
+    这些分支在真实 sidecar 回路里要么只在关机时序里出现，要么只是默认端口的
+    一条纯函数分支；逐个用最小替身走一遍，避免为了覆盖率去掩盖未测路径。
+    """
+    import adapters
+    import bridge
+    import guard
+
+    check(
+        "adapters _static_origin 显式端口",
+        adapters._static_origin("https://a.test:8443/x") == ("https", "a.test", 8443),
+        repr(adapters._static_origin("https://a.test:8443/x")),
+    )
+    check(
+        "adapters _wrap_extraction 成功返回",
+        adapters._wrap_extraction(lambda _args: {"ok": True}, {}) == {"ok": True},
+    )
+
+    saved_queue = list(bridge._QUEUE)
+    saved_workers = list(bridge._WORKERS)
+    try:
+        bridge._QUEUE.clear()
+        check("bridge _drain 空队列", bridge._drain() is None)
+        bridge._QUEUE.append({"id": "drain"})
+        check("bridge _drain 取出队首", bridge._drain() == {"id": "drain"})
+
+        # _ensure_worker 的循环与线程登记：用阻塞替身保证第一轮一定创建、第二轮
+        # 看到活线程后返回；不真的去碰 bridge._worker。
+        release = threading.Event()
+        saved_worker = bridge._worker
+        saved_workers.clear()
+
+        def _blocked_worker() -> None:
+            release.wait(1)
+
+        cast(Any, bridge)._worker = _blocked_worker
+        try:
+            bridge._ensure_worker(1)
+            check("bridge _ensure_worker 登记活线程", len(bridge._WORKERS) == 1)
+        finally:
+            release.set()
+            for worker in list(bridge._WORKERS):
+                worker.join(1)
+            cast(Any, bridge)._worker = saved_worker
+
+        # 空队列立即返回；有队列且已过期时走 sleep -> 超时日志分支。
+        bridge._WORKERS.clear()
+        bridge._drain_before_exit(0.01)
+        bridge._QUEUE.append({"id": "pending"})
+        bridge._drain_before_exit(0.01)
+        check("bridge _drain_before_exit 超时点名的帧还在", bridge._QUEUE == [{"id": "pending"}])
+
+        # 正常帧入队分支：read_loop 的 handle_raw 是闭包，只能用一段假 stdin 走到它；
+        # _ensure_worker 与关机都换成替身，避免真的起 worker 或改全局关机状态。
+        class _FakeStdin:
+            buffer = io.BytesIO(b'{"id":"coverage","method":"coverage_probe"}\n')
+
+        saved_stdin = sys.stdin
+        saved_emit = bridge.emit
+        saved_ensure = bridge._ensure_worker
+        saved_shutdown = bridge._shutdown_all
+        saved_configure = guard.configure_from_env
+        saved_caps = adapters.capabilities
+        bridge._QUEUE.clear()
+        bridge._WORKERS.clear()
+        cast(Any, bridge).emit = lambda *_args, **_kwargs: None
+        cast(Any, bridge)._ensure_worker = lambda _count: None
+        cast(Any, bridge)._shutdown_all = lambda *_args, **_kwargs: None
+        cast(Any, guard).configure_from_env = lambda: None
+        cast(Any, adapters).capabilities = lambda: {}
+        sys.stdin = cast(Any, _FakeStdin())
+        try:
+            code = bridge.read_loop()
+            check("bridge read_loop 正常帧返回 0", code == 0, repr(code))
+            check("bridge read_loop 正常帧进入队列", bridge._QUEUE == [{"id": "coverage", "method": "coverage_probe"}])
+        finally:
+            sys.stdin = saved_stdin
+            cast(Any, bridge).emit = saved_emit
+            cast(Any, bridge)._ensure_worker = saved_ensure
+            cast(Any, bridge)._shutdown_all = saved_shutdown
+            cast(Any, guard).configure_from_env = saved_configure
+            cast(Any, adapters).capabilities = saved_caps
+    finally:
+        bridge._QUEUE[:] = saved_queue
+        bridge._WORKERS[:] = saved_workers
+
+
 def main() -> int:
     """入口。
 
@@ -9383,14 +12863,22 @@ def main() -> int:
         run_payload_metadata()
         print("\n== 检索发现（Tavily/Bing 夹具）==")
         run_search_proxy_units()
-        run_search_discovery(base)
-        print("\n== 检索层的错误形状 ==")
-        run_search_shapes(base)
-        run_search_backends(base)
+        import guard
+
+        saved_search_hosts = guard.ALLOWED_HOSTS
+        guard.configure(allowed_hosts=frozenset({"127.0.0.1", "localhost"}))
+        try:
+            run_search_discovery(base)
+            print("\n== 检索层的错误形状 ==")
+            run_search_shapes(base)
+            run_search_backends(base)
+        finally:
+            guard.configure(allowed_hosts=saved_search_hosts)
         print("\n== 检索发现（真 bridge 帧）==")
         run_search_wire(sidecar, base)
         print("\n== PDF 阅读 ==")
         run_documents(sidecar)
+        run_document_memory_limit()
         print("\n== 文件下载 ==")
         run_download(base)
         print("\n== 写方法与请求件（对端收到了什么）==")
@@ -9416,6 +12904,7 @@ def main() -> int:
 
     print("\n== URL 守卫 ==")
     run_guard()
+    run_guard_hardening()
 
     print("\n== 代理判定 ==")
     run_proxy()
@@ -9450,8 +12939,17 @@ def main() -> int:
     print("\n== 爬虫目标地址复核（shopify sitemapUrl / 行收集截止）==")
     run_crawl_targets()
 
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import test_crawl_edges
+
+    test_crawl_edges.run_crawl_edges(check)
+    test_crawl_edges.run_bridge_edges(check)
+
     print("\n== 网络摘要脱敏与形状 ==")
     run_network_summary()
+
+    print("\n== 协议帧预算（超长结果不拆 sidecar）==")
+    run_frame_budget()
 
     print("\n== 进程内单元（替身页与纯函数）==")
     run_cancellation_units()
@@ -9459,12 +12957,20 @@ def main() -> int:
     run_remote_session_units()
     run_session_page_units()
     run_media_units()
+    run_media_redirects()
+    run_media_hardening()
     run_redis_storage()
     run_inprocess_adapters()
     run_inprocess_browser()
+    if os.environ.get("DSH_BROWSER_PROBE") == "1":
+        print("\n== 真实浏览器：render/session 跨源 extraHeaders 探针 ==")
+        run_render_header_probe(check)
     run_inprocess_capabilities()
     run_inprocess_sessions()
     run_inprocess_crawl()
+
+    print("\n== 爬虫静态会话逐跳加固 ==")
+    run_crawl_static_hardening(check)
 
     print("\n== select 扩展（fields/queryType/adaptive）==")
     run_select_extended()
@@ -9482,6 +12988,9 @@ def main() -> int:
     from test_coverage_extra import run as run_coverage_extra
 
     run_coverage_extra(check)
+
+    print("\n== bridge/adapters 内部覆盖率缺口 ==")
+    run_bridge_internal_coverage(check)
 
     print("\n== 解释器下限（运行时硬闸）==")
     run_python_floor_gate()

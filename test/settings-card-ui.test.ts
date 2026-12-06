@@ -15,8 +15,16 @@ import {
 } from "react";
 import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import { localeDictionaries, SETTINGS_GROUPS } from "../src/settings-fields.ts";
-import { SettingsCard, jobStatusTone, packStateTone, pythonViaTone } from "../src/settings-card.ts";
+import {
+  SettingsCard,
+  commitDraft,
+  jobStatusTone,
+  packStateTone,
+  parseInput,
+  pythonViaTone,
+} from "../src/settings-card.ts";
 import type { CardProps, FormSource, FormState, PathOp } from "../src/settings-card.ts";
+import type { FieldSpec } from "../src/settings-fields.ts";
 import type { RuntimeReader } from "../src/runtime-reader.ts";
 import type { RuntimeActionResult, RuntimeStatusResult } from "../lib/runtime-shape.ts";
 
@@ -59,8 +67,16 @@ const stubHooks = vi.hoisted(() => ({
   useLayoutEffect: (): void => {
     /* 渲染期不碰 DOM：本测试只看元素树 */
   },
-  useSyncExternalStore: <Value>(_subscribe: unknown, getSnapshot: () => Value): Value =>
-    getSnapshot(),
+  useSyncExternalStore: <Value>(
+    subscribe: (listener: () => void) => () => void,
+    getSnapshot: () => Value,
+  ): Value => {
+    const dispose = subscribe(() => {
+      // 测试不关心通知
+    });
+    dispose();
+    return getSnapshot();
+  },
 }));
 
 const runtime = vi.hoisted(() => {
@@ -166,12 +182,16 @@ function fillTemplate(text: string, params: Record<string, unknown>): string {
 const t = (key: string, params?: Record<string, unknown>): string =>
   fillTemplate(zh[key] ?? key, params ?? {});
 
+const JOB_ID = "job-0123456789abcdef";
+const NEW_DIR = "new-dir";
+const CANCEL_LABEL = t("runtimeCancel");
+
 /** 运行环境夹具里重复出现的机器标识与临时目录：三处用例共用一份，避免同一字面量三写。 */
 const MANAGED_VIA = "managed-venv";
 const MANAGED_PYTHON = {
   path: "/tmp/runtime/venv/bin/python3",
   via: MANAGED_VIA,
-  version: "3.14.9",
+  version: "3.14.10",
 } satisfies RuntimeStatusResult["python"];
 const CARD_DATA_DIR = "/tmp/dsh-scrapling-card-test";
 
@@ -184,6 +204,8 @@ interface NodeProps {
   disabled?: unknown;
   inputMode?: unknown;
   "aria-checked"?: unknown;
+  "aria-label"?: unknown;
+  "aria-describedby"?: unknown;
   "data-field"?: unknown;
   onChange?: unknown;
   onClick?: unknown;
@@ -342,6 +364,19 @@ function formOf(
     },
   };
 }
+
+const runtimeStatus = (
+  packs: RuntimeStatusResult["packs"],
+  job: RuntimeStatusResult["job"] = null,
+  dataDir: string = CARD_DATA_DIR,
+): RuntimeStatusResult => ({
+  ok: true,
+  packs,
+  python: { path: "/usr/bin/python3", via: "path", version: "3.14.0" },
+  dataDir,
+  jobsReady: true,
+  job,
+});
 
 /** 跑本次渲染登记的 effect（提交阶段），并先执行该槽位上一轮的清理。 */
 function runPendingEffects(): void {
@@ -666,6 +701,124 @@ describe("scrapling 设置卡：渲染结构", () => {
     expect(controlOf(tree, "failFastOnMissingPython").props["aria-checked"]).toBe(true);
   });
 
+  it("枚举非法取值在 parseInput 就判 invalid", () => {
+    const field = SETTINGS_GROUPS.flatMap((group) => group.fields).find(
+      (item) => item.kind === "enum",
+    );
+    if (field === undefined) {
+      throw new Error("没有枚举字段");
+    }
+
+    expect(parseInput(field, "nope")).toStrictEqual({ kind: "invalid" });
+
+    const noOptions = {
+      key: "noOptions",
+      kind: "enum",
+      label: { zh: "", en: "" },
+      hint: { zh: "", en: "" },
+      fallback: "",
+    } satisfies FieldSpec;
+
+    expect(parseInput(noOptions, "nope")).toStrictEqual({ kind: "invalid" });
+  });
+
+  it("合成的无选项枚举与空说明数字都能渲染：选项与 describedBy 的缺省分支", () => {
+    // type-escape: SETTINGS_GROUPS 是模块级只读表，这里临时追加一组合成字段、跑完即 pop；不为测试改卡片入口签名
+    const groups = SETTINGS_GROUPS as unknown as {
+      id: string;
+      title: { zh: string; en: string };
+      note: { zh: string; en: string };
+      fields: unknown[];
+    }[];
+    groups.push({
+      id: "synthetic",
+      title: { zh: "", en: "" },
+      note: { zh: "", en: "" },
+      fields: [
+        {
+          key: "syntheticEnum",
+          kind: "enum",
+          label: { zh: "", en: "" },
+          hint: { zh: "", en: "" },
+          fallback: "",
+        },
+        {
+          key: "syntheticNumber",
+          kind: "number",
+          label: { zh: "", en: "" },
+          hint: { zh: "", en: "" },
+          fallback: 1,
+        },
+      ],
+    });
+    try {
+      const tree = mountCard({
+        ...PAGE,
+        t: (key: string): string => (key.includes("synthetic") ? "" : t(key)),
+        form: formOf({}).form,
+      }).tree();
+
+      expect(controlOf(tree, "syntheticEnum").props.role).toBe("combobox");
+      expect(controlOf(tree, "syntheticNumber").props["aria-describedby"]).toBeUndefined();
+    } finally {
+      groups.pop();
+    }
+  });
+
+  it("form 缺席时退回空表单：不画控件也不给保存按钮", () => {
+    const tree = mountCard({ ...PAGE, t }).tree();
+
+    expect(hostNodes(tree).filter((node) => node.props["data-field"] !== undefined)).toStrictEqual(
+      [],
+    );
+    expect(byField(tree, "save")).toStrictEqual([]);
+  });
+
+  it("布尔开关两种渲染位都真的写草稿：设置项与能力包开关", () => {
+    const fixture = formOf({});
+    const card = mountCard({ ...PAGE, t, form: fixture.form });
+
+    click(controlOf(card.tree(), "failFastOnMissingPython"));
+
+    expect(controlOf(card.tree(), "failFastOnMissingPython").props["aria-checked"]).toBe(false);
+
+    click(controlOf(card.tree(), "fetchEnabled"));
+
+    expect(controlOf(card.tree(), "fetchEnabled").props["aria-checked"]).toBe(false);
+    expect(statusText(card.tree())).toContain(t("statusChanged", { count: 2 }));
+  });
+
+  it("文本字段与下拉都写草稿，保存按钮随改动解禁", () => {
+    const fixture = formOf({});
+    const card = mountCard({ ...PAGE, t, form: fixture.form });
+
+    change(card.tree(), "dataDir", "/tmp/scrapling-data");
+    click(controlOf(card.tree(), "extractionType"));
+    const htmlOption = hostNodes(card.tree()).find(
+      (node) => node.props.role === "option" && textOf(node.props.children).includes("html"),
+    );
+    if (htmlOption === undefined) {
+      throw new Error("下拉里找不到 html 选项");
+    }
+    click(htmlOption);
+
+    expect(saveButton(card.tree()).props.disabled).toBe(false);
+    expect(statusText(card.tree())).toContain(t("statusChanged", { count: 2 }));
+  });
+
+  it("URL 字段拒绝白名单外的协议，合法值时写 set", () => {
+    const fixture = formOf({});
+    const card = mountCard({ ...PAGE, t, form: fixture.form });
+
+    change(card.tree(), "proxyUrl", "ftp://example.test");
+
+    expect(saveButton(card.tree()).props.disabled).toBe(true);
+
+    change(card.tree(), "proxyUrl", "http://127.0.0.1:7890");
+
+    expect(saveButton(card.tree()).props.disabled).toBe(false);
+  });
+
   it("mutate 抛错时显示失败原因并保留草稿，不回到干净态", async () => {
     const fixture = formOf({ crawlMaxItems: 1000 }, { reject: new Error("channel closed") });
     const card = mountCard({ ...PAGE, t, form: fixture.form });
@@ -754,7 +907,7 @@ describe("scrapling 设置卡：渲染结构", () => {
 
   it("运行中的作业显示不确定进度，落定作业不显示进度条", async () => {
     const job = {
-      id: "job-0123456789abcdef",
+      id: JOB_ID,
       pack: "browser",
       status: "running",
       output: "",
@@ -911,6 +1064,28 @@ describe("scrapling 设置卡：保存回路", () => {
     expect(controlOf(card.tree(), "crawlMaxItems").props.value).toBe("250");
   });
 
+  it("草稿围栏与当前快照 revision 不同：commitDraft 报 stale", async () => {
+    const failures: string[] = [];
+    await commitDraft({
+      form: formOf({}, { accept: false }).form,
+      draft: { values: { crawlMaxItems: 250 }, baseRevision: 7, invalid: [], invalidText: {} },
+      ops: [{ op: "set", path: ["crawlMaxItems"], value: 250 }],
+      state: { status: "ready", value: {}, revision: 8, writable: true },
+      t,
+      setDraft: () => {
+        // 不检查草稿更新
+      },
+      setFailure: (value) => {
+        failures.push(value);
+      },
+      setSaving: () => {
+        // 不检查保存态
+      },
+    });
+
+    expect(failures.at(-1)).toBe(t("stale"));
+  });
+
   it("撤销清空草稿，保存重新禁用", () => {
     const fixture = formOf({ crawlMaxItems: 1000 });
     const card = mountCard({ ...PAGE, t, form: fixture.form });
@@ -919,6 +1094,191 @@ describe("scrapling 设置卡：保存回路", () => {
 
     expect(controlOf(card.tree(), "crawlMaxItems").props.value).toBe("1000");
     expect(saveButton(card.tree()).props.disabled).toBe(true);
+  });
+});
+
+describe("scrapling 设置卡：运行时动作按钮", () => {
+  beforeEach(resetBox);
+
+  afterEach(runCleanups);
+
+  // oxlint-disable-next-line unicorn/consistent-function-scoping -- 只在这组动作用例里用，提到外层会扩大夹具面
+  const actionReader = (
+    overrides: Partial<RuntimeReader>,
+    statuses: RuntimeStatusResult[],
+  ): { reader: RuntimeReader; calls: string[] } => {
+    const calls: string[] = [];
+    let read = 0;
+    const reader: RuntimeReader = {
+      status: async () => {
+        const at = Math.min(read, statuses.length - 1);
+        read += 1;
+        return statuses[at]!;
+      },
+      install: async (pack) => {
+        calls.push(`install:${pack}`);
+        return { ok: true, jobId: `job-install-${pack}` };
+      },
+      repair: async (pack) => {
+        calls.push(`repair:${pack}`);
+        return { ok: true, jobId: `job-repair-${pack}` };
+      },
+      cancel: async (jobId) => {
+        calls.push(`cancel:${jobId}`);
+        return { ok: true, jobId: `job-cancel-${jobId}` };
+      },
+      ...overrides,
+    };
+    return { reader, calls };
+  };
+
+  // oxlint-disable-next-line unicorn/consistent-function-scoping -- 只在这组动作用例里用，提到外层会扩大夹具面
+  const actionButton = (tree: unknown, label: string): HostNode => {
+    const node = hostNodes(tree).find(
+      (host) =>
+        host.type === "button" &&
+        typeof host.props["aria-label"] === "string" &&
+        host.props["aria-label"].includes(label) &&
+        host.props.disabled !== true,
+    );
+    if (node === undefined) {
+      throw new Error(`找不到可用按钮 ${label}`);
+    }
+    return node;
+  };
+
+  it("安装成功后再读一次状态；修复走 repair 分支", async () => {
+    const { reader, calls } = actionReader({}, [
+      runtimeStatus({ core: "missing", browser: "corrupt" }),
+      runtimeStatus({ core: "ready", browser: "ready" }),
+      runtimeStatus({ core: "ready", browser: "corrupt" }),
+    ]);
+    const card = mountCard({ ...PAGE, t, form: formOf({}).form, runtime: reader });
+    await flush();
+
+    click(actionButton(card.tree(), t("runtimeInstall")));
+    await flush();
+
+    expect(calls).toStrictEqual(["install:core"]);
+
+    click(actionButton(card.tree(), t("runtimeRepair")));
+    await flush();
+
+    expect(calls).toStrictEqual(["install:core", "repair:core"]);
+  });
+
+  it("安装被拒与安装抛错都显示动作失败，按钮回到可用", async () => {
+    const rejected = actionReader(
+      { install: async () => ({ ok: false, status: 500, error: "install denied" }) },
+      [runtimeStatus({ core: "missing", browser: "ready" })],
+    );
+    const first = mountCard({ ...PAGE, t, form: formOf({}).form, runtime: rejected.reader });
+    await flush();
+    click(actionButton(first.tree(), t("runtimeInstall")));
+    await flush();
+
+    expect(textOf(first.tree())).toContain(t("runtimeError", { reason: "install denied" }));
+
+    runCleanups();
+    resetBox();
+    const thrown = actionReader(
+      {
+        install: async () => {
+          throw new Error("channel closed");
+        },
+      },
+      [runtimeStatus({ core: "missing", browser: "ready" })],
+    );
+    const second = mountCard({ ...PAGE, t, form: formOf({}).form, runtime: thrown.reader });
+    await flush();
+    click(actionButton(second.tree(), t("runtimeInstall")));
+    await flush();
+
+    expect(textOf(second.tree())).toContain(t("runtimeError", { reason: "Error: channel closed" }));
+  });
+
+  it("取消成功与取消失败都清掉 busy，失败文案可见", async () => {
+    const running = runtimeStatus(
+      { core: "ready", browser: "ready" },
+      { id: JOB_ID, pack: "core", status: "running", output: "" },
+    );
+    const ok = actionReader({}, [running]);
+    const first = mountCard({ ...PAGE, t, form: formOf({}).form, runtime: ok.reader });
+    await flush();
+    click(actionButton(first.tree(), CANCEL_LABEL));
+    await flush();
+
+    expect(ok.calls).toStrictEqual(["cancel:job-0123456789abcdef"]);
+
+    runCleanups();
+    resetBox();
+    const failed = actionReader(
+      { cancel: async () => ({ ok: false, status: 500, error: "cancel denied" }) },
+      [running],
+    );
+    const second = mountCard({ ...PAGE, t, form: formOf({}).form, runtime: failed.reader });
+    await flush();
+    click(actionButton(second.tree(), CANCEL_LABEL));
+    await flush();
+
+    expect(textOf(second.tree())).toContain(t("runtimeError", { reason: "cancel denied" }));
+  });
+
+  it("状态读取失败显示 runtime-read-failure，而不是动作失败", async () => {
+    const { reader } = actionReader(
+      {
+        status: async () => {
+          throw new Error("remote offline");
+        },
+      },
+      [runtimeStatus({ core: "missing", browser: "ready" })],
+    );
+    const card = mountCard({ ...PAGE, t, form: formOf({}).form, runtime: reader });
+    await flush();
+
+    expect(byField(card.tree(), "runtime-read-failure")).not.toStrictEqual([]);
+    expect(textOf(card.tree())).toContain(
+      t("runtimeReadFailed", { reason: "Error: remote offline" }),
+    );
+  });
+
+  it("作业输出非空时渲染 LogPanel", async () => {
+    const status = runtimeStatus(
+      { core: "ready", browser: "ready" },
+      { id: JOB_ID, pack: "core", status: "completed", output: "done\n" },
+    );
+    const card = mountCard({
+      ...PAGE,
+      t,
+      form: formOf({}).form,
+      runtime: actionReader({}, [status]).reader,
+    });
+    await flush();
+
+    expect(textOf(card.tree())).toContain("done");
+  });
+
+  it("取消抛错同样落到失败文案", async () => {
+    const running = runtimeStatus(
+      { core: "ready", browser: "ready" },
+      { id: JOB_ID, pack: "core", status: "running", output: "" },
+    );
+    const thrown = actionReader(
+      {
+        cancel: async () => {
+          throw new Error("cancel channel closed");
+        },
+      },
+      [running],
+    );
+    const card = mountCard({ ...PAGE, t, form: formOf({}).form, runtime: thrown.reader });
+    await flush();
+    click(actionButton(card.tree(), CANCEL_LABEL));
+    await flush();
+
+    expect(textOf(card.tree())).toContain(
+      t("runtimeError", { reason: "Error: cancel channel closed" }),
+    );
   });
 });
 
@@ -942,7 +1302,7 @@ describe("scrapling 设置卡：运行时轮询计时器的回收", () => {
       python: { path: "/usr/bin/python3", via: "path", version: "3.14.0" },
       dataDir: CARD_DATA_DIR,
       jobsReady: true,
-      job: { id: "job-0123456789abcdef", pack: "browser", status: "running", output: "" },
+      job: { id: JOB_ID, pack: "browser", status: "running", output: "" },
     } satisfies RuntimeStatusResult;
     let reads = 0;
     // 只让第一笔应答：后续回读若继续 setState 就会不断再渲染，而这两条用例判的是计时器的
@@ -968,6 +1328,106 @@ describe("scrapling 设置卡：运行时轮询计时器的回收", () => {
 
     // 判据要先证明自己量得到东西：计时器活着时回读次数必须往上涨。
     expect(reads).toBeGreaterThan(beforePoll);
+  });
+
+  it("晚到的轮询成功响应不覆盖更新的动作回读", async () => {
+    vi.useFakeTimers();
+    const pending: {
+      resolve: (value: RuntimeStatusResult) => void;
+      reject: (error: Error) => void;
+    }[] = [];
+    const reader: RuntimeReader = {
+      status: () => {
+        const deferred = Promise.withResolvers<RuntimeStatusResult>();
+
+        pending.push(deferred);
+
+        return deferred.promise;
+      },
+      install: actionMustNotRun,
+      repair: actionMustNotRun,
+      cancel: async () => ({ ok: true, jobId: "job-cancel" }),
+    };
+    const running = runtimeStatus(
+      { core: "ready", browser: "ready" },
+      { id: JOB_ID, pack: "core", status: "running", output: "" },
+      "old-dir",
+    );
+    const fresh = runtimeStatus({ core: "ready", browser: "ready" }, null, NEW_DIR);
+    const card = mountCard({ ...PAGE, t, form: formOf({}).form, runtime: reader });
+
+    pending[0]?.resolve(running);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    const cancel = hostNodes(card.tree()).find(
+      (node) =>
+        node.type === "button" &&
+        typeof node.props["aria-label"] === "string" &&
+        node.props["aria-label"].includes(CANCEL_LABEL),
+    );
+    if (cancel === undefined) {
+      throw new Error("找不到取消按钮");
+    }
+    click(cancel);
+    await vi.advanceTimersByTimeAsync(0);
+
+    pending[1]?.resolve(fresh);
+    await vi.advanceTimersByTimeAsync(0);
+    pending[2]?.resolve(fresh);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(textOf(card.tree())).toContain(NEW_DIR);
+  });
+
+  it("晚到的轮询失败也不覆盖更新的动作回读", async () => {
+    vi.useFakeTimers();
+    const pending: {
+      resolve: (value: RuntimeStatusResult) => void;
+      reject: (error: Error) => void;
+    }[] = [];
+    const reader: RuntimeReader = {
+      status: () => {
+        const deferred = Promise.withResolvers<RuntimeStatusResult>();
+
+        pending.push(deferred);
+
+        return deferred.promise;
+      },
+      install: actionMustNotRun,
+      repair: actionMustNotRun,
+      cancel: async () => ({ ok: true, jobId: "job-cancel" }),
+    };
+    const running = runtimeStatus(
+      { core: "ready", browser: "ready" },
+      { id: JOB_ID, pack: "core", status: "running", output: "" },
+      "old-dir",
+    );
+    const fresh = runtimeStatus({ core: "ready", browser: "ready" }, null, NEW_DIR);
+    const card = mountCard({ ...PAGE, t, form: formOf({}).form, runtime: reader });
+
+    pending[0]?.resolve(running);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(2000);
+    const cancel = hostNodes(card.tree()).find(
+      (node) =>
+        node.type === "button" &&
+        typeof node.props["aria-label"] === "string" &&
+        node.props["aria-label"].includes(CANCEL_LABEL),
+    );
+    if (cancel === undefined) {
+      throw new Error("找不到取消按钮");
+    }
+    click(cancel);
+    await vi.advanceTimersByTimeAsync(0);
+
+    pending[1]?.reject(new Error("late poll failed"));
+    await vi.advanceTimersByTimeAsync(0);
+    pending[2]?.resolve(fresh);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(textOf(card.tree())).not.toContain("late poll failed");
+    expect(textOf(card.tree())).toContain(NEW_DIR);
   });
 
   it("afterEach 统一处理：上一条用例的轮询计时器没有带进这一条", () => {

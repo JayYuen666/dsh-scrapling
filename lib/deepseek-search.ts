@@ -127,6 +127,7 @@ function endpointOf(deps: DeepSeekSearchDeps): string {
     throw new WebError(
       `invalid DeepSeek search endpoint: ${String(error)}`,
       "SCRAPLING_SEARCH_FAILED",
+      { cause: error },
     );
   }
 }
@@ -253,7 +254,7 @@ async function ensureOk(
     try {
       await authorization.reject?.();
     } catch {
-      // HTTP 401 已确认凭据失效；清理失败不改变本次错误。
+      // gates-allow: HTTP 401 已确认凭据失效；清理失败不改变本次错误。
     }
     throw new WebError("DeepSeek rejected the search credential", "SEARCH_AUTH");
   }
@@ -270,6 +271,7 @@ async function decodeResponse(response: Response): Promise<unknown> {
     throw new WebError(
       `DeepSeek search returned invalid JSON: ${String(error)}`,
       "SCRAPLING_SEARCH_FAILED",
+      { cause: error },
     );
   }
 }

@@ -7,7 +7,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
-import { HarnessError } from "@deepseek-ai/dsh-error";
 import { fieldOf, isRecord, asText } from "@jayyuen66/dsh-plugin-shared/tool";
 import {
   MCP_LISTEN_HOST,
@@ -92,7 +91,7 @@ export interface McpServerHandle {
 }
 
 /** MCP server 自述的版本；由 test/publish-manifest.test.ts 钉成 package.json 同值。 */
-export const MCP_SERVER_VERSION = "0.2.2";
+export const MCP_SERVER_VERSION = "0.2.3";
 
 const RAW_PREFIX = "scrapling_";
 
@@ -400,8 +399,15 @@ async function runEntry(
       ...(isRecord(value) ? { structuredContent: value } : {}),
     };
   } catch (error) {
-    // HarnessError 的 code 是宿主定义的机器可读分流位；普通 Error 与非 Error 抛出仍保留原文。
-    const text = error instanceof HarnessError ? `[${error.code}] ${error.message}` : String(error);
+    // 错误码按结构读，不按类身份判：MCP 边界只负责把 `code` 端到客户端，宿主流水线
+    // 的 `instanceof HarnessError` 判据不在这里重复。跨模块实例（测试图、打包副本）
+    // 会让类身份为假，但 `{ code, message }` 仍在；按结构读才不会静默丢掉错误码。
+    const code = isRecord(error) ? error["code"] : undefined;
+    const message = isRecord(error) ? error["message"] : undefined;
+    const text =
+      typeof code === "string" && code.length > 0 && typeof message === "string"
+        ? `[${code}] ${message}`
+        : String(error);
     return { isError: true, content: [{ type: "text", text }] };
   }
 }
@@ -682,7 +688,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
       await session.connect();
       await session.handle(request, response);
     } catch {
-      // 回包之前就失败时没有可读的 JSON-RPC 载体，只能给状态码。
+      // gates-allow: 回包之前就失败时没有可读的 JSON-RPC 载体，只能给状态码。
       refused(response, 500, false);
     }
   }

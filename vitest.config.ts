@@ -1,7 +1,47 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
 import { definePackageConfig } from "@jayyuen66/dsh-plugin-shared/config/vitest.base";
+import { posixPermissionSuiteAvailable } from "./test/platform/posix/env.ts";
+
+// 平台与外部能力门控只留在配置层：用例体内不再自报跳过，前置不满足时整批文件直接
+// 不进入收集面，「没跑」与「跑了并跳过」因此是两种读数。
+const excludedTestFiles: string[] = [];
+if (!posixPermissionSuiteAvailable()) {
+  // win32、root 或 0644 居然可执行的挂载上，POSIX 权限位/符号链接/rename 语义不成立。
+  excludedTestFiles.push("test/platform/posix/**");
+}
+if (process.platform !== "win32") {
+  // win32 专属判据（没有可执行位、Scripts/python.exe 布局）与上面那一支是互斥平台对：各自只在
+  // 自己那侧被收集，另一侧整目录移出收集面。两端都在配置层判，用例正文不自报跳过。
+  excludedTestFiles.push("test/platform/win32/**");
+}
+for (const [dirName, artifact] of [
+  ["host", "host.js"],
+  ["client", "client.js"],
+  ["bin", path.join("bin", "dsh-scrapling.mjs")],
+] as const) {
+  if (!existsSync(path.join(import.meta.dirname, artifact))) {
+    // 干净检出里产物本来就不存在；这一份比对无从谈起，整文件移出收集面。
+    excludedTestFiles.push(`test/artifacts/${dirName}-artifact.test.ts`);
+  }
+}
 
 // 公共配置（test.include / environment / testTimeout / provider / exclude / reporter /
-// reportsDirectory / 四项 100% 阈值）在 shared/config/vitest.base.ts 唯一来源；这里只留本包差异。
+// reportsDirectory / 四项 100% 判据）在 shared/config/vitest.base.ts 唯一来源；这里只留本包差异。
+const sharedConfig: unknown = createRequire(import.meta.url)(
+  "@jayyuen66/dsh-plugin-shared/config/vitest.base",
+);
+const rawExcludes: unknown =
+  typeof sharedConfig === "object" && sharedConfig !== null
+    ? Reflect.get(sharedConfig, "COVERAGE_EXCLUDES")
+    : undefined;
+const COVERAGE_EXCLUDES: readonly string[] | undefined =
+  Array.isArray(rawExcludes) &&
+  rawExcludes.every((item): item is string => typeof item === "string")
+    ? rawExcludes
+    : undefined;
+
 export default definePackageConfig({
   // `src/` 有五个 `.ts`，按「能不能在 node 环境里测干净」分成两半：
   // · 入分母三份：`settings-fields` 是纯数据那一栏；`runtime-reader` 是纯逻辑（zod strict codec
@@ -11,7 +51,7 @@ export default definePackageConfig({
   // · 不入分母两份：`client-entry` 与 `settings-card` **也各有用例**，但本包不装 happy-dom 也不装
   //   jsdom（devDependencies 里就没有），test/settings-card-ui.test.ts 用一个按 hook 次序分配槽位
   //   的最小运行时直调 SettingsCard，test/client.test.ts 直接 import buildRow / readArgs / apply。
-  //   两侧都只覆盖到一部分导出与分支，而四项 100% 阈值是按文件判的，所以它们暂不入分母。剩下的
+  //   两侧都只覆盖到一部分导出与分支，而四项 100% 判据是按文件判的，所以它们暂不入分母。剩下的
   //   缺口是渲染路径里要真 DOM 才走得到的分支与装配失败的错误分支：补上那一层测试就把文件加进
   //   名单，而不是把阈值调低。
   coverageInclude: [
@@ -21,27 +61,14 @@ export default definePackageConfig({
     "src/settings-fields.ts",
     "src/scrapling-icon.ts",
   ],
-  // 分母里排掉**纯类型模块**：`lib/config-reader.ts` 只有一条 `export type Reader`，运行期一行
-  // 语句都没有，v8 把它记成 0% —— 那不是「没测到」，是没有可执行的语句可测（同类的
-  // `**/*.d.ts` / `**/*.d.mts` 在 shared 基线里本来就排除，这一份只是没用声明文件后缀）。
-  // 传 exclude 会整体替换基线的默认表（`coverageOverrides.exclude ?? COVERAGE_BASE.exclude`），
-  // 所以基线那八条在此逐字抄写；本仓新增的只有最后一条。shared 抬基线时这里要跟着抄。
-  coverage: {
-    exclude: [
-      "test/**",
-      "node_modules/**",
-      "**/test/**",
-      "**/node_modules/**",
-      "build-client*",
-      "client.js",
-      "agents/**",
-      "scripts/**",
-      "**/*.d.ts",
-      "**/*.d.mts",
-      "lib/config-reader.ts",
-    ],
-  },
+  // `lib/config-reader.ts` 是纯类型模块：它仍留在目标集里（每项 0/0 合法）；
+  // 从报告里排掉会让门禁按「缺少目标源码」判 no-evidence，不是免检。
+  // 公共排除表从 shared 取，不在本仓重抄。`lib/config-reader.ts` 是纯类型模块，
+  // 仍要进报告（每项 0/0 合法）；把它从报告里排掉会让门禁按“缺少目标源码”
+  // 判 no-evidence，而不是把它当成免检。旧版 shared 没有该导出时交回旧版基线。
+  ...(COVERAGE_EXCLUDES === undefined ? {} : { coverage: { exclude: [...COVERAGE_EXCLUDES] } }),
   test: {
+    ...(excludedTestFiles.length === 0 ? {} : { exclude: excludedTestFiles }),
     // 基线那 20s 是给「假边跑边等」用的，而本包真拉 Python 与 Chromium 的用例首次数到十几秒到
     // 二十秒（CI 的 macOS runner 上 `scrapling_render 与真实 sidecar` 实测 20080ms 撞线，同一条在
     // ubuntu 格过）。放宽的是**测量预算**，不是判据：真卡住的用例仍以一次可见的停顿暴露。
@@ -58,7 +85,7 @@ export default definePackageConfig({
     hookTimeout: 60_000,
     // 文件级并行，但只开一半 worker：本包确实会**真的拉起 Python 进程**（sidecar.test.ts 与
     // host.test.ts 里的爬虫链路），所以不能按核数全开。实测 8 核机器上 50%（4 worker）把
-    // 29.5s 降到约 9.5s，918 条用例与四项 100% 覆盖率阈值不变；取百分比而不是固定值，是为了
+    // 29.5s 降到约 9.5s，用例总数与四项 100% 的 coverage 门判据不变；取百分比而不是固定值，是为了
     // 让 CI 的小核数 runner 自动收敛到 1–2 个 worker，避免多个解释器冷启动互相抢 CPU。
     fileParallelism: true,
     maxWorkers: "50%",

@@ -8,8 +8,11 @@
 
     {"id": "7", "method": "fetch", "params": {...}}
     {"id": "cancel-7", "method": "cancel", "params": {"id": "7"}}
+    {"id": "9", "method": "shutdown", "params": {"graceMs": 5000}}
 
 取消只设置请求 token；适配器在抓取、读取与动作的安全边界检查，不强行中断阻塞调用。
+``shutdown`` 的 ``params.graceMs`` 是宿主 dispose 愿意等的毫秒数（缺省按 5s）：bridge 按它
+分配 drain / 关爬虫 / 关会话三段预算，保证在第一段宽限内收完，不留给宿主一次强杀。
 
 响应（Python -> Host，同样一行一个）::
 
@@ -40,6 +43,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import sys
 import threading
@@ -98,6 +102,8 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+from redact import redact_urls_in_text  # noqa: E402 —— 必须等 sys.path 补上 py/ 再导入
+
 
 def configure_ca_bundle() -> str | None:
     """环境里没有指定 CA 包时，用 certifi 的那份兜底，返回实际用上的路径。
@@ -148,15 +154,30 @@ MAX_INFLIGHT = 4
 # 读侧按块累积，一旦缓冲超过上限就弃帧报 BAD_FRAME，不会为一个不带换行的写入
 # 继续累积。宿主侧对每个工具的输出另有封顶，这条防的是「入参本身很大」。
 MAX_FRAME_BYTES = 8 * 1024 * 1024
+# 与 Host `lib/jsonl.ts` 的 MAX_FRAME_CHARS 同值；Host 按 JS 字符串长度（UTF-16 代码
+# 单元）切帧，Python 侧如果只判字节，CJK/emoji 会在字符维度先越过 Host 的线。
+MAX_FRAME_CHARS = 8 * 1024 * 1024
 
 # 待处理队列的深度上限。队列只在 worker 全部占满时增长，而 worker 数是 MAX_INFLIGHT，
 # 所以正常情况下的深度约等于 MAX_INFLIGHT；超过它说明调用方在以远超并发的速率灌帧，
 # 继续收就是纯粹的内存增长。判否让调用方自己退避。
 MAX_QUEUE_DEPTH = MAX_INFLIGHT * 4
-# 关机时每一路 close（爬虫、会话）的最长等待秒数。取 10 秒：浏览器会话的退出要给
-# Chromium 进程留收尾时间，而 sidecar 自己已经不再服务任何请求，等更久只是把
-# 「有界关机」变回无界。
-SHUTDOWN_CLOSE_TIMEOUT = 10.0
+# 关机预算。宿主 dispose 会等 ``sidecarGraceMs``（默认 5000ms）那么久，然后 terminate、
+# 再宽限同样久才 SIGKILL；bridge 必须在这第一段里收完，慢一步就先吃 SIGTERM。
+# shutdown 帧带 ``params.graceMs`` 时按它算；没带（旧宿主、EOF）按宿主默认值。
+DEFAULT_SHUTDOWN_GRACE_SECONDS = 5.0
+# 单次关机的上限：再长也只是把「有界关机」变回无界。
+MAX_SHUTDOWN_GRACE_SECONDS = 600.0
+# 给定型收尾留的余量：ack 写帧与进程退出实测约 80ms（空转），取 10% 且不少于 150ms，
+# 免得小宽限下把预算算成负数。
+SHUTDOWN_RESERVE_RATIO = 0.1
+SHUTDOWN_RESERVE_FLOOR = 0.15
+SHUTDOWN_RESERVE_CEILING = 0.5
+# 三段预算的比例。会话是独立进程，孤儿代价最高，拿最大一份；爬虫线程是 daemon，
+# 进程退出就把它们收走，拿最小一份；drain 只负责把已排队的应答说完。
+SHUTDOWN_DRAIN_SHARE = 0.35
+SHUTDOWN_CRAWL_SHARE = 0.2
+SHUTDOWN_SESSION_SHARE = 0.45
 
 _WRITE_LOCK = threading.Lock()
 _SLOTS = threading.Semaphore(MAX_INFLIGHT)
@@ -164,13 +185,83 @@ _QUEUE: list[dict[str, Any]] = []
 _QUEUE_LOCK = threading.Lock()
 _WORKERS_LOCK = threading.Lock()
 _WORKERS: list[threading.Thread] = []
+_SHUTDOWN_LOCK = threading.Lock()
+_shutdown_started = False
 _REQUEST_TOKENS_LOCK = threading.Lock()
 _REQUEST_TOKENS: dict[str, CancellationToken] = {}
 
 
 def log(message: str) -> None:
-    """写日志到 stderr。stdout 留给协议帧。"""
-    print(f"[bridge] {message}", file=sys.stderr, flush=True)
+    """写日志到 stderr。stdout 留给协议帧。
+
+    URL 里的凭据不能跟着日志离开进程；所有桥接日志统一在这里过文本脱敏。
+    """
+    print(f"[bridge] {redact_urls_in_text(message)}", file=sys.stderr, flush=True)
+
+
+def _measure_line(line: str) -> tuple[int, int]:
+    """一帧的 (UTF-16 代码单元数, UTF-8 字节数)，与 Host 的两种上限对齐。"""
+    return (
+        len(line.encode("utf-16-le", "surrogatepass")) // 2,
+        len(line.encode("utf-8", "surrogatepass")),
+    )
+
+
+def _frame_too_large(frame: dict[str, Any]) -> str:
+    """把超协议的响应帧退成一条明确失败的小帧，绝不静默截断成功结果。"""
+    request_id = frame.get("id")
+    if isinstance(request_id, str) and len(request_id) > 128:
+        request_id = request_id[:128]
+    fallback = {
+        "id": request_id,
+        "ok": False,
+        "error": {
+            "code": "FRAME_TOO_LARGE",
+            "message": "response exceeded the protocol frame budget",
+        },
+    }
+    return json.dumps(fallback, ensure_ascii=False, separators=(",", ":"))
+
+
+def _fit_frame(frame: dict[str, Any]) -> str:
+    """把一帧压到 Host 的字符/字节双上限以内。
+
+    成功响应绝不靠截短字符串混过去：超限就直接回 ``FRAME_TOO_LARGE``，让调用方看到
+    失败而不是一份被悄悄砍过的 ``ok=true`` 结果。事件帧没有 id 语义，可以只收缩
+    自己的 ``text`` 并加截断说明；其它字段再长就退成一条可读的小事件帧。
+    """
+    line = json.dumps(frame, ensure_ascii=False, separators=(",", ":"))
+    if _measure_line(line) <= (MAX_FRAME_CHARS, MAX_FRAME_BYTES):
+        return line
+    if not isinstance(frame.get("event"), str):
+        return _frame_too_large(frame)
+
+    original = frame.get("text")
+    text = original if isinstance(original, str) else ""
+    while text and _measure_line(json.dumps({**frame, "text": text}, ensure_ascii=False, separators=(",", ":"))) > (
+        MAX_FRAME_CHARS,
+        MAX_FRAME_BYTES,
+    ):
+        text = text[: len(text) // 2]
+    candidate = {**frame, "text": text}
+    fits = _measure_line(json.dumps(candidate, ensure_ascii=False, separators=(",", ":"))) <= (
+        MAX_FRAME_CHARS,
+        MAX_FRAME_BYTES,
+    )
+    if fits and isinstance(original, str) and len(text) < len(original):
+        suffix = "…[truncated]"
+        candidate["text"] = text[: max(0, len(text) - len(suffix))] + suffix
+        if _measure_line(json.dumps(candidate, ensure_ascii=False, separators=(",", ":"))) <= (
+            MAX_FRAME_CHARS,
+            MAX_FRAME_BYTES,
+        ):
+            return json.dumps(candidate, ensure_ascii=False, separators=(",", ":"))
+    fallback: dict[str, Any] = {
+        "event": str(frame["event"])[:64],
+        "crawlId": str(frame.get("crawlId", ""))[:64],
+        "text": "[event truncated: frame exceeded the protocol budget]",
+    }
+    return json.dumps(fallback, ensure_ascii=False, separators=(",", ":"))
 
 
 def emit(frame: dict[str, Any]) -> None:
@@ -178,7 +269,7 @@ def emit(frame: dict[str, Any]) -> None:
 
     冲刷是必须的：Host 侧按行阻塞读取，不冲的话响应会卡在缓冲区里直到进程退出。
     """
-    line = json.dumps(frame, ensure_ascii=False, separators=(",", ":"))
+    line = _fit_frame(frame)
     with _WRITE_LOCK:
         sys.stdout.write(line + "\n")
         sys.stdout.flush()
@@ -266,6 +357,7 @@ OPTIONAL_DEPENDENCIES = frozenset(
 def handle(frame: dict[str, Any]) -> dict[str, Any]:
     """分发一个请求帧，并把取消 token 绑定到这一次 handler 调用。"""
     from cancellation import RequestCancelled, bind, raise_if_cancelled
+    from frame_budget import fit_response_frame
 
     request_id = frame.get("id")
     token = _register_request(request_id)
@@ -273,7 +365,13 @@ def handle(frame: dict[str, Any]) -> dict[str, Any]:
         with bind(token) if token is not None else contextlib.nullcontext():
             try:
                 raise_if_cancelled()
-                return _handle_request(frame)
+                response = _handle_request(frame)
+                params = frame.get("params")
+                return fit_response_frame(
+                    response,
+                    str(frame.get("method") or ""),
+                    params if isinstance(params, dict) else {},
+                )
             except RequestCancelled:
                 return fail(request_id, "SIDECAR_ABORTED", f"{frame.get('method')} was cancelled")
     finally:
@@ -306,8 +404,13 @@ def _handle_request(frame: dict[str, Any]) -> dict[str, Any]:
             return ok(request_id, handler(params))
         except RequestCancelled:
             raise
+        except MemoryError:
+            # 内存耗尽不是「抓取失败」：让模型看到 RESOURCE_EXHAUSTED，才知道该缩预算
+            # 而不是原样重试。宽异常兜底会把这一类改写成 FETCH_FAILED，单列在它前面。
+            log(f"{method} exhausted memory")
+            return fail(request_id, "RESOURCE_EXHAUSTED", "handler ran out of memory; lower the request budget")
         except adapters.AdapterError as error:
-            return fail(request_id, error.code, str(error), error.details)
+            return fail(request_id, error.code, redact_urls_in_text(str(error)), error.details)
         except ModuleNotFoundError as error:
             # 缺的是可选依赖，不是抓取失败。落到下面的 FETCH_FAILED 会把它说成「请求出错」，
             # 而模型与用户对这两种情况的正确反应完全不同：前者该退避重试，后者该去装包。
@@ -331,9 +434,10 @@ def _handle_request(frame: dict[str, Any]) -> dict[str, Any]:
                 f'markdown，需要 scrapling 的 rag extra：pip install "scrapling[rag]>=0.5,<0.6"',
             )
         except Exception as error:  # noqa: BLE001 —— 任何异常都要变成一帧错误，不能让线程死掉
-            log(f"{method} failed: {type(error).__name__}: {error}")
-            log(traceback.format_exc())
-            return fail(request_id, "FETCH_FAILED", f"{type(error).__name__}: {error}")
+            detail = redact_urls_in_text(f"{type(error).__name__}: {error}")
+            log(f"{method} failed: {detail}")
+            log(redact_urls_in_text(traceback.format_exc()))
+            return fail(request_id, "FETCH_FAILED", detail)
 
 
 def _drain() -> dict[str, Any] | None:
@@ -422,29 +526,64 @@ def _run_bounded(label: str, action: Callable[[], None], timeout: float) -> None
         log(f"shutdown: {label} still running after {timeout}s; leaving it to process exit")
 
 
-def _shutdown_crawls() -> None:
+def _shutdown_grace_seconds(params: Any) -> float:
+    """从 shutdown 帧的 params 里取宿主给的宽限（毫秒），缺省或非法回默认 5s。
+
+    只认正的有限数值：``bool`` 是 ``int`` 的子类，必须先挡掉；字符串、NaN、Infinity
+    与非正数都按「没给」处理 —— 算出来的预算必须是一个能 join 的秒数。
+
+    :param params - shutdown 帧的 params 字段，可能是任意 JSON 值
+    :returns: 关机宽限秒数
+    """
+    value = params.get("graceMs") if isinstance(params, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        return DEFAULT_SHUTDOWN_GRACE_SECONDS
+    return min(float(value) / 1000.0, MAX_SHUTDOWN_GRACE_SECONDS)
+
+
+def _shutdown_budget(grace_seconds: float) -> tuple[float, float, float]:
+    """把宿主宽限切成 drain / crawls / sessions 三段，并留出退出余量。
+
+    :param grace_seconds - 宿主愿意等 shutdown 的秒数
+    :returns: 三段各自的超时（秒），总和不超过 ``grace_seconds`` 减余量
+    """
+    grace = min(grace_seconds, MAX_SHUTDOWN_GRACE_SECONDS)
+    reserve = min(SHUTDOWN_RESERVE_CEILING, max(SHUTDOWN_RESERVE_FLOOR, grace * SHUTDOWN_RESERVE_RATIO))
+    budget = max(0.05, grace - reserve)
+    return (
+        budget * SHUTDOWN_DRAIN_SHARE,
+        budget * SHUTDOWN_CRAWL_SHARE,
+        budget * SHUTDOWN_SESSION_SHARE,
+    )
+
+
+def _shutdown_crawls(timeout: float = DEFAULT_SHUTDOWN_GRACE_SECONDS) -> None:
     """退出前叫停全部爬虫，并给它们的线程一点收尾时间。
 
     蜘蛛跑在自己的线程里：进程退出它们才退，中间还能往 stdout 推事件帧 —— 那时宿主已经
     不读这一路了，帧落进管道就是没人认领的字节。所以爬虫要在会话之前关：蜘蛛自己也要用
     浏览器，先把会话抽走只会让它在下一次请求里抛。
+
+    :param timeout - 最长等待秒数，由 ``_shutdown_all`` 按宿主宽限分配
     """
 
     def close() -> None:
         try:
             import crawl
 
-            crawl.close_all_crawls()
+            crawl.close_all_crawls(timeout)
         except Exception as error:  # noqa: BLE001 —— 关不掉也不能拖住关机
             log(f"failed to stop crawls: {type(error).__name__}: {error}")
 
-    _run_bounded("close-crawls", close, SHUTDOWN_CLOSE_TIMEOUT)
+    _run_bounded("close-crawls", close, timeout)
 
 
-def _shutdown_sessions() -> None:
+def _shutdown_sessions(timeout: float = DEFAULT_SHUTDOWN_GRACE_SECONDS) -> None:
     """退出前关掉全部会话。
 
     浏览器会话是独立进程：sidecar 自己退了、Chromium 还活着，就成了没人管的孤儿。
+
+    :param timeout - 最长等待秒数，由 ``_shutdown_all`` 按宿主宽限分配
     """
 
     def close() -> None:
@@ -455,10 +594,10 @@ def _shutdown_sessions() -> None:
         except Exception as error:  # noqa: BLE001 —— 关不掉也不能拖住关机
             log(f"failed to close sessions: {type(error).__name__}: {error}")
 
-    _run_bounded("close-sessions", close, SHUTDOWN_CLOSE_TIMEOUT)
+    _run_bounded("close-sessions", close, timeout)
 
 
-def _drain_before_exit(timeout: float = 5.0) -> None:
+def _drain_before_exit(timeout: float = DEFAULT_SHUTDOWN_GRACE_SECONDS) -> None:
     """关机前给在途请求一个把话说完的机会。
 
     收到 shutdown 就直接 return 的话，队列里已排队的请求会被静默丢掉 —— Host 侧看到的
@@ -489,11 +628,44 @@ def _drain_before_exit(timeout: float = 5.0) -> None:
         time.sleep(0.02)
 
 
+def _shutdown_all(grace_seconds: float | None = None) -> None:
+    """关机收尾的唯一入口：drain、关爬虫、关会话，只跑一次。
+
+    三条路径都走这里：shutdown 帧、stdin EOF、``read_loop`` 抛错后的 ``main`` finally。
+    每一段各自 try/except，前一段失败不把后一段吞掉；幂等靠 ``_shutdown_started``，但
+    **只在三段都走过之后才置位** —— 中途抛错时 main 的 finally 还能再兜一次。
+
+    :param grace_seconds - 宿主给的宽限（秒）；None 表示按默认 5s
+    """
+    global _shutdown_started  # noqa: PLW0603 —— 幂等位由三条关机路径共享，只能住模块级
+    with _SHUTDOWN_LOCK:
+        if _shutdown_started:
+            return
+    grace = DEFAULT_SHUTDOWN_GRACE_SECONDS if grace_seconds is None else grace_seconds
+    drain, crawls, sessions = _shutdown_budget(grace)
+    log(f"shutdown: grace={grace:.2f}s drain={drain:.2f}s crawls={crawls:.2f}s sessions={sessions:.2f}s")
+    phases: tuple[tuple[str, Callable[[float], None], float], ...] = (
+        ("drain", _drain_before_exit, drain),
+        ("close-crawls", _shutdown_crawls, crawls),
+        ("close-sessions", _shutdown_sessions, sessions),
+    )
+    for label, action, timeout in phases:
+        try:
+            action(timeout)
+        except Exception as error:  # noqa: BLE001 —— 前一段失败不能吞掉后一段
+            log(f"shutdown: {label} failed: {type(error).__name__}: {error}")
+    with _SHUTDOWN_LOCK:
+        _shutdown_started = True
+
+
 def read_loop() -> int:
     """按字节读 stdin 并切成一帧一帧，直到 EOF 或收到 shutdown。
 
     :returns: 进程退出码
     """
+    global _shutdown_started  # noqa: PLW0603 —— 每次进读循环重置幂等位，测试与重启共用
+    with _SHUTDOWN_LOCK:
+        _shutdown_started = False
     import adapters
     from guard import configure_from_env
 
@@ -517,7 +689,8 @@ def read_loop() -> int:
     # readline() 则把整行读进内存**才**交回来：宿主侧 FrameSplitter 在
     # MAX_FRAME_BYTES 处增量截断，这里若等整行，一个不带换行的超长写入仍会把无界字节
     # 吃进内存（两侧同解的对称性缺口）。read1 有多少给多少，配合自建的 pending
-    # 增量判长，超限即弃帧报 BAD_FRAME 并清到下一行。
+    # 增量判长，超限即弃帧报 BAD_FRAME；无换行的那一种还要进入「丢到下一个换行」的
+    # 状态，否则坏行的尾巴会被当成下一帧解析。
     # typeshed 把 sys.stdin.buffer 标成 BinaryIO，那份协议里没有 read1；运行时它是
     # _io.BufferedReader（管道与重定向文件都实测到这一型），cast 补这处过粗的标注。
     stream = cast(BufferedReader, sys.stdin.buffer)
@@ -525,16 +698,20 @@ def read_loop() -> int:
 
     def handle_raw(raw: bytes) -> bool:
         """处理一个完整帧（含行尾换行）。交回 False = 收到 shutdown，读循环退出。"""
-        if not raw.strip():
-            return True
-        if len(raw) > MAX_FRAME_BYTES:
+        # 长度按**不含分帧换行**的载荷算：宿主 FrameSplitter 的 line.length 同样不含换行，
+        # 两侧的「刚好 8MiB」必须落在同一边。宿主按字符、这里按字节 —— UTF-8 多字节在
+        # 这里更严，防的是真实内存，不是字符数。
+        payload_bytes = len(raw) - 1
+        if payload_bytes > MAX_FRAME_BYTES:
             emit(
                 fail(
                     None,
                     "BAD_FRAME",
-                    f"frame of {len(raw)} bytes exceeds the {MAX_FRAME_BYTES} byte limit",
+                    f"frame of {payload_bytes} bytes exceeds the {MAX_FRAME_BYTES} byte limit",
                 )
             )
+            return True
+        if not raw.strip():
             return True
         try:
             frame = json.loads(raw.decode("utf-8"))
@@ -550,16 +727,15 @@ def read_loop() -> int:
             if not isinstance(target, str) or not target:
                 emit(fail(frame.get("id"), "BAD_ARGS", "cancel requires a non-empty string id"))
                 return True
-            _cancel_request(target)
-            emit(ok(frame.get("id"), {"cancelled": True}))
+            cancelled = _cancel_request(target)
+            emit(ok(frame.get("id"), {"cancelled": cancelled}))
             return True
         if frame.get("method") == "shutdown":
             emit(ok(frame.get("id"), {"stopping": True}))
-            _drain_before_exit()
             # 与 EOF 路径同一套收尾：浏览器会话是独立进程，不显式关掉就会活过 sidecar
-            # 本身。宿主的优雅关闭走的就是这一帧（见 lib/sidecar.ts 的 dispose）。
-            _shutdown_crawls()
-            _shutdown_sessions()
+            # 本身。宿主的优雅关闭走的就是这一帧（见 lib/sidecar.ts 的 dispose），并把
+            # 自己真正会等的 graceMs 带进来，bridge 按它分配三段预算。
+            _shutdown_all(_shutdown_grace_seconds(frame.get("params")))
             return False
         # 顺序要紧：先入队再起 worker。反过来的话，新起的线程可能立刻醒来、
         # 看到空队列就退出，这一帧就永远没人处理 —— 且只在时序凑巧时才会复现。
@@ -584,8 +760,18 @@ def read_loop() -> int:
         _ensure_worker(min(depth, MAX_INFLIGHT))
         return True
 
+    # 丢弃态：无换行残帧超限后，丢掉后续字节直到遇见下一个换行。否则坏行的尾巴会被
+    # 当成下一帧解析 —— 尾巴只要凑巧是合法 JSON，协议就已经串了一帧，而且两侧都看不出来。
+    discarding = False
     for chunk in iter(lambda: stream.read1(65536), b""):
         pending.extend(chunk)
+        if discarding:
+            boundary = pending.find(b"\n")
+            if boundary < 0:
+                del pending[:]
+                continue
+            del pending[: boundary + 1]
+            discarding = False
         while b"\n" in pending:
             index = pending.index(b"\n")
             raw = bytes(pending[: index + 1])
@@ -595,8 +781,9 @@ def read_loop() -> int:
                 return 0
         if len(pending) > MAX_FRAME_BYTES:
             # 无换行的超长残帧：与宿主侧 FrameSplitter 同解——弃缓冲、报 BAD_FRAME、
-            # 进程不死，后续带换行的合法帧照常处理。
+            # 进程不死，进入丢弃态，坏行结束后的合法帧照常处理。
             del pending[:]
+            discarding = True
             emit(
                 fail(
                     None,
@@ -605,9 +792,7 @@ def read_loop() -> int:
                 )
             )
     log("stdin closed")
-    _drain_before_exit()
-    _shutdown_crawls()
-    _shutdown_sessions()
+    _shutdown_all()
     return 0
 
 
@@ -622,6 +807,11 @@ def main() -> int:
     except KeyboardInterrupt:  # pragma: no cover —— 只有手动 Ctrl+C 才会走到
         log("interrupted")
         return 130
+    finally:
+        # Ctrl+C 之外，read1 的 OSError、emit 的 BrokenPipe、Thread.start 的 RuntimeError
+        # 都会跳过 read_loop 里的收尾；这里兜住，进程退出前仍关爬虫与会话。幂等，
+        # 正常路径上刚跑过的那一次不会重跑。
+        _shutdown_all()
 
 
 if __name__ == "__main__":

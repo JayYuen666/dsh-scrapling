@@ -86,6 +86,7 @@ if (invokedDirectly(import.meta.filename)) {
   try {
     await main();
   } catch (error) {
+    // gates-allow: 构建脚本的失败出口就是 exitCode=1；再抛会多一份栈、退出码反而不可控
     console.error(error);
     process.exitCode = 1;
   }

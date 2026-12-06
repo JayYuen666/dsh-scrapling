@@ -207,7 +207,7 @@ export class ScraplingRuntimeService extends TypertRemoteService {
     installing: RuntimePack | undefined,
   ): Promise<RuntimeStatusResult["packs"]> {
     try {
-      return await packStates(this.deps.dataDir, installing);
+      return await packStates(this.deps.dataDir, installing, this.deps.repoRoot);
     } catch {
       return {};
     }
@@ -268,12 +268,12 @@ export class ScraplingRuntimeService extends TypertRemoteService {
           try {
             job.updateProgress(line);
           } catch {
-            // 进度位是展示面：写不进去不影响安装。
+            // gates-allow: 进度位是展示面：写不进去不影响安装。
           }
           try {
             job.append(`${line}\n`, { channel: "log" });
           } catch {
-            // 输出环形缓冲已经不认这次写入：日志少一行，安装继续。
+            // gates-allow: 输出环形缓冲已经不认这次写入：日志少一行，安装继续。
           }
         };
         const done = (async (): Promise<JobOutcome> => {
@@ -298,7 +298,7 @@ export class ScraplingRuntimeService extends TypertRemoteService {
             try {
               job.append(`${cancelled ? "CANCELLED" : "FAILED"}: ${detail}\n`, { channel: "log" });
             } catch {
-              // 输出环形缓冲已经不认这次写入：原因进不了界面，但作业的终态照旧交回注册表。
+              // gates-allow: 输出环形缓冲已经不认这次写入：原因进不了界面，但作业的终态照旧交回注册表。
             }
             return cancelled ? { status: "killed", detail } : { status: "failed", detail };
           }

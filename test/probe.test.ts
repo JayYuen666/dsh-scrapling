@@ -5,8 +5,9 @@
 // 解释器不可执行还是别的权限问题。
 //
 // 这里造一个**存在但不可执行**的解释器（不能用不存在的路径：那会在 existsSync 预检就被换成
-// 「缺少探针解释器」，根本走不到 spawn）。POSIX 权限位在 Windows 不成立，那一条整条跳过。
-import { accessSync, constants, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+// 「缺少探针解释器」，根本走不到 spawn）。POSIX 权限位在 Windows 不成立，那一条由
+// test/platform/posix/probe-not-executable.test.ts 承载，平台门控在 vitest.config.ts。
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -37,21 +38,6 @@ async function withTempDir<TResult>(
 }
 
 /**
- * 本机现在能不能执行这个路径。
- *
- * @param target - 待判的路径
- * @returns 可执行为 true
- */
-function isExecutable(target: string): boolean {
-  try {
-    accessSync(target, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
  * 拒绝值上的那句话；不是 Error 时也给出原文。
  *
  * @param value - 拒绝值或成功值
@@ -59,27 +45,6 @@ function isExecutable(target: string): boolean {
  */
 function messageOf(value: unknown): string {
   return value instanceof Error ? value.message : String(value);
-}
-
-/**
- * 取 `Error.cause` 上这一位要判的两个字段。
- *
- * 不走 `toMatchObject({ cause: … })`：匹配器怎么比较 Error 的自有属性随版本变，红了也说不清
- * 是 cause 没了还是匹配器换了规则。这里把 cause 当成未知值读，缺席就是 undefined。
- *
- * @param error - 拒绝值
- * @returns `code` 与 `path`；不是带这俩字段的 Error 时给空对象
- */
-function causeFields(error: unknown): { code?: unknown; path?: unknown } {
-  if (!(error instanceof Error)) {
-    return {};
-  }
-  const cause: unknown = error.cause;
-  if (typeof cause !== "object" || cause === null) {
-    return {};
-  }
-  const record = cause as Record<string, unknown>;
-  return { code: record["code"], path: record["path"] };
 }
 
 /** 起一份「假解释器 + 假探针」：脚本自己决定往 stdout / stderr 写什么、以几号退出。 */
@@ -138,39 +103,9 @@ const MINIMAL_REPORT = {
   },
 };
 
+// 「解释器存在但不可执行」的 POSIX 用例已整条移入
+// test/platform/posix/probe-not-executable.test.ts；平台与权限位门控在 vitest.config.ts。
 describe("runProbe 的启动失败分支", () => {
-  it.skipIf(process.platform === "win32")(
-    "解释器在但不可执行时，报一句点名整条路径的话，并把 spawn 那个错误挂在 cause 上",
-    async (context) => {
-      await withTempDir("dsh-probe-", async (dir) => {
-        const interpreter = path.join(dir, "python-not-executable");
-        writeFileSync(interpreter, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
-        // 前置条件：这份权限位在本机上确实等于「不可执行」。某些挂载选项或容器策略下
-        // access(X_OK) 反而会成功，那时 spawn 会跑起来、给的也可能是别的 errno —— 用例要判的
-        // 东西根本不存在，跳过比把环境差异读成一句缺陷诚实。
-        if (isExecutable(interpreter)) {
-          context.skip();
-          return;
-        }
-        // 只起一次：两次调用会 spawn 两个子进程，而第一条断言一红第二条就不执行，等于
-        // 白多起一个进程还得再等一次启动失败。
-        const failure: unknown = await runProbe({ pythonPath: interpreter }).catch(
-          (error: unknown) => error,
-        );
-
-        expect(failure).toBeInstanceOf(Error);
-        // 整条路径点名：只匹配 basename 时 tmpdir 前缀不参与判据，「点名解释器路径」这条需求
-        // 其实没被钉住。
-        expect(messageOf(failure)).toContain(`探针起不来：${interpreter}`);
-
-        const cause = causeFields(failure);
-
-        expect(cause.code).toBe("EACCES");
-        expect(cause.path).toBe(interpreter);
-      });
-    },
-  );
-
   it("探测脚本挂住时超时保护杀掉它并点名预算", async () => {
     // 拿 node 当「解释器」、一份永不退出的脚本当探针：这条要判的是「有界」，不是探针内容。
     // 没有超时保护时这一跑会一直挂着 ——契约测试在模块顶层 await 探测脚本，收集期就冻结了。

@@ -397,7 +397,7 @@ export function loadNativeLock(
   try {
     loaded = load("fs-native-extensions");
   } catch {
-    loaded = undefined;
+    return null;
   }
   if (isPlainRecord(loaded)) {
     const tryLockFn = loaded["tryLock"];
@@ -429,7 +429,9 @@ export function lockFd(fd: number, lock: NativeLock | null = NATIVE_LOCK): boole
   try {
     return lock.tryLock(fd);
   } catch (error) {
-    throw new InstallError("INSTALL_LOCK_UNREADABLE", `cannot lock install fd: ${String(error)}`);
+    throw new InstallError("INSTALL_LOCK_UNREADABLE", `cannot lock install fd: ${String(error)}`, {
+      cause: error,
+    });
   }
 }
 
@@ -450,6 +452,7 @@ export async function acquireLock(
     throw new InstallError(
       "INSTALL_LOCK_UNREADABLE",
       `cannot open install lock ${lockPath}: ${String(error)}`,
+      { cause: error },
     );
   }
   let locked: boolean;
@@ -472,7 +475,7 @@ export async function acquireLock(
       try {
         lock?.unlock(handle.fd);
       } catch {
-        // 句柄已关闭或锁已释放：第二次 release 不执行任何操作，关闭句柄仍要走到。
+        // gates-allow: 句柄已关闭或锁已释放：第二次 release 不执行任何操作，关闭句柄仍要走到。
       }
       await handle.close();
     },
@@ -715,6 +718,7 @@ async function replaceDirectory(options: {
         await rename(backup, target);
         restored = true;
       } catch {
+        // gates-allow: 回滚失败记在 restored 里，继续走统一的失败出口（仍要抛原始 error）
         restored = false;
       }
     } else if (promoted) {
@@ -736,6 +740,7 @@ async function replaceDirectory(options: {
     await rm(backup, { recursive: true, force: true });
     backupRemoved = true;
   } catch {
+    // gates-allow: 旧备份删不掉时保留替换日志，下一次安装据此收尾；不能在这里中断
     backupRemoved = false;
   }
   if (backupRemoved) {
@@ -771,10 +776,11 @@ async function offlineArchive(
   let decoded: string;
   try {
     decoded = decodeURIComponent(raw);
-  } catch {
+  } catch (error) {
     throw new InstallError(
       "INSTALL_OFFLINE_ASSETS",
       `manifest archive name has invalid percent-encoding: ${raw}`,
+      { cause: error },
     );
   }
   const names = raw === decoded ? [raw] : [decoded, raw];
@@ -946,7 +952,8 @@ async function writeRuntimeState(dataDir: string, state: Record<string, unknown>
     try {
       await rm(staging, { force: true });
     } catch {
-      // 尽力而为。
+      // gates-allow: 清理半成品是 finally 里的收尾，主流程的结局（成功或真正的写入异常）已定；
+      // 这里再抛只会用「临时文件删不掉」顶替它，而残留的 .tmp 下一次安装会自己覆盖。
     }
   }
 }
@@ -1121,6 +1128,53 @@ async function chromiumInstalled(dataDir: string): Promise<boolean> {
   return hasChromiumUnder(path.join(dataDir, "runtime", "browsers"));
 }
 
+/** 从 core 的钉版 requirements 里取一个包的期望版本；读不到返回 undefined。 */
+function pinnedVersion(requirements: string, distribution: string): string | undefined {
+  const pattern = new RegExp(`^${distribution}==([^\\s\\\\]+)`, "mu");
+  return pattern.exec(requirements)?.[1];
+}
+
+/**
+ * core 的就绪判据：解释器可执行 **且** 共享 venv 里的 Scrapling / lxml 与钉版一致。
+ *
+ * 只看解释器存在会把「venv 还在、包被换回旧版」报成 ready：`state.json` 的 core 标记
+ * 是安装那一刻写的，之后手工 pip install、旧缓存恢复、或半失败的升级都不会改它。
+ * `repoRoot` 是判断期望值的唯一来源；测试/旧调用不传时保留「只判解释器」的兼容口径，
+ * 生产路径（Host Remote / CLI）都传它。
+ *
+ * @param dataDir - 数据目录
+ * @param repoRoot - 包根；用于读 py/runtime-requirements.txt
+ */
+async function coreInstalled(dataDir: string, repoRoot?: string): Promise<boolean> {
+  const python = managedVenvPythonPath(dataDir);
+  if (!executable(python)) {
+    return false;
+  }
+  if (repoRoot === undefined) {
+    return true;
+  }
+  let requirements: string;
+  try {
+    requirements = await readFile(path.join(repoRoot, "py", "runtime-requirements.txt"), "utf8");
+  } catch {
+    return false;
+  }
+  const scrapling = pinnedVersion(requirements, "scrapling");
+  const lxml = pinnedVersion(requirements, "lxml");
+  if (scrapling === undefined || lxml === undefined) {
+    return false;
+  }
+  let entries: string[];
+  try {
+    entries = await readdir(path.join(dataDir, "runtime", "venv"), { recursive: true });
+  } catch {
+    /* v8 ignore next -- 解释器刚判过可执行，readdir 只会在并发删目录的竞态里失败 */
+    return false;
+  }
+  const names = new Set(entries.map((entry) => path.basename(entry)));
+  return names.has(`scrapling-${scrapling}.dist-info`) && names.has(`lxml-${lxml}.dist-info`);
+}
+
 /** documents 的就绪判据：钉版 pypdf 的 dist-info 真在共享 venv 里。 */
 async function documentsInstalled(dataDir: string): Promise<boolean> {
   const marker = `${runtimeManifest.documents.distribution}-${runtimeManifest.documents.version}.dist-info`;
@@ -1197,6 +1251,7 @@ function stateOf(marked: unknown, installed: boolean): PackState {
 export async function packStates(
   dataDir: string,
   installing?: RuntimePack,
+  repoRoot?: string,
 ): Promise<Record<RuntimePack, PackState>> {
   if (!installerSupported()) {
     return {
@@ -1212,7 +1267,7 @@ export async function packStates(
   const state = await readRuntimeState(dataDir);
   const raw = state["packs"];
   const packs: Record<string, unknown> = isPlainRecord(raw) ? raw : {};
-  const core = stateOf(packs["core"], executable(managedVenvPythonPath(dataDir)));
+  const core = stateOf(packs["core"], await coreInstalled(dataDir, repoRoot));
   const browser = stateOf(packs["browser"], await chromiumInstalled(dataDir));
   const documents = stateOf(
     packs["documents"],
