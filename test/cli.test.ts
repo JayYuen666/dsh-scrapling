@@ -92,7 +92,7 @@ const SEARCH_WITHOUT_KEY = [
  * 与 `py/runtime-requirements.txt` 的钉版一致。这两个版本号要独立写在测试里：
  * 如果从被测文件反推，版本校验写错时测试会跟着一起错。
  */
-const CORE_DIST_INFO = ["scrapling-0.5.2.dist-info", "lxml-6.2.1.dist-info"] as const;
+const CORE_DIST_INFO = ["scrapling-0.5.4.dist-info", "lxml-6.2.1.dist-info"] as const;
 
 function readyCoreData(dataDir: string): void {
   const bin = path.join(dataDir, "runtime", "venv", "bin");
@@ -149,7 +149,7 @@ function repoRootFixture(): string {
   mkdirSync(path.join(root, "py"), { recursive: true });
   writeFileSync(
     path.join(root, "py", "runtime-requirements.txt"),
-    "scrapling==0.5.2\nlxml==6.2.1\n",
+    "scrapling==0.5.4\nlxml==6.2.1\n",
   );
   return root;
 }

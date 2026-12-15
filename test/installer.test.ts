@@ -1860,7 +1860,7 @@ describe("packStates", () => {
     mkdirSync(path.join(repoRoot, "py"), { recursive: true });
     writeFileSync(
       path.join(repoRoot, "py", RUNTIME_REQUIREMENTS),
-      "lxml==6.2.1 \\\nscrapling==0.5.2 \\\n",
+      "lxml==6.2.1 \\\nscrapling==0.5.4 \\\n",
     );
     const site = path.join(dataDir, "runtime", "venv", DOCUMENTS_SITE);
 
@@ -1868,7 +1868,7 @@ describe("packStates", () => {
 
     expect(before.core).toBe("corrupt");
 
-    mkdirSync(path.join(site, "scrapling-0.5.2.dist-info"), { recursive: true });
+    mkdirSync(path.join(site, "scrapling-0.5.4.dist-info"), { recursive: true });
     const partial = await packStates(dataDir, undefined, repoRoot);
 
     expect(partial.core).toBe("corrupt");

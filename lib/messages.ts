@@ -751,7 +751,7 @@ export const MESSAGES: MessagesCatalog<ScraplingMessages> = {
     browserRequestWaitSelectorStateDescription:
       "waitSelector 的等待状态：attached（默认）/ detached / hidden / visible。",
     browserRequestBlockedDomainsDescription: "额外拦截的主机名数组。",
-    browserRequestGoogleSearchDescription: "是否注入 Google referer，默认 true。",
+    browserRequestGoogleSearchDescription: "是否注入 Google referer，默认 false。",
     browserRequestRetriesDescription: "会话构造期重试次数，默认 3。",
     crawlModeModeDescription:
       "content 跟链接；sitemap 只抓 sitemap 里的 loc；feed 读 XML/CSV；shopify 走店铺的 collections/products JSON，按变体出行。",
@@ -1219,7 +1219,7 @@ export const MESSAGES: MessagesCatalog<ScraplingMessages> = {
     browserRequestWaitSelectorStateDescription:
       "The state waitSelector must reach: attached (default), detached, hidden, or visible.",
     browserRequestBlockedDomainsDescription: "Extra host names to block.",
-    browserRequestGoogleSearchDescription: "Whether to inject a Google referer. Defaults to true.",
+    browserRequestGoogleSearchDescription: "Whether to inject a Google referer. Defaults to false.",
     browserRequestRetriesDescription: "Retries while constructing the session. Defaults to 3.",
     crawlModeModeDescription:
       "content follows links; sitemap fetches only the loc entries of a sitemap; feed reads XML/CSV; shopify walks the store's " +

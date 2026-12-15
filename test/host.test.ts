@@ -632,6 +632,19 @@ describe("sidecar 环境变量", () => {
 
     expect(env["SCRAPLING_EXECUTABLE_PATH"]).toBe(path.resolve(RELATIVE_CHROMIUM));
   });
+
+  it("未配置 sessionStateDir 时不写 SCRAPLING_STATE_DIR", () => {
+    const env = sidecarEnvOf(makeConfig({ sessionStateDir: "" }));
+
+    expect(env).not.toHaveProperty("SCRAPLING_STATE_DIR");
+  });
+
+  it("sessionStateDir 按宿主 cwd 归一成上游状态目录", () => {
+    const env = sidecarEnvOf(makeConfig({ sessionStateDir: "state/login" }));
+
+    // 上游 0.5.4 起只认这个目录下的裸文件名，所以交过去的必须是绝对路径。
+    expect(env["SCRAPLING_STATE_DIR"]).toBe(path.resolve("state/login"));
+  });
 });
 
 describe("工具注册计划", () => {

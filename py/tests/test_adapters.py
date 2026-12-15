@@ -565,6 +565,10 @@ def _run_p3(adapters: Any, guard: Any, session_page: Any, check: Any) -> None:
 def _run_p5(adapters: Any, check: Any) -> None:
     """state 文件缺失 / 非法 JSON 报 STATE_FAILED，且不透出绝对路径。"""
     state_dir = tempfile.mkdtemp(prefix="dsh-fix-state-")
+    # 0.5.4 起 save_state/load_state 只接受自己状态目录下的裸文件名：进程内用例换不了
+    # scrapling 导入时定死的那个目录，于是把 adapters 读它的那一处钉到本次的 state_dir。
+    saved_upstream_dir = adapters._upstream_state_dir
+    adapters._upstream_state_dir = lambda: Path(state_dir).resolve()
     missing = FileNotFoundError(2, "No such file or directory", "/Users/secret-user/.dsh/state/fix-login.json")
     adapters._SESSIONS["fix"] = _entry("stealth", _StateSessionStub(missing))
     try:
@@ -608,6 +612,7 @@ def _run_p5(adapters: Any, check: Any) -> None:
         message,
     )
     check("非法 JSON 不透出绝对路径", "/Users/secret-user" not in message and state_dir not in message, message)
+    adapters._upstream_state_dir = saved_upstream_dir
 
 
 def _run_p6(adapters: Any, check: Any) -> None:

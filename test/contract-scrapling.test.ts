@@ -143,7 +143,10 @@ describe("上游 Scrapling 契约：适配器发出的关键字必须被上游�
     // fetch 层被读到；这条判的是「发出去的键数有没有变」，两者都要。
     const FETCH_SITE_KEYS: Record<string, number> = {
       "session.fetch.static": 4,
-      "session.fetch.stealth": 9,
+      // 11 而不是 9：`load_dom` / `google_search` 从 0.5.4 起由本包给默认值（上游把默认翻成了
+      // False），所以这两枚键在 fetch 层**恒发**，不再随调用方省略。两条都是 `_fetch_params`
+      // 的字段，属于「本仓自己决定发什么」的那一类。
+      "session.fetch.stealth": 11,
     };
     for (const [site, sent] of Object.entries(FETCH_SITE_KEYS)) {
       expect(

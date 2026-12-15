@@ -2075,18 +2075,25 @@ export function settingsViewOf(config: Config, dataDir: string, toolName: string
  *
  * `browserExecutablePath` 走 `SCRAPLING_EXECUTABLE_PATH` 而不是调用参数：Scrapling 0.5.2
  * 起只从环境变量读它，空串则不写这一位（写空值会盖掉宿主环境里用户的同名设置）。
+ * `sessionStateDir` 同理走 `SCRAPLING_STATE_DIR`：0.5.4 的 `save_state` / `load_state`
+ * 只接受这个目录下的裸文件名，而它在 scrapling 导入时求值一次，只能随进程启动给出。
  *
  * @param config - 已解析的设置
  * @returns 交给 `ctx.subprocess.spawn` 的环境变量增量
  */
 export function sidecarEnvOf(config: Config): Record<string, string> {
   const browserExecutablePath = config.browserExecutablePath.trim();
+  const sessionStateDir = config.sessionStateDir.trim();
   return {
     // Scrapling 0.5.2 起浏览器二进制只从这一枚环境变量读；空串不出现，避免覆盖
     // 宿主环境里已有的同名设置。路径按宿主 cwd 归一，sidecar 的 cwd 是 dataDir。
     ...(browserExecutablePath.length > 0
       ? { SCRAPLING_EXECUTABLE_PATH: path.resolve(browserExecutablePath) }
       : {}),
+    // Scrapling 0.5.4 起 save_state / load_state 只认这个目录下的裸文件名。它在 scrapling
+    // 导入时求值一次，所以只能在拉起 sidecar 时给：改 sessionStateDir 需要重启宿主。
+    // 与 Python 侧的部署参数同源，两处目录不一致时 state 存取会直接失败而不是写错地方。
+    ...(sessionStateDir.length > 0 ? { SCRAPLING_STATE_DIR: path.resolve(sessionStateDir) } : {}),
     DSH_SCRAPLING_ALLOWED_HOSTS: config.allowedHosts.get(),
     // 自建 NAT64 前缀必须送到 Python 侧，否则藏在里面的私网 IPv4 会被当公网放行。
     DSH_SCRAPLING_NAT64_PREFIXES: config.nat64Prefixes.get(),
@@ -2205,7 +2212,7 @@ function warnScraplingMissing(ctx: Context, plan: ToolPlan, python: PythonChoice
   }
   ctx.logger.warn(
     `[dsh-scrapling] 没有可用的 Scrapling 面（选中的解释器 ${python.path}）。两种成因：` +
-      '① 这个解释器里没装它 —— 装它（pip install "scrapling[rag]>=0.5,<0.6"）或把 pythonBin 指向装了它的解释器；' +
+      '① 这个解释器里没装它 —— 装它（pip install "scrapling[rag]>=0.5.4,<0.6"）或把 pythonBin 指向装了它的解释器；' +
       "② sidecar 压根没起来 —— 按上面那条「未能启动 Python sidecar」的成因修，装包不解决它。",
   );
 }

@@ -57,6 +57,44 @@ except ImportError:  # pragma: no cover
 
 SCRAPLING_AVAILABLE = Fetcher is not None
 
+# 支持的 Scrapling 地板。0.5.4 是登录态存取与广告拦截换实现的那一版：`save_state` /
+# `load_state` 只收状态目录（`SCRAPLING_STATE_DIR`）下的裸文件名，广告拦截移到
+# `playwright_blocker.inject`，JSON 层从 orjson 换成 msgspec。
+MIN_SCRAPLING = (0, 5, 4)
+MIN_SCRAPLING_TEXT = ".".join(str(part) for part in MIN_SCRAPLING)
+
+
+def _scrapling_version() -> str:
+    """读 Scrapling 版本号；读不到给空串，不让能力探测整体失败。"""
+    try:
+        import scrapling
+
+        return str(scrapling.__version__)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+SCRAPLING_VERSION = _scrapling_version()
+
+
+def _version_tuple(text: str) -> tuple[int, int, int] | None:
+    """取版本串的前三段；解析不出给 None（按不支持处理）。
+
+    :param text: 形如 ``"0.5.4"`` 或 ``"0.5.4.dev1"`` 的版本串
+    :returns: 前三段整数，或 None
+    """
+    match = re.match(r"\s*(\d+)\.(\d+)\.(\d+)", text)
+    if match is None:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+
+
+def _version_supported() -> bool:
+    """当前装上的 Scrapling 是否达到地板。"""
+    parsed = _version_tuple(SCRAPLING_VERSION)
+    return parsed is not None and parsed >= MIN_SCRAPLING
+
+
 DEFAULT_EXTRACTION = "markdown"
 DEFAULT_TIMEOUT_SECONDS = 120.0
 DEFAULT_TIMEOUT_MS = 30_000
@@ -90,12 +128,20 @@ class AdapterError(RuntimeError):
 
 
 def _require(engine: object) -> None:
-    """引擎不可用时给出可执行的提示，而不是抛一个只有 AttributeError 的错。"""
+    """引擎不可用或低于地板时给出可执行的提示，而不是抛一个只有 AttributeError 的错。"""
     if engine is None:
         # 带上解释器路径：装在哪份 Python 里是这条错误的全部信息量，而用户手上通常不止一份。
         raise AdapterError(
             "SCRAPLING_MISSING",
             f'Scrapling is not importable in {sys.executable}. Install it with: pip install "scrapling[rag]"',
+        )
+    if not _version_supported():
+        # 旧版不是「装错了」而是「装旧了」：两者要分开说，否则用户会去重装同一版。
+        raise AdapterError(
+            "SCRAPLING_UNSUPPORTED",
+            f"Scrapling {MIN_SCRAPLING_TEXT}+ is required, but {sys.executable} has "
+            f"{SCRAPLING_VERSION or 'an unreadable version'}. Upgrade it with: "
+            f'pip install "scrapling[rag]>={MIN_SCRAPLING_TEXT},<0.6"',
         )
 
 
@@ -1237,15 +1283,19 @@ def _browser_params(args: dict[str, Any], url: str, *, level: str = "session") -
     叠加（上游 PR #430），而浏览器抓取也只剩 patchright 一套，``block_webrtc`` 一条开关
     两件事都覆盖，于是那条绕行路径连同它要回避的坑一起消失。
 
-    ``block_ads`` 由部署设置决定，可以打开：它并不会与 SSRF 守卫抢 handler。
-    上游把 ``block_ads`` 折进**同一个** ``blocked_domains``（engines/_browsers/
-    _validators.py），交给 engines/_browsers/_base.py 里那一个
-    ``create_intercept_handler``；而那个 handler 是在 ``page_setup`` **之前**注册的，
-    守卫在 ``page_setup`` 里后注册、因而先跑。守卫放行时走 ``route.fallback()``
-    （不是 ``continue_()``），所以上游的拦截能叠加在守卫判定之上，SSRF 那一道不受影响。
+    ``block_ads`` 由部署设置决定，可以打开：它并不会与 SSRF 守卫抢 handler。0.5.4 起上游
+    把广告拦截移进 ``playwright_blocker.inject``：它按 ``block_ads`` / ``blocked_domains``
+    自己注册一条 ``page.route``，命中就 ``abort()``、未命中走 ``route.fallback()``。它同样在
+    ``page_setup`` **之前**注册，守卫在 ``page_setup`` 里后注册、因而先跑；守卫放行时走
+    ``route.fallback()``，请求才交给上游那条，于是两层能叠加而 SSRF 判定不被绕过。三项全关时
+    上游的 blocker 不注册（``enabled`` 为假），页面里只有守卫这一条路由。
+
+    上游 0.5.3 起的 ``SCRAPLING_INTERNAL_REQUESTS``（默认 ``1``）会把同样的私网判定再挂进
+    blocker 与静态抓取。本包**不动**这枚变量：守卫已经按 ``allowedHosts`` 的部署放行清单判过
+    一遍，把它设成 ``0`` 会让上游在请求发出前再拦一道，被放行的内网目标反而全部失败。
 
     ``blocked_domains`` / ``disable_resources`` 仍固定关闭：本包没有对应的部署设置，
-    而打开它们同样只是给上游那个 handler 加料，不会削弱守卫。
+    而打开它们只是给上游那条 blocker 加料，不会削弱守卫。
 
     代理在这里显式交给引擎，是浏览器这条路径上唯一必须这么做的地方：Chromium 不读
     ``HTTP_PROXY``/``ALL_PROXY``，只读系统代理设置，于是一台只在 shell 里 export 过代理
@@ -1281,10 +1331,13 @@ def _browser_params(args: dict[str, Any], url: str, *, level: str = "session") -
         params["blocked_domains"] = blocked_domains
     if isinstance(args.get("disableResources"), bool):
         params["disable_resources"] = args["disableResources"]
-    if isinstance(args.get("loadDom"), bool):
-        params["load_dom"] = args["loadDom"]
-    if isinstance(args.get("googleSearch"), bool):
-        params["google_search"] = args["googleSearch"]
+    # 这两条的默认值由本包定死，不再跟随上游：0.5.4 把上游默认从 True 翻成 False，
+    # 而本包对外承诺的是「loadDom 默认 true、googleSearch 默认 false」。写死以后，
+    # 同一份参数在 0.5.x 各补丁版上得到的行为一致，模型侧的说明也不必随上游改口。
+    load_dom = args.get("loadDom")
+    params["load_dom"] = load_dom if isinstance(load_dom, bool) else True
+    google_search = args.get("googleSearch")
+    params["google_search"] = google_search if isinstance(google_search, bool) else False
     if args.get("retries") is not None:
         params["retries"] = _bounded_int(args.get("retries"), "retries", 3, 10)
     if args.get("retryDelay") is not None:
@@ -1837,16 +1890,6 @@ def _browser_page_setup(
     return setup
 
 
-def _scrapling_version() -> str:
-    """读 Scrapling 版本号；读不到给空串，不让能力探测整体失败。"""
-    try:
-        import scrapling
-
-        return str(scrapling.__version__)
-    except Exception:  # noqa: BLE001
-        return ""
-
-
 def _probe_browser(module_name: str) -> bool:
     """起一次浏览器再关掉，确认浏览器二进制真的可用。
 
@@ -1918,7 +1961,7 @@ def capabilities() -> dict[str, Any]:
     }
     if not SCRAPLING_AVAILABLE:
         return report
-    report["version"] = _scrapling_version()
+    report["version"] = SCRAPLING_VERSION
     # 0.5 只剩 patchright 那一套浏览器，所以这一项就是「浏览器抓取能不能用」的全部答案 ——
     # 0.4.15 时代那两个「普通浏览器 / 反检测浏览器」各自探测的规则已经没有第二个引擎可标。
     # 浏览器能力以「能起浏览器」且「能拦 WebSocket 握手」两项同时成立为准。旧版
@@ -2909,6 +2952,11 @@ def _state_path(args: dict[str, Any]) -> str:
     写入口（写到某个被 source 的脚本里就够了）。模型只能给这个名字，且必须是那个目录下的
     直接子项。
 
+    0.5.4 起上游自己也会再判一次：``save_state`` / ``load_state`` 只接受状态目录
+    （``SCRAPLING_STATE_DIR``，默认 ``.scrapling_sessions/``）下的**裸文件名**且后缀必须是
+    ``.json``。Host 在拉起 sidecar 时把部署目录写进那枚环境变量，所以这里的绝对路径与上游的
+    落点是同一个；两处分叉时由 :func:`_session_state` 在调用前拒绝，不静默写到别处。
+
     :param args: 协议参数
     :returns: 状态文件的绝对路径
     :raises AdapterError: 部署没配目录，或名字不是纯文件名
@@ -2931,16 +2979,28 @@ def _state_path(args: dict[str, Any]) -> str:
     return str(Path(directory) / f"{stem}.json")
 
 
+def _upstream_state_dir() -> Path:
+    """上游解析出的状态目录（``SCRAPLING_STATE_DIR`` 在 scrapling 导入时求值一次）。
+
+    :returns: 上游真正会写文件的那个目录
+    """
+    from scrapling.engines._browsers._base import _STATE_DIR
+
+    return Path(_STATE_DIR)
+
+
 def _session_state(args: dict[str, Any], *, saving: bool) -> dict[str, Any]:
     """存取浏览器会话的登录态。
 
     0.5 起上游提供 ``save_state`` / ``load_state``（Playwright 兼容的 JSON：cookie、
     localStorage、IndexedDB），于是「登录一次、下次复用」不必再让模型把站点爬两遍。
+    0.5.4 起这两条只收裸文件名，目录由 ``SCRAPLING_STATE_DIR`` 决定：本函数把部署目录与上游
+    目录对齐之后，只把**文件名的最后一段**交给上游，自己的临时文件与原子替换仍按绝对路径做。
 
     :param args: 协议参数
     :param saving: True 存、False 取
     :returns: 落点与结果
-    :raises AdapterError: 会话不存在 / 静态会话没有浏览器状态 / 落点非法 / 上游报错
+    :raises AdapterError: 会话不存在 / 静态会话没有浏览器状态 / 落点非法 / 目录与上游不一致 / 上游报错
     """
     session_id = args.get("sessionId")
     entry = _get_session(session_id)
@@ -2948,6 +3008,16 @@ def _session_state(args: dict[str, Any], *, saving: bool) -> dict[str, Any]:
         raise AdapterError("BAD_ARGS", "static sessions have no browser state")
     raise_if_cancelled()
     target_path = Path(_state_path(args))
+    upstream_dir = _upstream_state_dir()
+    if target_path.parent.resolve() != upstream_dir:
+        # 两侧目录必须是同一个：不一致时交给上游只会按它自己的目录写，用户配的那个目录里
+        # 什么都不会出现，而调用还报成功。这里直接失败，并把修法说清。
+        # 两处绝对路径都不进文案：这条错误会回到模型侧，宿主目录属于部署信息。
+        raise AdapterError(
+            "STATE_FAILED",
+            "Scrapling's state directory does not match sessionStateDir; restart the host so the "
+            "sidecar picks up SCRAPLING_STATE_DIR",
+        )
     if saving:
         # Playwright 的 save_state 不创建父目录：目录缺失时抛 FileNotFoundError，落进下面的
         # 映射会被说成「文件不存在」。downloads/ 由 media.download 自建，登录态目录在这里
@@ -2964,8 +3034,11 @@ def _session_state(args: dict[str, Any], *, saving: bool) -> dict[str, Any]:
         if saving:
             # 先写同目录临时名，取消检查通过后再原子替换目标：这样取消发生在
             # save_state 写盘途中时，旧状态文件仍原样保留，临时文件由 finally 清掉。
-            temporary = target_path.with_name(f".{target_path.name}.{uuid.uuid4().hex}.part")
-            worker.run(lambda: session.save_state(str(temporary)))
+            # 临时名同样要落在上游的规则里：裸文件名 + `.json` 后缀，否则上游直接拒绝。
+            temporary = target_path.with_name(f".{target_path.stem}.{uuid.uuid4().hex}.part.json")
+            # 先取出裸文件名：mypy 看不进闭包里对 `temporary` 的收窄，而这一层要传的正是一段字符串。
+            temporary_name = temporary.name
+            worker.run(lambda: session.save_state(temporary_name))
             # 登录态文件是凭据一类的东西（cookie / localStorage / IndexedDB），写到磁盘后
             # 收到 0600。Windows 上 chmod 只动只读位，失败也不该让存取整体失败。
             with contextlib.suppress(OSError):
@@ -2974,7 +3047,7 @@ def _session_state(args: dict[str, Any], *, saving: bool) -> dict[str, Any]:
             # 替身/上游若不落文件，保持旧的「调用成功即成功」语义；真实 save_state 会写。
             if temporary.exists():
                 if target_path.exists():
-                    backup = target_path.with_name(f".{target_path.name}.{uuid.uuid4().hex}.bak")
+                    backup = target_path.with_name(f".{target_path.stem}.{uuid.uuid4().hex}.bak")
                     shutil.copy2(target_path, backup)
                     with contextlib.suppress(OSError):
                         backup.chmod(0o600)
@@ -2996,7 +3069,7 @@ def _session_state(args: dict[str, Any], *, saving: bool) -> dict[str, Any]:
                     backup.unlink(missing_ok=True)
                     backup = None
         else:
-            worker.run(lambda: session.load_state(str(target_path)))
+            worker.run(lambda: session.load_state(target_path.name))
             raise_if_cancelled()
     except RequestCancelled:
         raise

@@ -389,6 +389,27 @@ class Sidecar:
         shutil.rmtree(self.cwd, ignore_errors=True)
 
 
+@contextlib.contextmanager
+def pinned_state_dir(directory: str | Path) -> Iterator[None]:
+    """把上游状态目录钉到本次部署目录。
+
+    Scrapling 0.5.4 起 ``save_state`` / ``load_state`` 只接受自己状态目录下的裸文件名，
+    而那个目录在真实 sidecar 里由 ``SCRAPLING_STATE_DIR`` 在 scrapling 导入时定死。进程内
+    用例换不了那个常量，于是把 adapters 读它的那一处换成本次的目录；两处不一致的错误分支
+    由 ``run_inprocess_sessions`` 里那条「状态目录与上游不一致时被拒」单独覆盖。
+
+    :param directory: 本次用例当作 ``sessionStateDir`` 的目录
+    """
+    import adapters
+
+    saved = adapters._upstream_state_dir
+    adapters._upstream_state_dir = lambda: Path(directory).resolve()
+    try:
+        yield
+    finally:
+        adapters._upstream_state_dir = saved
+
+
 # /file.seq 的递增计数器：并发下载用例靠它区分四份正文。
 _SEQ_COUNTER = [0]
 _SEQ_LOCK = threading.Lock()
@@ -1860,6 +1881,25 @@ def run_browser_params() -> None:
         "模型显式给值时照发（那是明确表态，不是默认值）",
         explicit_default.get("blocked_domains") == {"ads.test"} and explicit_default.get("disable_resources") is False,
         repr(explicit_default)[:300],
+    )
+    # 这两条默认值由本包钉住：上游 0.5.4 把默认从 True 翻成 False，而本包对模型承诺的
+    # 是「loadDom 默认 true、googleSearch 默认 false」。不显式发就等于跟着上游改口。
+    bare_defaults = adapters._browser_params({}, "https://a.test/", level="fetch")
+    check(
+        "loadDom 不传时按 true 发",
+        bare_defaults.get("load_dom") is True,
+        repr(bare_defaults)[:300],
+    )
+    check(
+        "googleSearch 不传时按 false 发",
+        bare_defaults.get("google_search") is False,
+        repr(bare_defaults)[:300],
+    )
+    bad_types = adapters._browser_params({"loadDom": "yes", "googleSearch": 1}, "https://a.test/", level="fetch")
+    check(
+        "非布尔的 loadDom/googleSearch 回落默认值而不是按真值强转",
+        bad_types.get("load_dom") is True and bad_types.get("google_search") is False,
+        repr(bad_types)[:300],
     )
 
 
@@ -3688,7 +3728,7 @@ def run_owner_queue_cancellation_units() -> None:
         def close(self) -> None:
             self.closed += 1
 
-    with tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-cancel-") as state_dir:
+    with tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-cancel-") as state_dir, pinned_state_dir(state_dir):
         state_cases = (
             (
                 "session.state_save",
@@ -3755,7 +3795,7 @@ def _check_session_state_cancellation(adapters: Any, cancellation: Any, bridge: 
         }
         return session_id, worker
 
-    with tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-running-") as state_dir:
+    with tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-running-") as state_dir, pinned_state_dir(state_dir):
         pre_token = cancellation.CancellationToken()
         pre_token.cancel()
         session = _StateSession()
@@ -3837,16 +3877,25 @@ def _check_session_state_cancellation(adapters: Any, cancellation: Any, bridge: 
                 adapters._close_entry(session_id)
 
     class _WriteThenCancel(_StateSession):
+        def __init__(self, state_dir: str) -> None:
+            super().__init__()
+            self.state_dir = Path(state_dir)
+
         def save_state(self, path: str) -> None:
             self._state("save")
-            Path(path).write_text("{}", encoding="utf-8")
+            name = Path(path)
+            resolved = self.state_dir / name.name if name.name == str(path) else name
+            resolved.write_text("{}", encoding="utf-8")
             token = cancellation.current_token()
             if token is None:
                 raise AssertionError("state save lost the cancellation token")
             token.cancel()
 
-    with tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-write-cancel-") as state_dir:
-        session = _WriteThenCancel()
+    with (
+        tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-write-cancel-") as state_dir,
+        pinned_state_dir(state_dir),
+    ):
+        session = _WriteThenCancel(state_dir)
         session_id, worker = mount(session)
         token = cancellation.CancellationToken()
         try:
@@ -3876,7 +3925,7 @@ def _check_session_state_cancellation(adapters: Any, cancellation: Any, bridge: 
         def save_state(self, path: str) -> None:
             self._state("save")
 
-    with tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-no-file-") as state_dir:
+    with tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-no-file-") as state_dir, pinned_state_dir(state_dir):
         session = _NoFileState()
         session_id, worker = mount(session)
         try:
@@ -3891,14 +3940,22 @@ def _check_session_state_cancellation(adapters: Any, cancellation: Any, bridge: 
                 worker.stop()
 
     class _WriteState(_StateSession):
+        """save_state 真落一个文件；上游 0.5.4 起只收裸文件名，所以按状态目录解析。"""
+
+        def __init__(self, state_dir: str | Path) -> None:
+            super().__init__()
+            self.state_dir = Path(state_dir)
+
         def save_state(self, path: str) -> None:
             self._state("save")
-            Path(path).write_text("{}", encoding="utf-8")
+            name = Path(path)
+            resolved = self.state_dir / name.name if name.name == str(path) else name
+            resolved.write_text("{}", encoding="utf-8")
 
-    with tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-overwrite-") as state_dir:
+    with tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-overwrite-") as state_dir, pinned_state_dir(state_dir):
         target = Path(state_dir) / "login.json"
         target.write_text('{"old": true}', encoding="utf-8")
-        session = _WriteState()
+        session = _WriteState(state_dir)
         session_id, worker = mount(session)
         try:
             with cancellation.bind(cancellation.CancellationToken()):
@@ -3917,7 +3974,10 @@ def _check_session_state_cancellation(adapters: Any, cancellation: Any, bridge: 
             if worker.alive():
                 worker.stop()
 
-    with tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-new-replace-cancel-") as new_state_dir:
+    with (
+        tempfile.TemporaryDirectory(prefix="dsh-scrapling-state-new-replace-cancel-") as new_state_dir,
+        pinned_state_dir(new_state_dir),
+    ):
         new_target = Path(new_state_dir) / "login.json"
         new_token = cancellation.CancellationToken()
         real_new_replace = adapters.os.replace
@@ -3930,7 +3990,7 @@ def _check_session_state_cancellation(adapters: Any, cancellation: Any, bridge: 
                 new_replaced = True
                 new_token.cancel()
 
-        session = _WriteState()
+        session = _WriteState(new_state_dir)
         session_id, worker = mount(session)
         try:
             with (
@@ -3971,12 +4031,13 @@ def _check_session_state_cancellation(adapters: Any, cancellation: Any, bridge: 
             replaced = True
             token.cancel()
 
-    session = _WriteState()
+    session = _WriteState(target.parent)
     session_id, worker = mount(session)
     try:
         with (
             patch.object(adapters.os, "replace", side_effect=replace_then_cancel),
             cancellation.bind(token),
+            pinned_state_dir(target.parent),
         ):
             try:
                 adapters.session_state_save(
@@ -4010,12 +4071,13 @@ def _check_session_state_cancellation(adapters: Any, cancellation: Any, bridge: 
         real_copy(source, destination)
         backup_token.cancel()
 
-    session = _WriteState()
+    session = _WriteState(backup_dir)
     session_id, worker = mount(session)
     try:
         with (
             patch.object(adapters.shutil, "copy2", side_effect=copy_then_cancel),
             cancellation.bind(backup_token),
+            pinned_state_dir(backup_dir),
         ):
             try:
                 adapters.session_state_save(
@@ -10129,14 +10191,18 @@ def run_session_network(sidecar: Sidecar, base: str) -> None:
     sidecar.call("session.close", {"sessionId": on_id})
 
 
-def run_session_state(sidecar: Sidecar) -> None:
+def run_session_state(sidecar: Sidecar, state_dir: str) -> None:
     """session.state_save / state_load：落点、命名空间与三条错误码。
 
     写文件的能力必须锁在部署给定的目录里，模型只能给一个**纯文件名**：让模型选路径等于给它
     一个任意文件写入口。所以三条判据分别对着「没配目录」「名字不纯」「上游报错」。
+    0.5.4 起上游还要求那次写入落在 ``SCRAPLING_STATE_DIR`` 下，所以本段用一个**专门**拉起
+    的 sidecar：环境变量在 scrapling 导入时求值，换目录只能换进程。
+
+    :param sidecar: 带着本次 ``SCRAPLING_STATE_DIR`` 拉起的 sidecar
+    :param state_dir: 同一枚目录，按部署参数交给每个请求
     """
     print("\n== session.state_save / state_load ==")
-    state_dir = tempfile.mkdtemp(prefix="dsh-scrapling-state-")
     opened = sidecar.call("session.open", {"sessionType": "stealth"})
     session_id = (opened.get("result") or {}).get("sessionId", "")
 
@@ -10584,7 +10650,7 @@ def _session_stub(*, broken_state: bool = False) -> type:
 
 
 def check_redis_decode_contract(redis_module: Any, storage: Any, fake: Any) -> None:
-    """值被弄坏时两条都必须翻成 RedisUnavailable，而不是把 orjson 的异常抛给调用方。
+    """值被弄坏时两条都必须翻成 RedisUnavailable，而不是把 JSONDecodeError 抛给调用方。
 
     本类的契约是「存储层故障一律翻成 RedisUnavailable」：漏了这一层，adapters 兜不住，
     一次坏值会顶成整页抓取失败。合法 JSON 也不等于验证器指纹字典（键被写成标量时
@@ -10990,6 +11056,35 @@ def run_inprocess_adapters() -> None:
             sys.executable in str(error),
             str(error),
         )
+
+    # 版本地板：导入得到但版本太低时说成「装旧了」，而不是「没装」——两者的修法不同。
+    saved_version = adapters.SCRAPLING_VERSION
+    try:
+        adapters.SCRAPLING_VERSION = "0.5.3"
+        try:
+            adapters._require(object())
+            check("_require 对低于地板的版本报 SCRAPLING_UNSUPPORTED", False, "放行")
+        except adapters.AdapterError as error:
+            check(
+                "_require 对低于地板的版本报 SCRAPLING_UNSUPPORTED",
+                error.code == "SCRAPLING_UNSUPPORTED" and adapters.MIN_SCRAPLING_TEXT in str(error),
+                f"{error.code}: {error}",
+            )
+        adapters.SCRAPLING_VERSION = "not-a-version"
+        try:
+            adapters._require(object())
+            check("_require 对读不出版本的安装同样拒绝", False, "放行")
+        except adapters.AdapterError as error:
+            check(
+                "_require 对读不出版本的安装同样拒绝",
+                error.code == "SCRAPLING_UNSUPPORTED",
+                error.code,
+            )
+        adapters.SCRAPLING_VERSION = saved_version
+        adapters._require(object())
+        check("_require 对达标的版本放行", True, "")
+    finally:
+        adapters.SCRAPLING_VERSION = saved_version
 
     for bad in ("x", True, 0, -3):
         try:
@@ -11715,11 +11810,12 @@ def run_inprocess_capabilities() -> None:
             sys.modules["patchright.sync_api"] = saved_sync_api
 
 
-def run_state_dir_recovery(tmp: str, default_session: object) -> None:
+def run_state_dir_recovery(tmp: str, default_session: object, make_session: Callable[[Path], object]) -> None:
     """state save 的目录自愈：嵌套目录自动创建，目录仍不可用时点名目录这一层。
 
     :param tmp: 本段的临时目录（sessionStateDir 的既有值）
     :param default_session: 用完要装回会话槽的默认替身（run_inprocess_sessions 的内层类）
+    :param make_session: 按状态目录造一个会真落文件的替身
     """
     import adapters
 
@@ -11727,13 +11823,19 @@ def run_state_dir_recovery(tmp: str, default_session: object) -> None:
     # 以「文件不存在」收场（下载目录 downloads/ 的既有待遇）。期望值独立写明：
     # 返回 saved=True，且落点真的是 <嵌套目录>/login.json 这个文件。
     nested_dir = Path(tmp) / "nested" / "deep"
-    nested_save = adapters.session_state_save(
-        {
-            "sessionId": "cov-stealth",
-            "name": "login",
-            "deployment": {"sessionStateDir": str(nested_dir)},
-        }
-    )
+    saved_session = adapters._SESSIONS["cov-stealth"]["session"]
+    adapters._SESSIONS["cov-stealth"]["session"] = make_session(nested_dir)
+    try:
+        with pinned_state_dir(nested_dir):
+            nested_save = adapters.session_state_save(
+                {
+                    "sessionId": "cov-stealth",
+                    "name": "login",
+                    "deployment": {"sessionStateDir": str(nested_dir)},
+                }
+            )
+    finally:
+        adapters._SESSIONS["cov-stealth"]["session"] = saved_session
     check(
         "state_save 自动创建缺失的目录",
         nested_save["saved"] is True and (nested_dir / "login.json").is_file(),
@@ -11749,9 +11851,10 @@ def run_state_dir_recovery(tmp: str, default_session: object) -> None:
 
     adapters._SESSIONS["cov-stealth"]["session"] = _MissingDirSession()
     try:
-        adapters.session_state_save(
-            {"sessionId": "cov-stealth", "name": "login", "deployment": {"sessionStateDir": tmp}}
-        )
+        with pinned_state_dir(tmp):
+            adapters.session_state_save(
+                {"sessionId": "cov-stealth", "name": "login", "deployment": {"sessionStateDir": tmp}}
+            )
         check("save 路径的 FileNotFoundError 点名目录", False, "放行")
     except adapters.AdapterError as error:
         check(
@@ -11760,6 +11863,67 @@ def run_state_dir_recovery(tmp: str, default_session: object) -> None:
             str(error),
         )
     adapters._SESSIONS["cov-stealth"]["session"] = default_session
+
+
+def _check_state_dir_mismatch(adapters: Any, session_id: str, configured: str) -> None:
+    """上游状态目录与部署目录不一致时必须直接失败。
+
+    交给上游只会按它自己的目录写，用户配的那个目录里什么都不会出现，而调用还报成功。
+
+    :param adapters: 已导入的 adapters 模块
+    :param session_id: 一个已开好、带属主线程的浏览器会话
+    :param configured: 本次当作 ``sessionStateDir`` 交给请求的目录
+    """
+    try:
+        adapters.session_state_save(
+            {"sessionId": session_id, "name": "login", "deployment": {"sessionStateDir": configured}}
+        )
+        check("状态目录与上游不一致时被拒", False, "放行")
+    except adapters.AdapterError as error:
+        check(
+            "状态目录与上游不一致时被拒",
+            error.code == "STATE_FAILED" and "does not match sessionStateDir" in str(error),
+            str(error),
+        )
+
+
+class _FetchableSession:
+    """只提供 `fetch` 的最小替身。
+
+    本段断的是**分支路由**：合法调用走通、static 专属键被拒。抓取实现不在这一层，
+    所以这里只证明「调用真的投递到了属主线程并被执行」。
+    """
+
+    def __init__(self, state_dir: str | Path = "") -> None:
+        """给一个可开关的网络记录器：下面要验「未开记录被拒 / 开了就回条目」。
+
+        :param state_dir: 模拟上游的状态目录：0.5.4 起 ``save_state`` 只收裸文件名，
+            而真实上游会把它解析到自己那个目录下。替身同样按目录解析，否则
+            「文件真的落了盘」会落到测试进程的 cwd 上。
+        """
+        self.network = type("_Rec", (), {"enabled": False})()
+        self.state_dir = Path(state_dir) if state_dir else None
+
+    def fetch(self, url: str, **params: Any) -> dict[str, Any]:
+        """本段断的是路由，抓取实现不在这层。"""
+        raise RuntimeError("reachable")
+
+    def _resolve(self, target: str) -> Path:
+        """上游语义：裸文件名落在状态目录下，绝对路径原样使用。"""
+        name = Path(target)
+        if self.state_dir is not None and name.name == str(target):
+            return self.state_dir / name.name
+        return name
+
+    def save_state(self, target: str) -> None:
+        """把落点写出来，够下面断「文件真的存在」即可。"""
+        resolved = self._resolve(target)
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        resolved.write_text("{}", encoding="utf-8")
+
+    def load_state(self, target: str) -> None:
+        """读一下被写的文件：存在性就是本段要的证据。"""
+        self._resolve(target).read_text(encoding="utf-8")
 
 
 def run_inprocess_sessions() -> None:
@@ -11790,6 +11954,12 @@ def run_inprocess_sessions() -> None:
             entry["session"].kwargs.get("record_requests") is True,
             repr(entry["session"].kwargs),
         )
+
+        # 状态目录与上游不一致时必须直接失败：交给上游只会按它自己的目录写，用户配的那个
+        # 目录里什么都不会出现，而调用还报成功。这一支用真实的上游目录判（此时还没钉）。
+        _check_state_dir_mismatch(adapters, "cov-stealth", tmp)
+        # 进程内用例换不了 scrapling 导入时定死的状态目录：把 adapters 读它的那一处钉到 tmp。
+        adapters._upstream_state_dir = lambda: Path(tmp).resolve()
 
         for bad, code in ((5, "BAD_ARGS"), ("nope", "NO_SUCH_SESSION")):
             try:
@@ -11871,33 +12041,10 @@ def run_inprocess_sessions() -> None:
         # 条目形状与 session_open 登记的那份逐键一致。
         _cov_worker = adapters._SessionWorker()
 
-        class _FetchableSession:
-            """只提供 `fetch` 的最小替身。
-
-            本段断的是**分支路由**：合法调用走通、static 专属键被拒。抓取实现不在这一层，
-            所以这里只证明「调用真的投递到了属主线程并被执行」。
-            """
-
-            def __init__(self) -> None:
-                """给一个可开关的网络记录器：下面要验「未开记录被拒 / 开了就回条目」。"""
-                self.network = type("_Rec", (), {"enabled": False})()
-
-            def fetch(self, url: str, **params: Any) -> dict[str, Any]:
-                """本段断的是路由，抓取实现不在这层。"""
-                raise RuntimeError("reachable")
-
-            def save_state(self, target: str) -> None:
-                """把落点写出来，够下面断「文件真的存在」即可。"""
-                Path(target).write_text("{}", encoding="utf-8")
-
-            def load_state(self, target: str) -> None:
-                """读一下被写的文件：存在性就是本段要的证据。"""
-                Path(target).read_text(encoding="utf-8")
-
         adapters._SESSIONS["cov-stealth"] = {
             "sessionId": "cov-stealth",
             "type": "stealth",
-            "session": _FetchableSession(),
+            "session": _FetchableSession(tmp),
             "closer": object(),
             "lock": threading.Lock(),
             "worker": _cov_worker,
@@ -12058,7 +12205,7 @@ def run_inprocess_sessions() -> None:
         )
         check("session_state_load 的 saved 为假", load["saved"] is False, repr(load))
 
-        run_state_dir_recovery(tmp, _FetchableSession())
+        run_state_dir_recovery(tmp, _FetchableSession(tmp), _FetchableSession)
         try:
             adapters._session_state(
                 {"sessionId": "cov-static", "name": "x", "deployment": {"sessionStateDir": tmp}}, saving=True
@@ -12934,7 +13081,13 @@ def main() -> int:
             run_session_actions(sidecar, base)
             run_screenshot(sidecar, base)
             run_session_network(sidecar, base)
-            run_session_state(sidecar)
+            state_dir = tempfile.mkdtemp(prefix="dsh-scrapling-state-")
+            state_sidecar = Sidecar(extra_env={"SCRAPLING_STATE_DIR": state_dir})
+            try:
+                run_session_state(state_sidecar, state_dir)
+            finally:
+                state_sidecar.close()
+                shutil.rmtree(state_dir, ignore_errors=True)
         else:
             print(
                 "  SKIP  capture / network filters / session.network / session.state_*（capabilities.browser = false）"

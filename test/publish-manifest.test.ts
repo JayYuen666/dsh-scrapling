@@ -752,7 +752,7 @@ describe("构建产物可载入", () => {
       browser: true,
       remote: true,
       documents: true,
-      version: "0.5.2",
+      version: "0.5.4",
     };
 
     // 手写的只有这一处锚点：登记表换了数量，它要响，让人去核对 README 与设置卡文案。

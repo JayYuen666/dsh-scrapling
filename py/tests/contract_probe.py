@@ -50,6 +50,13 @@ PY_DIR = Path(__file__).resolve().parent.parent
 if str(PY_DIR) not in sys.path:
     sys.path.insert(0, str(PY_DIR))
 
+# 会话状态工具的位置目录。**不能写字面量 /tmp 路径**：那是 bandit 的 B108（硬编码临时目录），
+# 而这条门禁只收 medium 及以上。用真的临时目录既躲开它，也比一个固定路径更不容易互相踩。
+STATE_DIR = str(Path(tempfile.gettempdir()) / "scrapling-probe-state")
+# 0.5.4 起 save_state / load_state 只认状态目录下的裸文件名，而那个目录在 scrapling 导入时
+# 求值一次 —— 必须赶在 import adapters（会连带导入 scrapling）之前设好。
+os.environ["SCRAPLING_STATE_DIR"] = STATE_DIR
+
 import adapters  # noqa: E402
 import redact  # noqa: E402
 from scrapling.engines._browsers import _types as engine_types  # noqa: E402
@@ -61,10 +68,6 @@ URL = "http://contract.test/page"
 
 # 记录下来的每个调用点：site -> 该点发出的 kwargs 列表。
 CALLS: list[dict[str, Any]] = []
-
-# 会话状态工具的位置目录。**不能写字面量 /tmp 路径**：那是 bandit 的 B108（硬编码临时目录），
-# 而这条门禁只收 medium 及以上。用真的临时目录既躲开它，也比一个固定路径更不容易互相踩。
-STATE_DIR = str(Path(tempfile.gettempdir()) / "scrapling-probe-state")
 
 # 探针全程**假定部署配了代理**：那条路径才是问题所在 —— WebRTC 防泄露在走代理时才被强制
 # 打开，而本仓的判据必须是「会话真正拿到的那份代理」，不是模型入参。不点亮这一档，

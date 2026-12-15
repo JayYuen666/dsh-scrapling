@@ -623,7 +623,7 @@ export async function runProbe(options: ProbeOptions = {}): Promise<ProbeReport>
   if (!existsSync(python)) {
     throw new Error(
       `缺少探针解释器：${python} 不存在。\n` +
-        '先建好环境：pip install "scrapling[rag]>=0.5,<0.6"（CI 上由 publish.yml 那一步代劳）。',
+        '先建好环境：pip install "scrapling[rag]>=0.5.4,<0.6"（CI 上由 publish.yml 那一步代劳）。',
     );
   }
   if (!existsSync(probe)) {

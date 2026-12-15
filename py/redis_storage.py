@@ -2,7 +2,10 @@
 
 上游只发 SQLite 一种具体实现，但把扩展点留成了 ``StorageSystemMixin`` 子类；
 它的文档里 Redis 就是这一档的示例。这里按同一个契约实现：键按
-``<prefix>:<注册域>:<sha256(identifier)>`` 落，值是该元素指纹的 orjson 串。
+``<prefix>:<注册域>:<sha256(identifier)>`` 落，值是该元素指纹的 JSON 串。
+
+编解码用标准库 ``json``：Scrapling 0.5.4 因 orjson 存在未修复的严重漏洞而把它从
+运行期移除（官方 changelog 的 0.5.4 条目），这里不再为了存一份指纹把它装回来。
 
 两个约束来自上游 ``Selector`` 的装配代码：类必须用 ``lru_cache`` 包一层
 （它检查 ``__wrapped__``），且构造参数必须全从 ``storage_args`` 来。因此这里的
@@ -230,10 +233,11 @@ class RedisStorageSystem(StorageSystemMixin):
         return f"{self.prefix}:{bucket}:{digest}"
 
     def save(self, element: Any, identifier: str) -> None:
-        from orjson import dumps
+        from json import dumps
+
         from scrapling.core.utils import _StorageTools  # type: ignore[attr-defined]  # 上游私有工具，契约由测试钉住
 
-        payload = dumps(_StorageTools.element_to_dict(element)).decode("utf-8")
+        payload = dumps(_StorageTools.element_to_dict(element), ensure_ascii=False, separators=(",", ":"))
         # 不加锁：redis-py 的客户端与连接池本身线程安全，单条 SET 也没有可被撕开的中间态；
         # 存储层的锁只会把最多 timeout_seconds 的 socket 阻塞复制到其它线程上。
         try:
@@ -244,7 +248,7 @@ class RedisStorageSystem(StorageSystemMixin):
             ) from error
 
     def retrieve(self, identifier: str) -> Optional[dict[str, Any]]:
-        from orjson import loads
+        from json import loads
 
         try:
             raw = self._client.get(self._key(identifier))
@@ -255,7 +259,7 @@ class RedisStorageSystem(StorageSystemMixin):
         if raw is None:
             return None
         # 解码也归到「存储层故障一律翻成 RedisUnavailable」这条契约里：值被别的写入方覆盖成
-        # 非法 JSON 时，orjson 的 JSONDecodeError 原样抛给调用方，就成了本类唯一一处不走
+        # 非法 JSON 时，JSONDecodeError 原样抛给调用方，就成了本类唯一一处不走
         # RedisUnavailable 的失败。同理，合法 JSON 不等于验证器指纹字典（键被写成标量时
         # loads 照样成功），形状不对也要在这里拦下来，别把 int/str 当成指纹交给上游。
         try:

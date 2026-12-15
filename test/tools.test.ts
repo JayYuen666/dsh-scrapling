@@ -506,8 +506,8 @@ describe("每个工具都声明调用态卡片（不留默认卡片）", () => {
     expect(built.map((tool) => tool.name).toSorted()).toStrictEqual([...KINDS.keys()].toSorted());
   });
 
-  it("纯出站工具登记为 independent，读本机路径的六枚仍按本地环境裁决", () => {
-    // 期望表独立写死：A 组只按 URL / 参数出站，远端环境会话里也应当可用；B 组读写
+  it("纯出站工具登记为 independent，读本机路径的六枚仍按本地宿主裁决", () => {
+    // 期望表独立写死：A 组只按 URL / 参数出站，远端宿主会话里也应当可用；B 组读写
     // 宿主本机 cwd 相对路径或会话状态目录，声明成 independent 会把远端会话导向错误的机器。
     const INDEPENDENT = new Set([
       "scrapling_fetch",
@@ -557,7 +557,7 @@ describe("每个工具都声明调用态卡片（不留默认卡片）", () => {
     for (const tool of built) {
       const expected = INDEPENDENT.has(tool.name) ? "independent" : undefined;
 
-      expect(tool.environment, `${tool.name} 的 environment`).toBe(expected);
+      expect(tool.host, `${tool.name} 的 host`).toBe(expected);
     }
     // 反向钉子：A/B 两组必须覆盖全部 15 枚，漏一枚就说明新增工具没做环境裁决。
 

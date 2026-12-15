@@ -935,18 +935,18 @@ function fetchPresentation(
  * @param deps - 依赖
  * @returns 工具定义
  */
-/** 只按 URL / 参数出站、不读调用方机器上的文件与 cwd 的工具：登记为与执行环境无关，
- *  远端环境会话里也能直接调用（alpha.4 的 `ToolEnvironmentMode`）。B 组的 session_open /
+/** 只按 URL / 参数出站、不读调用方机器上的文件与 cwd 的工具：登记为与执行宿主无关，
+ *  远端执行宿主的会话里也能直接调用（rc.2 的 `ToolHostMode`；alpha.4 把它叫 `environment`）。B 组的 session_open /
  *  close / list / state_save / state_load / crawl 仍省略该字段——它们读写宿主本机
  *  cwd 相对路径或会话状态目录，声明成 independent 等于让远端会话拿到错误的机器。 */
-const ENVIRONMENT_INDEPENDENT = "independent" as const;
+const HOST_INDEPENDENT = "independent" as const;
 
 export function createFetchTool(deps: ToolDeps): ToolDefinition {
   const { sidecar, settings } = deps;
   const messages = messagesOf(deps);
   return defineTool({
     name: "scrapling_fetch",
-    environment: ENVIRONMENT_INDEPENDENT,
+    host: HOST_INDEPENDENT,
     description: messages.fetchToolDescription,
     parameters: {
       url: { type: "string", required: true, description: messages.fetchUrlDescription },
@@ -1079,7 +1079,7 @@ export function createExtractTool(deps: ToolDeps): ToolDefinition {
   const messages = messagesOf(deps);
   return defineTool({
     name: "scrapling_extract",
-    environment: ENVIRONMENT_INDEPENDENT,
+    host: HOST_INDEPENDENT,
     description: messages.extractToolDescription,
     parameters: extractParameters(messages),
     output: {
@@ -1333,7 +1333,7 @@ export function createLocateTool(deps: ToolDeps): ToolDefinition {
   const messages = messagesOf(deps);
   return defineTool({
     name: "scrapling_locate",
-    environment: ENVIRONMENT_INDEPENDENT,
+    host: HOST_INDEPENDENT,
     description: messages.locateToolDescription,
     parameters: locateParameters(messages),
     output: {
@@ -1409,7 +1409,7 @@ export function createLinksTool(deps: ToolDeps): ToolDefinition {
   const messages = messagesOf(deps);
   return defineTool({
     name: "scrapling_links",
-    environment: ENVIRONMENT_INDEPENDENT,
+    host: HOST_INDEPENDENT,
     description: messages.linksToolDescription,
     parameters: linksParameters(messages),
     output: {
@@ -1825,7 +1825,7 @@ function createBrowserTool(deps: ToolDeps, options: BrowserToolOptions): ToolDef
   const messages = messagesOf(deps);
   return defineTool({
     name: options.name,
-    environment: ENVIRONMENT_INDEPENDENT,
+    host: HOST_INDEPENDENT,
     description: options.description,
     parameters: {
       ...browserParamsText(messages),
@@ -1972,7 +1972,7 @@ export function createAnswerTool(deps: ToolDeps): ToolDefinition {
   const messages = messagesOf(deps);
   return defineTool({
     name: "scrapling_answer",
-    environment: ENVIRONMENT_INDEPENDENT,
+    host: HOST_INDEPENDENT,
     description: messages.answerToolDescription,
     parameters: {
       url: { type: "string", required: true, description: messages.urlDescription },
@@ -2232,7 +2232,7 @@ export function createSessionFetchTool(deps: ToolDeps): ToolDefinition {
   const messages = messagesOf(deps);
   return defineTool({
     name: "scrapling_session_fetch",
-    environment: ENVIRONMENT_INDEPENDENT,
+    host: HOST_INDEPENDENT,
     description: messages.sessionFetchToolDescription,
     parameters: {
       sessionId: { type: "string", required: true, description: messages.sessionIdDescription },
@@ -2360,7 +2360,7 @@ export function createSessionNetworkTool(deps: ToolDeps): ToolDefinition {
   const messages = messagesOf(deps);
   return defineTool({
     name: "scrapling_session_network",
-    environment: ENVIRONMENT_INDEPENDENT,
+    host: HOST_INDEPENDENT,
     description: messages.sessionNetworkToolDescription,
     parameters: {
       sessionId: { type: "string", required: true, description: messages.sessionIdDescription },

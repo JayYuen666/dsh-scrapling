@@ -7,7 +7,10 @@
 #
 # 目标平台是安装器唯一支持的 macOS arm64，所以这里不生成 universal 闭包。
 # pypdf 是可选 documents 能力包，单独钉在 py/documents-requirements.txt。
-scrapling[rag]==0.5.2
+#
+# 不引入 orjson：Scrapling 0.5.4 因其未修复的严重漏洞把它从运行期移除，本包的 Redis
+# 指纹串编解码已改用标准库 json（见 py/redis_storage.py）。
+scrapling[rag]==0.5.4
 mcp==2.3.0
 redis==8.2.0
 certifi==2026.11.20

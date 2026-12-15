@@ -12,7 +12,7 @@
   <a href="https://github.com/JayYuen666/dsh-scrapling/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/JayYuen666/dsh-scrapling/ci.yml?branch=main&style=flat-square&label=ci" alt="ci" /></a>
   <img src="https://img.shields.io/badge/license-MIT-4c1?style=flat-square" alt="MIT" />
   <img src="https://img.shields.io/badge/node-%3E%3D24.22.3-4c1?style=flat-square&logo=nodedotjs&logoColor=white" alt="node" />
-  <img src="https://img.shields.io/badge/dsh-%5E0.2.3--alpha.4-658EFF?style=flat-square" alt="dsh" />
+  <img src="https://img.shields.io/badge/dsh-%5E0.3.0--rc.2-658EFF?style=flat-square" alt="dsh" />
   <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/powered_by_dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white" alt="powered by dsh" /></a>
 </p>
 
@@ -54,23 +54,23 @@ dsh plugin --profile web add @jayyuen66/dsh-scrapling
 卸载用 `dsh plugin --profile web remove @jayyuen66/dsh-scrapling`。包在公共 npm registry 上，安装不需要凭据，也不需要 scoped-registry 配置。
 
 - **需要 Node.js `>=24.22.3`。** 这条声明的是本包统一的发布下限，不是 Node 22.18 的类型剥离线；宿主能否启动仍由宿主自己的 `engines.node` 决定。
-- **需要宿主 `dsh` 在 `0.2.3-alpha.4` 这条线上。** 宿主真正读的是 `engines.dsh`（`^0.2.3-alpha.4`），且它单独决定；更新版本线的宿主会被拒，需要显式风险授权 `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`。支持窗口是滚动的，这一句里的版本号不是长期承诺。
+- **需要宿主 `dsh` 在 `0.3.0-rc.2` 这条线上。** 宿主真正读的是 `engines.dsh`（`^0.3.0-rc.2`），且它单独决定；窗口外的宿主会被拒，需要显式风险授权 `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`。支持窗口是滚动的，这一句里的版本号不是长期承诺。
 - **需要 Python 3.14+ 且装了 Scrapling**——由 `pythonBin` 指定，或按固定链找到（macOS arm64 的托管 venv → 源码检出的仓内 `_env/.venv` → `PATH` 上的 `python3`/`python`）。选中的是哪一支，装载时会打进日志；缺 Scrapling 时报错里带着可照抄的安装行：
 
 ```sh
-pip install "scrapling[rag]>=0.5,<0.6"
+pip install "scrapling[rag]>=0.5.4,<0.6"
 python -m patchright install chromium
 ```
 
 - **为什么是 `rag` 不是 `fetchers`：** `rag` 是 `fetchers` 加 `markdownify`，而默认抽取形态就是 `markdown`——只装 `fetchers` 时第一次抓取会在 Markdown 转换处抛 `ModuleNotFoundError`。
-- **版本范围：** 对照 Scrapling **0.5.2** 开发并验证，途经的接口不是稳定 API 面（`Selector`、`Spider`、`SessionManager` 与转换器的去噪辅助）。上界钉在 `0.6` 以下。
+- **版本范围：** 对照 Scrapling **0.5.4** 开发并验证，途经的接口不是稳定 API 面（`Selector`、`Spider`、`SessionManager` 与转换器的去噪辅助）。上界钉在 `0.6` 以下。
 - **不用安装器，浏览器引擎就归你管。** 可选 CLI 能装好 macOS arm64 的经验证组合；插件装载时什么都不下载。没有浏览器时它只是不注册依赖浏览器的工具。
 - **`dependencies` 下没有任何 `@deepseek-ai/*`。** 消费 profile 以 `nodeLinker: hoisted` 加 `autoInstallPeers: false` 安装，宿主包在那里会物化成真正的第二份副本，模块级状态与运行中的宿主分家。产物运行期要用的宿主包一律是必需 peer 并保持外部化；`test/publish-manifest.test.ts` 断言没有宿主包正文被打进产物。
 - **产物是 ESM-only 且不入库**——`prepack` 重建，发出去的字节永远是当前源码的产物。
 
 ### shared 的版本下限
 
-本包声明 `^0.3.4`。profile 用 pnpm `overrides` 钉得更低时，会装到一份缺少运行期所导入名字的副本，宿主启动时报 `N entries did not activate` 加 `does not provide an export named ...`——装得上、永不加载，而单仓 CI 看不见这一类。
+本包声明 `^0.3.5`。profile 用 pnpm `overrides` 钉得更低时，会装到一份缺少运行期所导入名字的副本，宿主启动时报 `N entries did not activate` 加 `does not provide an export named ...`——装得上、永不加载，而单仓 CI 看不见这一类。
 
 bundle 顺序也会决定这件事：多个 bundle 插入同名 `dsh-plugin-shared` 行时，由 `dsh.profile.bundles` 里最靠前且声明该依赖的 bundle 决定加载哪份。请让最终拿到的那份不低于本包声明的版本；混装新旧插件时先统一升级。本版起的客户端样式表（`meta.stylesheets`）、`ProgressBar` 与保存回路的 `useInvalidFields.clear({ guard })` 需要 `0.3.4` 或更晚，`scripts/gates.mjs` 用的 `./tool/gates` 也不在 `0.3.3` 里。
 
@@ -84,7 +84,7 @@ dsh-scrapling setup --feature browser --apply
 dsh-scrapling setup --status
 ```
 
-- `core` 装托管 Python 3.14.10、Scrapling 0.5.2 与钉版 wheel；`browser` 加完整 Chromium 构建。`search`、`media`、`documents`、`mcp` 与 `adaptive-redis` 都长在 `core` 的 venv 上：`documents` 加钉版 pypdf 7.2.0，`mcp` 带 `official-mcp` 模式要用的官方 `scrapling-mcp`，`adaptive-redis` 带 `redis` 客户端。设置卡把每个包报成 `ready` / `missing` / `corrupt` / `installing`，并能以后台作业发起同样的安装 / 修复 / 取消。
+- `core` 装托管 Python 3.14.10、Scrapling 0.5.4 与钉版 wheel；`browser` 加完整 Chromium 构建。`search`、`media`、`documents`、`mcp` 与 `adaptive-redis` 都长在 `core` 的 venv 上：`documents` 加钉版 pypdf 7.2.0，`mcp` 带 `official-mcp` 模式要用的官方 `scrapling-mcp`，`adaptive-redis` 带 `redis` 客户端。设置卡把每个包报成 `ready` / `missing` / `corrupt` / `installing`，并能以后台作业发起同样的安装 / 修复 / 取消。
 - `--feature` 默认是干跑；`--apply` 才落笔。`--repair` 原地重装、不动用户数据；`--uninstall <pack> [--purge]` 移除运行时文件。
 - **从旧版插件升级后先修复 `core` 包**（`dsh-scrapling setup --feature core --repair --apply`）：已有 venv 会保留建它时的 Scrapling 版本，而包状态只检查解释器在不在。
 - `--offline <dir>` 全程离线安装（Python 归档 + 带哈希钉版的 `wheels/` 目录）；缺资产报 `INSTALL_OFFLINE_ASSETS`，不会悄悄上线。`setup --status --profile <dir>` 读该 profile 的 `pythonBin` / `dataDir` 并按那个目录报包状态。
@@ -200,10 +200,10 @@ dsh-scrapling setup --status
 
 - **`mcp` 模式**的 server 跑在插件自己的宿主进程里、调同一个 sidecar——URL 闸门、会话、作业与 adaptive 存储与原生工具同一套。端点 `http://127.0.0.1:<mcpPort>/mcp`（默认 `39217`），只绑回环；声明体积超 1 MiB 得 `413`，其余路径 `404`。鉴权：设 `DSH_SCRAPLING_MCP_TOKEN` 后每个请求必须带 `Authorization: Bearer <token>`；token 只从环境读。工具就是原生注册的那批 `ToolDefinition`；`scrapling_answer` 不外供（外部客户端没有会话模型），`search` 工具只存在于这个面上。MCP 裸名去掉 `scrapling_` 前缀（`mcp__scrapling__fetch`，依此类推）。
 - **宿主有 `mcpManager` 时**（`web-app` 与 `sdk-app` 组合包挂载）插件装载即注册 server：不需要装 `dsh-mcp-client`、也不需要 profile 条目。升级后仍留着手工条目的，改用动态注册时要把它删掉——否则 manager 拒收重名的 server。
-- **手工接入（CLI/headless）** 需要 `@deepseek-ai/dsh-mcp-client` 钉与宿主逐字同版的构建（默认 `0.2.3-alpha.4`；被豁免的旧宿主用 `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1`，`next` 跟 beta 线）：
+- **手工接入（CLI/headless）** 需要 `@deepseek-ai/dsh-mcp-client` 钉与宿主逐字同版的构建（默认 `0.3.0-rc.2`；被豁免的旧宿主用 `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1`，`next` 跟 beta 线）：
 
 ```bash
-dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.2.3-alpha.4
+dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.3.0-rc.2
 ```
 
 ```yaml
@@ -242,7 +242,7 @@ dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.2.3-alpha.4
 | `mcpToolLoading` | `eager` | `eager` 直接注册 MCP 工具；`on-demand` 经 `mcp__scrapling__load_tools` 按需加载。改完要重启 |
 | `requestTimeoutSeconds` / `maxUrlLength` | `120` / `2048` | Python 侧单次请求上限；URL 长度上限与内置 fetch 对齐 |
 | `allowWriteMethods` | `false` | 模型能不能改远端状态——见[安全](#安全) |
-| `browserExecutablePath` / `browserInitScript` | `""` | 强能力：把一个文件交给 Chromium 执行，或向每个页面注入一段 JS。浏览器路径以 `SCRAPLING_EXECUTABLE_PATH` 交付（Scrapling 0.5.2 只从环境变量读它）；留空表示不写这个变量。只从部署配置来，模型入参到不了 |
+| `browserExecutablePath` / `browserInitScript` | `""` | 强能力：把一个文件交给 Chromium 执行，或向每个页面注入一段 JS。浏览器路径以 `SCRAPLING_EXECUTABLE_PATH` 交付（Scrapling 0.5.2 起只从环境变量读它）；留空表示不写这个变量。只从部署配置来，模型入参到不了 |
 | `browserCdpUrl` | `""` | `sessionType=remote` 的 CDP 端点；收 ws/wss/http/https。留空隐藏远程会话 |
 | `browserRemoteReuseLogin` | `false` | remote 会话复用远端浏览器已有的默认 context（登录态、cookie、已开标签页），而不是新建隔离 context。部署级强能力：模型工具会继承那台浏览器当前的登录身份 |
 | `browserRealChrome` / `browserDnsOverHttps` | `false` | 改用本机 Google Chrome；浏览器 DNS 走 DoH（配代理时防 DNS 泄露） |

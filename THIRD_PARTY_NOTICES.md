@@ -111,7 +111,7 @@ THE SOFTWARE.
 - 上游项目：`Scrapling`
 - 上游仓库：https://github.com/D4Vinci/Scrapling
 - 上游许可：BSD 3-Clause，Copyright (c) 2024 Karim Shoair
-- 验证版本：0.5.2
+- 验证版本：0.5.4
 
 本包**使用**而非**包含**以下接口：
 
@@ -129,12 +129,13 @@ THE SOFTWARE.
 
 | 依赖 | 版本 | 许可 | 引入方 |
 | --- | --- | --- | --- |
-| `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.3.4） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
-| `scrapling` | 0.5.2 | BSD-3-Clause | Python sidecar |
+| `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.3.5） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
+| `scrapling` | 0.5.4 | BSD-3-Clause | Python sidecar |
 | `pypdf` | 7.2.0 | BSD-3-Clause | 可选 `documents` 能力包的 PDF 文本读取 |
 | `browserforge` | 1.2.4 | MIT | Scrapling 静态抓取的浏览器头生成 |
-| `apify-fingerprint-datapoints` | 0.16.0 | Apache-2.0 | browserforge 的指纹数据 |
-| `playwright` | 1.65.2 | Apache-2.0（Microsoft） | 网络守卫 |
+| `apify-fingerprint-datapoints` | 0.17.0 | Apache-2.0 | browserforge 的指纹数据 |
+| `playwright` | 1.66.0 | Apache-2.0（Microsoft） | 网络守卫 |
+| `playwright-blocker` | 1.2.0 | BSD-3-Clause | Scrapling 浏览器引擎的请求拦截（广告与私网判定） |
 | `patchright` | 1.64.4 | Apache-2.0（Microsoft，patch 由 Kaliiiiiiiiii-Vinyzu 提供） | 浏览器渲染与网络守卫 |
 | `@modelcontextprotocol/sdk` | 1.32.2 | MIT | `lib/mcp-server.ts` 的 MCP server 实现 |
 | `ipaddr.js` | 2.5.0 | MIT | Host 侧 URL 策略的地址分类；CLI 单文件产物也内联了它 |
@@ -169,14 +170,14 @@ THE SOFTWARE.
 
 | 包 | 声明范围 |
 | --- | --- |
-| `@deepseek-ai/dsh` | ^0.2.3-alpha.4 |
-| `@deepseek-ai/dsh-error` | ^0.2.3-alpha.4 |
-| `@deepseek-ai/dsh-llm` | ^0.2.3-alpha.4 |
-| `@deepseek-ai/dsh-output-retention` | ^0.2.3-alpha.4 |
-| `@deepseek-ai/dsh-tools` | ^0.2.3-alpha.4 |
-| `@deepseek-ai/dsh-typert-protocol` | ^0.2.3-alpha.4 |
-| `@deepseek-ai/dsh-web` | ^0.2.3-alpha.4 |
-| `@deepseek-ai/schemastery` | ^3.20.0-alpha.3 |
+| `@deepseek-ai/dsh` | ^0.3.0-rc.2 |
+| `@deepseek-ai/dsh-error` | ^0.3.0-rc.2 |
+| `@deepseek-ai/dsh-llm` | ^0.3.0-rc.2 |
+| `@deepseek-ai/dsh-output-retention` | ^0.3.0-rc.2 |
+| `@deepseek-ai/dsh-tools` | ^0.3.0-rc.2 |
+| `@deepseek-ai/dsh-typert-protocol` | ^0.3.0-rc.2 |
+| `@deepseek-ai/dsh-web` | ^0.3.0-rc.2 |
+| `@deepseek-ai/schemastery` | ^3.20.0 |
 | `react` | ^19.3.1 |
 | `react-dom` | ^19.3.1 |
 

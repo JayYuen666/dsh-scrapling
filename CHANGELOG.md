@@ -6,6 +6,79 @@
 标准六类之外的小节（本仓的 `Boundaries` 收各版本的验证范围与能力边界，即哪些平台/档位真跑过、
 哪些只到本地夹具为止）。
 
+## 0.3.0
+
+### rc.2 宿主适配与 Scrapling 0.5.4
+
+本版跟随 dsh `0.3.0-rc.2` 宿主线，并把 Python 运行期抬到 Scrapling `0.5.4`。两件事都带
+破坏面：宿主窗口不再覆盖 `0.2.3` 及更早，登录态存取的落点规则与 `googleSearch` 的默认值
+也变了。
+
+### Changed
+
+- **宿主窗口抬到 `^0.3.0-rc.2`。** `engines.dsh`、`@deepseek-ai/dsh*` peer 与 devDependencies、
+  `@deepseek-ai/cordis` / `schemastery` 的开发钉版随 rc.2 一起抬；`0.2.3-alpha.4` 及更早的
+  宿主会拒绝装载，出路是宿主侧的 `dsh plugin allow-version` 逐版豁免。
+- **纯出站工具改按执行宿主登记。** 0.3.0 把工具定义里的 `environment` 改名为 `host`
+  （`ToolHostMode` / `HOST_UNSUPPORTED`），本包 9 枚只按 URL 与参数出站的工具
+  （`fetch` / `extract` / `locate` / `links` / `render` / `capture_xhr` / `answer` /
+  `session_fetch` / `session_network`）跟着写 `host: "independent"`；不跟着改名的话，
+  远端执行宿主的会话调用它们会被 `HOST_UNSUPPORTED` 挡下。
+- **Python 运行期抬到 Scrapling 0.5.4。** `py/runtime-requirements.in` 与哈希闭包重编：
+  `scrapling[rag]==0.5.4`、`curl-cffi` 0.17.1、`playwright` 1.66.0、新增
+  `playwright-blocker` 1.2.0。0.5.4 的浏览器引擎在导入期就要 `playwright_blocker`，
+  它已进 `py/bridge.py` 的可选依赖表，缺包会报成安装问题而不是内部异常。
+- **去掉 `orjson`，Redis 指纹串改用标准库 `json`。** 0.5.4 的官方 changelog 说明它因
+  未修复的严重漏洞被上游移除，而 PyPI 上 3.13.0 仍是当时最新版（发布于漏洞披露之前），
+  所以本包不再为存一份指纹把它装回来：`py/redis_storage.py` 的编解码改成标准库 `json`，
+  运行期闭包里不再有 `orjson`。
+- **Scrapling 地板抬到 0.5.4。** `adapters` 在首次调用时比对安装版本，低于 0.5.4 或读不出
+  版本一律回 `SCRAPLING_UNSUPPORTED` 并点名升级命令；不再保留 0.5.0–0.5.3 的第二条路径。
+- **登录态存取改按上游的状态目录约定。** 0.5.4 的 `save_state` / `load_state` 只接受状态
+  目录（`SCRAPLING_STATE_DIR`）下的裸文件名且后缀必须是 `.json`。Host 拉起 sidecar 时把
+  `sessionStateDir` 写进这枚环境变量（空值不写），Python 侧改为传文件名、临时文件与原子
+  替换仍按绝对路径做；两处目录不一致时直接回 `STATE_FAILED` 并点名重启宿主，不静默写到
+  别处。改 `sessionStateDir` 需要重启宿主。
+- **`loadDom` / `googleSearch` 的默认值由本包钉住。** 0.5.4 把上游默认从 `true` 翻成
+  `false`；本包在 fetch 层恒发 `load_dom`（默认 `true`）与 `google_search`（默认
+  `false`），使同一份参数在 0.5.x 各补丁版上行为一致。`googleSearch` 的实际默认值因此从
+  `true` 变成 `false`，模型侧说明同步改写。
+- **`SCRAPLING_INTERNAL_REQUESTS` 保持上游默认。** 0.5.3 起的私网拦截由上游再加一道，
+  而本包的守卫已经按 `allowedHosts` 判过；把它设成 `0` 会让被放行的内网目标在浏览器
+  路径上全部失败，所以不设，判定仍由 `py/guard.py` 独揽。
+- **文档与产物同步 0.5.4。** README（双语）、`THIRD_PARTY_NOTICES`、两张 runtime-packs
+  配图与 CLI/安装器测试夹具里的版本号一起改；`py/adapters.py` 里描述广告拦截的注释改写为
+  0.5.4 的 `playwright_blocker.inject`（命中 `abort`、未命中 `fallback`，与守卫的
+  `fallback` 叠加）。
+- **安装提示与 README 的版本下限对齐现量。** `warnScraplingMissing` 与契约探针的安装命令
+  从 `scrapling[rag]>=0.5` 改为 `>=0.5.4`（与 README、`adapters` 的运行时地板同一口径）；
+  两份 README 的 shared 下限从 `^0.3.4` 改为 `^0.3.5`（catalog 现量）。
+- **仓库锁文件按 rc.2 与 shared 0.3.5 重算。** `pnpm-lock.yaml` 的 `catalogs` 与
+  `overrides` 仍停在 `0.3.4` / `0.2.3-alpha.4`，冻结安装会报
+  `ERR_PNPM_LOCKFILE_CONFIG_MISMATCH`；已用 `pnpm install --lockfile-only` 重算，
+  `--frozen-lockfile` 复验通过。
+
+### Fixed
+
+- **状态目录不一致不再写成「文件不存在」。** 旧实现把绝对路径交给上游，0.5.4 会以
+  `ValueError` 拒掉；现在先在落点判定这一层点名目录分叉，错误码仍是 `STATE_FAILED`，
+  文案能分清「目录没对齐」「目录不可用」「文件还没存过」。
+
+### Tests
+
+- Python 侧：状态存取的取消/备份/覆盖/自动建目录各挡都换成「替身按状态目录解析裸文件名」，
+  并新增「目录与上游不一致时被拒」与「版本低于地板时 `SCRAPLING_UNSUPPORTED`」两条；
+  `session.state_*` 的端到端段改为用带着本次 `SCRAPLING_STATE_DIR` 单独拉起的 sidecar。
+- TypeScript 侧：契约探针的 `session.fetch.stealth` 发出键数由 9 改为 11（两枚默认键恒发），
+  其余站点仍按下限判；`sidecarEnvOf` 增两条状态目录用例。
+
+### Boundaries
+
+- Scrapling 0.5.4 的真实浏览器路径只在 macOS arm64 本机跑过；Windows / Linux 仍由 CI 的
+  Python 腿覆盖到导入与静态抓取，浏览器二进制不在 CI 里安装。
+- 上游 0.5.4 的私网拦截（`SCRAPLING_INTERNAL_REQUESTS=0`）未启用，因此「上游拦不拦得住
+  重定向后的私网目标」不在本包的验证面内；本包的守卫逐跳复核，不依赖它。
+
 ## 0.2.3
 
 ### alpha.4 宿主适配

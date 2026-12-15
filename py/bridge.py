@@ -344,6 +344,7 @@ OPTIONAL_DEPENDENCIES = frozenset(
     {
         "markdownify",
         "playwright",
+        "playwright_blocker",
         "patchright",
         "curl_cffi",
         "browserforge",
@@ -433,7 +434,7 @@ def _handle_request(frame: dict[str, Any]) -> dict[str, Any]:
                 request_id,
                 "DEPENDENCY_MISSING",
                 f"缺少可选依赖 {missing}，这次调用无法执行。本插件的默认 extractionType 是 "
-                f'markdown，需要 scrapling 的 rag extra：pip install "scrapling[rag]>=0.5,<0.6"',
+                f'markdown，需要 scrapling 的 rag extra：pip install "scrapling[rag]>=0.5.4,<0.6"',
             )
         except Exception as error:  # noqa: BLE001 —— 任何异常都要变成一帧错误，不能让线程死掉
             detail = redact_urls_in_text(f"{type(error).__name__}: {error}")
