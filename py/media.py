@@ -408,11 +408,16 @@ def _download_via_stream(  # noqa: C901 —— 逐跳重定向/取消/错误映�
                 "allow_redirects": False,
                 "stream": True,
             }
-            hop_proxies = guard.proxies_for(current_url)
-            if hop_proxies is not None:
-                # 显式 {"all": ""} 也在这里传：它表示「这个 URL 直连」，必须压掉
-                # 上一跳可能留在会话/环境里的代理设置。
-                request_kwargs["proxies"] = hop_proxies
+            rotated = guard.next_rotating_proxy(current_url)
+            if rotated is not None:
+                # 轮换模式：curl_cffi 会话不认 proxy_rotator，这里按跳现取一个代理。
+                request_kwargs["proxies"] = {"all": rotated}
+            else:
+                hop_proxies = guard.proxies_for(current_url)
+                if hop_proxies is not None:
+                    # 显式 {"all": ""} 也在这里传：它表示「这个 URL 直连」，必须压掉
+                    # 上一跳可能留在会话/环境里的代理设置。
+                    request_kwargs["proxies"] = hop_proxies
             if current_headers is not None:
                 request_kwargs["headers"] = current_headers
             if current_cookies is not None:
@@ -837,9 +842,13 @@ def _download_via_browser(
         # additional_args 覆盖上游默认值；context.route 仍作为主动出网的第二道。
         "additional_args": {"service_workers": "block"},
     }
-    proxy = guard.browser_proxy(url)
-    if proxy is not None:
-        browser_params["proxy"] = proxy
+    rotator = guard.browser_proxy_rotator_for(url)
+    if rotator is not None:
+        browser_params["proxy_rotator"] = rotator
+    else:
+        proxy = guard.browser_proxy(url)
+        if proxy is not None:
+            browser_params["proxy"] = proxy
     try:
         response = StealthyFetcher.fetch(url, **browser_params)
     except Exception as error:
@@ -934,6 +943,8 @@ def _download_via_browser_attachment(
         # 与一次性 fetch 同一条：Scrapling 默认 allow SW；下载路径也必须关掉。
         "additional_args": {"service_workers": "block"},
     }
+    # 附件回退会话要直接拿 session.context，不能用上游的轮换模式（轮换模式下 context
+    # 为 None，每次 fetch 新建 context）；browser_proxy 取的是固定单代理（轮换列表第一项）。
     proxy = guard.browser_proxy(url)
     if proxy is not None:
         session_params["proxy"] = proxy

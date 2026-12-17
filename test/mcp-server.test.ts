@@ -22,6 +22,7 @@ import {
   mcpToolEntries,
   pathOf,
   projectBlocks,
+  requestAllowed,
   startMcpServer,
 } from "../lib/mcp-server.ts";
 import type {
@@ -679,6 +680,21 @@ describe("allowedEndpoints", () => {
     expect(guard.allowedHosts).toContain("[2001:db8::1]:39220");
     // internal 地址不是本机对外名字，进白名单只会把防护放大。
     expect(guard.allowedHosts).not.toContain("10.1.2.3:39220");
+  });
+
+  it("请求头判据：缺 Host 或伪造 Host 拒绝，缺 Origin 放行，伪造 Origin 拒绝", () => {
+    const endpoints = allowedEndpoints("127.0.0.1", 39_217);
+    const goodHost = "127.0.0.1:39217";
+
+    expect(requestAllowed({}, endpoints)).toBe(false);
+    expect(requestAllowed({ host: "evil.example:39217" }, endpoints)).toBe(false);
+    expect(requestAllowed({ host: goodHost }, endpoints)).toBe(true);
+    expect(requestAllowed({ host: goodHost, origin: "http://127.0.0.1:39217" }, endpoints)).toBe(
+      true,
+    );
+    expect(requestAllowed({ host: goodHost, origin: "http://evil.example" }, endpoints)).toBe(
+      false,
+    );
   });
 });
 

@@ -12,7 +12,7 @@
   <a href="https://github.com/JayYuen666/dsh-scrapling/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/JayYuen666/dsh-scrapling/ci.yml?branch=main&style=flat-square&label=ci" alt="ci" /></a>
   <img src="https://img.shields.io/badge/license-MIT-4c1?style=flat-square" alt="MIT" />
   <img src="https://img.shields.io/badge/node-%3E%3D24.22.3-4c1?style=flat-square&logo=nodedotjs&logoColor=white" alt="node" />
-  <img src="https://img.shields.io/badge/dsh-%5E0.3.0--rc.2-658EFF?style=flat-square" alt="dsh" />
+  <img src="https://img.shields.io/badge/dsh-%5E0.3.0--rc.3-658EFF?style=flat-square" alt="dsh" />
   <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/powered_by_dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white" alt="powered by dsh" /></a>
 </p>
 
@@ -54,7 +54,7 @@ dsh plugin --profile web add @jayyuen66/dsh-scrapling
 Remove with `dsh plugin --profile web remove @jayyuen66/dsh-scrapling`. The package is on the public npm registry, so installation needs no credentials and no scoped-registry line.
 
 - **Requires Node.js `>=24.22.3`.** The declared range is this package's uniform floor, not the Node 22.18 type-stripping line; a runtime below it is outside the support window. The host's own range still governs whether the host starts.
-- **Requires host `dsh` at the `0.3.0-rc.2` line or later.** The requirement the host actually reads is `engines.dsh` (`^0.3.0-rc.2`), and it decides alone; a host outside that window is refused and needs the explicit risk grant `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`. The support window rolls, so the version number in this bullet is not a standing promise.
+- **Requires host `dsh` at the `0.3.0-rc.3` line or later.** The requirement the host actually reads is `engines.dsh` (`^0.3.0-rc.3`), and it decides alone; a host outside that window is refused and needs the explicit risk grant `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`. The support window rolls, so the version number in this bullet is not a standing promise.
 - **Requires Python 3.14+ with Scrapling installed** — named by `pythonBin`, or found by the fixed chain (managed venv on macOS arm64 → repository `_env/.venv` in a source checkout → `python3`/`python` on `PATH`). Whichever one is chosen is logged at load time, and a missing Scrapling reports an error carrying the install line to copy:
 
 ```sh
@@ -70,7 +70,7 @@ python -m patchright install chromium
 
 ### Shared version floor
 
-This package declares `^0.3.5`. A lower `overrides` pin installs a copy without the names the sources import, and the host reports `N entries did not activate` with `does not provide an export named ...` at boot — the package installs fine and never loads, and single-repository CI cannot see it.
+This package declares `^0.3.6`. A lower `overrides` pin installs a copy without the names the sources import, and the host reports `N entries did not activate` with `does not provide an export named ...` at boot — the package installs fine and never loads, and single-repository CI cannot see it.
 
 Bundle order decides it too: when several bundles insert the same `dsh-plugin-shared` row, the first bundle in `dsh.profile.bundles` that declares the dependency decides which copy loads. Keep that copy at or above the declared version, and upgrade mixed old/new plugin sets together. From this release on, the client stylesheets (`meta.stylesheets`), `ProgressBar` and the save-path `useInvalidFields.clear({ guard })` need `0.3.4` or later, and `./tool/gates` used by `scripts/gates.mjs` is not in `0.3.3`.
 
@@ -200,10 +200,10 @@ Search is split in two: **discovery** uses `searchBackend` (Tavily, Bing HTML, B
 
 - **`mcp` mode** runs the server inside the plugin's own host process and calls the same sidecar — the URL guard, sessions, jobs and adaptive storage are the same ones the native tools use. Endpoint `http://127.0.0.1:<mcpPort>/mcp` (default `39217`), loopback only; a declared body over 1 MiB gets `413`, any other path gets `404`. Auth: set `DSH_SCRAPLING_MCP_TOKEN` and every request must carry `Authorization: Bearer <token>`; the token is only ever read from the environment. Tools are the same `ToolDefinition` objects native registers; `scrapling_answer` is not served (an external client has no session model), and a `search` tool exists only on this surface. MCP raw names drop the `scrapling_` prefix (`mcp__scrapling__fetch`, …).
 - **On a host exposing `mcpManager`** (mounted by the `web-app` and `sdk-app` bundles) the plugin registers its server at load: no `dsh-mcp-client` install and no profile entry needed. If an upgraded profile still carries a manual entry, remove it when relying on dynamic registration — otherwise the manager refuses the duplicate server name.
-- **Manual hookup (CLI/headless)** needs `@deepseek-ai/dsh-mcp-client` pinned to the host's exact build (`0.3.0-rc.2` by default; `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1` for exempted old hosts, `next` tracks the beta line):
+- **Manual hookup (CLI/headless)** needs `@deepseek-ai/dsh-mcp-client` pinned to the host's exact build (`0.3.0-rc.3` by default; `0.3.0-rc.2` / `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1` for exempted old hosts, `next` tracks the beta line):
 
 ```bash
-dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.3.0-rc.2
+dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.3.0-rc.3
 ```
 
 ```yaml
@@ -267,10 +267,11 @@ The per-read output cap is a card field: `documentMaxOutputChars` (UTF-8 bytes, 
 Where a fetch goes out, resolved in this order — **first hit wins**:
 
 1. `proxyBypass` or the environment's `NO_PROXY` matches this host -> direct.
-2. `proxyUrl` on the settings card is non-empty -> use it.
-3. `http_proxy` / `https_proxy` / `all_proxy` in the environment -> use the matching slot.
-4. The operating system's proxy settings (macOS `scutil --proxy`, Windows Internet Settings) -> use them.
-5. Neither -> direct.
+2. `proxyList` on the settings card is non-empty -> with two or more entries, static fetches, crawls and one-off browser fetches rotate per request, and streamed downloads pick one per hop; browser sessions, saved login state and the attachment fallback session use the first entry as a fixed proxy.
+3. `proxyUrl` on the settings card is non-empty -> use it.
+4. `http_proxy` / `https_proxy` / `all_proxy` in the environment -> use the matching slot.
+5. The operating system's proxy settings (macOS `scutil --proxy`, Windows Internet Settings) -> use them.
+6. Neither -> direct.
 
 **With or without a proxy, the tools just work, with no setting to fill in** — the resolved proxy is handed to the browser engine explicitly, because Chromium does not read `HTTP_PROXY`. What is worth knowing:
 
@@ -284,7 +285,7 @@ Where a fetch goes out, resolved in this order — **first hit wins**:
 | PAC (auto-config script) | not followed; stderr says to set `proxyUrl` | followed natively by the browser |
 
 - **A proxy and synthetic DNS are two different problems.** A fake-IP proxy resolves every domain into a non-public range, which the gate would reject; the gate detects that class of resolver on its own and relaxes only `198.18.0.0/15`, while private, loopback and link-local addresses stay blocked on a proxied machine. Other ranges, including `100.64.0.0/10`, require an explicit `syntheticDnsRanges` entry.
-- **A browser session's proxy is fixed at `scrapling_session_open`** — switching it means a new context, which discards the session's cookies and login state. Static sessions decide per request.
+- **A browser session's proxy is fixed at `scrapling_session_open`** — switching it means a new context, which discards the session's cookies and login state. Static sessions decide per request; `proxyList` uses only its fixed first entry inside browser sessions.
 - **WebRTC leaks are closed whenever a proxy is in play** (`blockWebrtc` forced on, no model input involved).
 - **Credentials never reach a log or the capability frame**: the proxy summary echoes `scheme://host:port` plus which rung answered, and the installer's stderr and download URLs go through the same redaction gate.
 

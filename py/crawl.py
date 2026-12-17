@@ -569,7 +569,8 @@ async def _pinned_async_request(request: Any, method: str, stealth: Any, **kwarg
     headers/cookies、清掉初始查询串；请求本身交给底层 ``FetcherSession`` 的
     ``_make_request``，但强制 ``follow_redirects=False``，重定向由本函数自己走。
 
-    代理按当前 URL 每跳``proxies_for``；``{"all": ""}`` 压掉上一跳/环境代理。
+    代理按当前 URL 每跳选：轮换模式传共享 ``proxy_rotator``，否则用
+    ``proxies_for``（``{"all": ""}`` 压掉上一跳/环境代理）。
     地址钉扎读的是 ``url_allowed`` 同一次判定留下的同上下文记录（
     ``media.static_pin_options``），不重新解析。
 
@@ -607,9 +608,17 @@ async def _pinned_async_request(request: Any, method: str, stealth: Any, **kwarg
         request_kwargs["url"] = current_url
         request_kwargs["follow_redirects"] = False
         request_kwargs["max_redirects"] = 0
-        hop_proxies = guard.proxies_for(current_url)
-        # 空表表示明确直连：不能留下会话初始化时按起始 URL 定下的代理。
-        request_kwargs["proxies"] = hop_proxies if hop_proxies is not None else {}
+        request_kwargs.pop("proxy_rotator", None)
+        hop_rotator = guard.proxy_rotator_for(current_url)
+        if hop_rotator is not None:
+            # 轮换模式：不能同时留 proxies（上游会以 ValueError 拒绝）；会话默认代理
+            # 也必须在 _session_config 里留空。
+            request_kwargs.pop("proxies", None)
+            request_kwargs["proxy_rotator"] = hop_rotator
+        else:
+            # 空表表示明确直连：不能留下会话初始化时按起始 URL 定下的代理。
+            hop_proxies = guard.proxies_for(current_url)
+            request_kwargs["proxies"] = hop_proxies if hop_proxies is not None else {}
         if headers is not None:
             request_kwargs["headers"] = headers
         else:
@@ -699,10 +708,15 @@ def _session_config(manager: Any, url: str) -> None:
             self._is_alive = True
             return result
 
+    import guard
+
     session_kwargs: dict[str, Any] = {"follow_redirects": "safe"}
-    proxies = proxies_for(url)
-    if proxies is not None:
-        session_kwargs["proxies"] = proxies
+    # 轮换模式由 _pinned_async_request 按每一跳决定 proxy_rotator 或明确直连；会话级
+    # 若同时留下 proxies，上游会在启用轮换的请求上以 ValueError 拒绝。
+    if not guard.rotation_enabled():
+        proxies = proxies_for(url)
+        if proxies is not None:
+            session_kwargs["proxies"] = proxies
     manager.add("default", _PinnedFetcherSession(**session_kwargs))
 
 

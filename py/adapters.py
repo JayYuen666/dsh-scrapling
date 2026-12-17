@@ -33,7 +33,6 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from functools import cache
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, TypeVar
 from urllib.parse import urljoin, urlparse
@@ -438,7 +437,7 @@ _HIDDEN_ATTRIBUTE_WARNED = threading.Event()
 def _drop_hidden_elements(page: Any) -> Any:
     """去掉 HTML 里明确声明为不可见的节点。
 
-    Scrapling 0.5 / 0.5.1 的 ``_HIDDEN_XPATH`` 只选 ``[@style]``、``aria-hidden``、
+    上游 0.5.4 的 ``_HIDDEN_XPATH`` 只选 ``[@style]``、``aria-hidden``、
     ``slot[hidden]`` 和 ``template``；它**不选** ``[hidden]`` 属性，也不选
     ``input[type=hidden]``。这两个是标准 HTML 的隐藏方式，未过滤时 ``<div hidden>`` 的正文
     会原样进入 markdown/html/text。这里在已经 sanitize 过的副本上补这一刀。
@@ -527,8 +526,8 @@ def _markdown_page(response: Any, *, css_selector: str | None, main_content_only
 
     不能直接调 ``response.markdown()``：它内部的 ``_sanitize_for_ai`` 只认
     ``_HIDDEN_XPATH``，不认 ``[hidden]`` / ``input[type=hidden]``。这里复用
-    ``_sanitized_page`` 的 strip + sanitize + hidden 过滤，再按 Scrapling 0.5 / 0.5.1
-    ``Response.markdown`` 的三段式收尾（body 选择、CSS 收窄、``"\\n\\n".join`` 转换）。
+    ``_sanitized_page`` 的 strip + sanitize + hidden 过滤，再按上游 ``Response.markdown``
+    的三段式收尾（body 选择、CSS 收窄、``"\\n\\n".join`` 转换）。
     """
     from scrapling.core.shell import Convertor
 
@@ -791,16 +790,21 @@ def _static_params(args: dict[str, Any], url: str) -> dict[str, Any]:
 
     ``proxies`` 只在用户配了代理或绕过清单时才出现（guard 那边返回 None 表示
     「本包不表态」），那时由本包决定走哪个出口；否则一个字都不传，让 curl_cffi
-    按自己的 trust_env 读环境 —— 与本包不介入时逐字节一致。
+    按自己的 trust_env 读环境 —— 与本包不介入时逐字节一致。轮换列表至少两项且该 URL
+    未被绕过时，改传 ``proxy_rotator``（由 Scrapling 每次请求/重试轮换）。
     """
     params: dict[str, Any] = {
         "timeout": _positive_number(args.get("timeoutSeconds"), "timeoutSeconds", DEFAULT_TIMEOUT_SECONDS),
         "follow_redirects": "safe",
         "retries": _positive_int(args.get("retries"), "retries", 3),
     }
-    proxies = guard.proxies_for(url)
-    if proxies is not None:
-        params["proxies"] = proxies
+    rotator = guard.proxy_rotator_for(url)
+    if rotator is not None:
+        params["proxy_rotator"] = rotator
+    else:
+        proxies = guard.proxies_for(url)
+        if proxies is not None:
+            params["proxies"] = proxies
     headers = _header_map(args.get("headers"), "headers")
     if headers is not None:
         params["headers"] = headers
@@ -980,12 +984,18 @@ def _static_follow(
         request_params = dict(params)
         request_params["follow_redirects"] = False
         # 代理按**当前这一跳**重新选：初始 URL 命中代理、重定向目标命中 NO_PROXY 时，
-        # 不能继续把目标交给初始那台代理（反之亦然）。proxies_for 返回 {"all": ""}
-        # 表示明确直连，必须显式传给 curl 才能压掉环境里的代理。
+        # 不能继续把目标交给初始那台代理（反之亦然）。轮换模式用共享 proxy_rotator；
+        # 否则 proxies_for 返回 {"all": ""} 表示明确直连，必须显式传给 curl 才能压掉
+        # 环境里的代理。
         request_params.pop("proxies", None)
-        hop_proxies = guard.proxies_for(current_url)
-        if hop_proxies is not None:
-            request_params["proxies"] = hop_proxies
+        request_params.pop("proxy_rotator", None)
+        hop_rotator = guard.proxy_rotator_for(current_url)
+        if hop_rotator is not None:
+            request_params["proxy_rotator"] = hop_rotator
+        else:
+            hop_proxies = guard.proxies_for(current_url)
+            if hop_proxies is not None:
+                request_params["proxies"] = hop_proxies
         # 钉扎只在 guard 刚刚判过的同一批地址上生成：``static_pin_options`` 读的是
         # ``url_allowed`` 写进同上下文的那一份记录，不再解析第二次。没有记录（例如
         # 调用方替换了 guard）就不钉，绝不拿旧地址去连。
@@ -1208,35 +1218,9 @@ SESSION_ONLY_KEYS = frozenset(
 )
 
 
-# 浏览器二进制的交付通道。Scrapling 0.5.2 起只从环境变量读它（构造参数 executable_path
-# 已删除），而 0.5.0/0.5.1 仍只认构造参数。Host 统一把部署值写进这个环境变量，下面在旧版
-# 上再转成参数，避免同一份部署配置随上游版本分叉。
+# 浏览器二进制的交付通道：Scrapling 0.5.2 起只从环境变量读取（构造参数 executable_path
+# 已删除）。Host 把部署值写进这个环境变量，引擎与存在性探针都从它取。
 EXECUTABLE_ENV = "SCRAPLING_EXECUTABLE_PATH"
-
-
-@cache
-def _executable_path_arg_supported() -> bool:
-    """当前安装的 Scrapling 是否仍声明 ``executable_path`` 会话参数。
-
-    :returns: 0.5.0/0.5.1 为真，0.5.2 起为假；上游缺少这份类型面时按假处理
-    """
-    try:
-        from scrapling.engines._browsers._types import StealthSession
-    except Exception:  # noqa: BLE001 —— 类型面缺失只影响这一条兼容路径
-        return False
-    return "executable_path" in getattr(StealthSession, "__annotations__", {})
-
-
-def _apply_executable_path(params: dict[str, Any]) -> None:
-    """把 Host 放进环境变量的浏览器路径交给当前安装的上游。
-
-    :param params: 即将交给引擎的参数
-    """
-    value = os.environ.get(EXECUTABLE_ENV)
-    if not value:
-        return
-    if _executable_path_arg_supported():
-        params["executable_path"] = value
 
 
 # 部署命名空间里的浏览器旋钮：源键 → 引擎参数名 → 期望类型。类型逐项写死，是因为这一层
@@ -1283,9 +1267,10 @@ def _browser_params(args: dict[str, Any], url: str, *, level: str = "session") -
     叠加（上游 PR #430），而浏览器抓取也只剩 patchright 一套，``block_webrtc`` 一条开关
     两件事都覆盖，于是那条绕行路径连同它要回避的坑一起消失。
 
-    ``block_ads`` 由部署设置决定，可以打开：它并不会与 SSRF 守卫抢 handler。0.5.4 起上游
-    把广告拦截移进 ``playwright_blocker.inject``：它按 ``block_ads`` / ``blocked_domains``
-    自己注册一条 ``page.route``，命中就 ``abort()``、未命中走 ``route.fallback()``。它同样在
+    ``block_ads`` 由部署设置决定，可以打开：它并不会与 SSRF 守卫抢 handler。0.5.3 起上游
+    把广告拦截移进 ``playwright_blocker.inject``（0.5.4 升到 v1.2）：它按 ``block_ads`` /
+    ``blocked_domains`` 自己注册一条 ``page.route``，命中就 ``abort()``、未命中走
+    ``route.fallback()``。它同样在
     ``page_setup`` **之前**注册，守卫在 ``page_setup`` 里后注册、因而先跑；守卫放行时走
     ``route.fallback()``，请求才交给上游那条，于是两层能叠加而 SSRF 判定不被绕过。三项全关时
     上游的 blocker 不注册（``enabled`` 为假），页面里只有守卫这一条路由。
@@ -1302,7 +1287,8 @@ def _browser_params(args: dict[str, Any], url: str, *, level: str = "session") -
     的机器上静态抓取走代理、浏览器抓取却直连。传 ``proxy`` 给 ``StealthyFetcher.fetch``
     时它落进**会话**配置（fetchers/stealth_chrome.py 里是 ``StealthySession(**kwargs)``），
     进 ``launch_persistent_context`` 的 context 选项 —— 所以是一次抓取一个 context，
-    与一次性会话的既有形态一致，且不会丢 cookie。
+    与一次性会话的既有形态一致，且不会丢 cookie。轮换列表至少两项且该 URL 未被绕过时
+    改传 ``proxy_rotator``，由上游为每次 fetch/重试新建带对应代理的 context。
 
     :param args: 协议参数
     :param url: 本次抓取的地址，用来定代理
@@ -1320,9 +1306,13 @@ def _browser_params(args: dict[str, Any], url: str, *, level: str = "session") -
         # 这里刻意**不**预置 blocked_domains / disable_resources：见上方 docstring。模型
         # 显式给了才在下面按条件覆盖；没给就交给上游沿用会话配置。
     }
-    proxy = guard.browser_proxy(url)
-    if proxy is not None:
-        params["proxy"] = proxy
+    rotator = guard.browser_proxy_rotator_for(url)
+    if rotator is not None:
+        params["proxy_rotator"] = rotator
+    else:
+        proxy = guard.browser_proxy(url)
+        if proxy is not None:
+            params["proxy"] = proxy
     cookies = _cookie_list(args.get("cookies"))
     if cookies is not None:
         params["cookies"] = cookies
@@ -1378,9 +1368,8 @@ def _browser_params(args: dict[str, Any], url: str, *, level: str = "session") -
     params["hide_canvas"] = bool(args.get("hideCanvas", False))
     # 走代理时强制为真，不看模型入参：WebRTC 泄露的是访客的真实出口 IP，而访客用这个
     # 插件正是为了不泄露它。
-    params["block_webrtc"] = bool(args.get("blockWebrtc", False)) or "proxy" in params
+    params["block_webrtc"] = bool(args.get("blockWebrtc", False)) or "proxy" in params or "proxy_rotator" in params
     params["allow_webgl"] = bool(args.get("allowWebgl", True))
-    _apply_executable_path(params)
     if level == "fetch":
         return {key: value for key, value in params.items() if key in FETCH_LEVEL_KEYS}
     return params
@@ -1391,11 +1380,12 @@ def _session_browser_params(args: dict[str, Any]) -> dict[str, Any]:
 
     会话内每次 fetch 传 ``block_ads`` / ``record_requests`` / ``locale`` / ``timezone_id`` /
     ``useragent`` / ``headless`` 都会被 ``validate_fetch`` 丢掉，于是设置卡上这些旋钮对会话
-    路径完全不生效 —— 而且不报错。这里把它们挪到唯一生效的位置。``executable_path`` 是
-    0.5.0/0.5.1 的旧参数（0.5.2 起只认环境变量）：上游还声明它时同样只能落在这一层。
+    路径完全不生效 —— 而且不报错。这里把它们挪到唯一生效的位置。
 
     代理不在这张表里：会话的代理在开场时按 ``default_proxy()`` 定一次（中途换代理要新建
     context，等于丢掉 cookie 与登录态，而那正是会话存在的理由），见 :func:`_make_session`。
+    轮换列表至少两项时这里也定成第一项，不向会话传 ``proxy_rotator``：上游的浏览器轮换
+    模式每次 fetch 新建 context，同样会丢会话的 cookie 与登录态。
 
     :param args: 协议参数
     :returns: 会话构造参数
@@ -1404,9 +1394,6 @@ def _session_browser_params(args: dict[str, Any]) -> dict[str, Any]:
     full = _browser_params(args, "")
     # timeout 在两层都认，会话构造必须带上它，否则整个会话回落到上游的 30s 页面超时。
     keep = SESSION_ONLY_KEYS | {"timeout"}
-    # 只有上游仍收这个参数时 full 里才会有它；0.5.2 上它由环境变量直达引擎。
-    if "executable_path" in full:
-        keep = keep | {"executable_path"}
     return {key: value for key, value in full.items() if key in keep}
 
 
@@ -2190,7 +2177,9 @@ def _make_session(kind: str, args: dict[str, Any]) -> Any:
     代理在浏览器会话上是**开的时候定一次**而不是每次 fetch 定：Playwright 的代理挂在
     BrowserContext 上，中途换代理只能新建 context，而新建就等于丢掉这个会话攒下来的
     cookie 与登录态 —— 那是会话存在的理由。绕过清单因此对浏览器会话不逐 URL 生效（对
-    静态会话生效，那边是每次请求各自的参数，换代理不丢任何东西）。
+    静态会话生效，那边是每次请求各自的参数，换代理不丢任何东西）。轮换列表至少两项时
+    静态会话逐请求轮换；浏览器会话固定用列表第一项（``default_proxy()``），因为上游的
+    浏览器轮换模式每次 fetch 新建 context 并禁用 save_state / load_state。
 
     :param kind: static / stealth / remote
     :param args: 创建参数
@@ -2214,7 +2203,7 @@ def _make_session(kind: str, args: dict[str, Any]) -> Any:
         return logic, wrapper
 
     # 只有开场才生效的那些设置（block_ads / record_requests / headless / locale /
-    # timezone_id / useragent / timeout，以及旧版上游的 executable_path）必须在这里进会话：
+    # timezone_id / useragent / timeout）必须在这里进会话：
     # fetch 层传过去会被 validate_fetch 静默丢掉（见 FETCH_LEVEL_KEYS）。
     common: dict[str, Any] = _session_browser_params(args)
     # 每会话的记录开关：模型可以为这一次会话打开记录（部署侧那枚是默认值）。记录不改变
@@ -2242,9 +2231,8 @@ def _make_session(kind: str, args: dict[str, Any]) -> Any:
 
         endpoint = _remote_cdp_url(args)
         # RemoteSession 只接受 context 级参数；real_chrome 会被上游明确拒绝，
-        # executable_path（旧版上游）与 headless 则只对本机启动有意义。
+        # headless 则只对本机启动有意义。
         common.pop("real_chrome", None)
-        common.pop("executable_path", None)
         common.pop("headless", None)
         # 默认新建隔离 context；部署方显式要求时才复用远端已有的默认 context（登录态）。
         session = RemoteSession(
@@ -2512,7 +2500,7 @@ def session_fetch(args: dict[str, Any]) -> dict[str, Any]:
             # level="fetch" 是这条路径的关键：会话内每次 fetch 只认 FETCH_LEVEL_KEYS，
             # 其余键（block_ads / record_requests / headless / locale / timezone_id /
             # useragent，以及 hide_canvas / block_webrtc / allow_webgl）会被
-            # validate_fetch **静默丢掉**；旧版上游的 executable_path 同理。那些设置已经在 session.open
+            # validate_fetch **静默丢掉**。那些设置已经在 session.open
             # 时经 _session_browser_params 进过会话了，这里再发一遍只会制造「拧了没反应」
             # 的假象。
             params = _browser_params(args, url, level="fetch")

@@ -1469,6 +1469,41 @@ def run_media_download_edges(check: Callable[..., None]) -> None:
     finally:
         curl_requests.Session = original_session
 
+    rotated_seen: list[dict[str, Any]] = []
+
+    class RotatingSession(BadRequestSession):
+        def request(self, *args: Any, **kwargs: Any) -> Any:
+            rotated_seen.append(dict(kwargs))
+            raise RuntimeError("request down")
+
+    saved_next_rotating = guard.next_rotating_proxy
+    try:
+        guard.next_rotating_proxy = lambda url: "http://rotated.proxy:7"
+        curl_requests.Session = RotatingSession
+        try:
+            media._download_via_stream(
+                "https://example.test/a",
+                name="a",
+                directory=_TMP,
+                limit=10,
+                timeout=1.0,
+                headers=None,
+                cookies=None,
+                impersonate="chrome",
+            )
+        except Exception as error:  # noqa: BLE001
+            check("流式下载轮换代理失败翻译", getattr(error, "code", None) == "DOWNLOAD_FAILED", repr(error))
+        else:
+            check("流式下载轮换代理失败翻译", False, "没有抛错")
+        check(
+            "流式下载轮换模式按跳带 proxies",
+            bool(rotated_seen) and rotated_seen[0].get("proxies") == {"all": "http://rotated.proxy:7"},
+            repr(rotated_seen),
+        )
+    finally:
+        guard.next_rotating_proxy = saved_next_rotating
+        curl_requests.Session = original_session
+
 
 def run_media_browser_edges(check: Callable[..., None]) -> None:  # noqa: C901 —— 浏览器分支顺序铺开
     """media 的浏览器下载路径与附件回退。"""
@@ -1482,6 +1517,7 @@ def run_media_browser_edges(check: Callable[..., None]) -> None:  # noqa: C901 �
     original_fetch = fetchers.StealthyFetcher.fetch
     original_session = fetchers.StealthySession
     original_proxy = guard.browser_proxy
+    original_rotator = guard.browser_proxy_rotator_for
     original_page_setup = adapters.page_setup
     try:
         fetchers.StealthyFetcher.fetch = lambda *args, **kwargs: _SearchResponse(status=500)
@@ -1499,6 +1535,42 @@ def run_media_browser_edges(check: Callable[..., None]) -> None:  # noqa: C901 �
             check("media._download_via_browser 非 2xx", getattr(error, "code", None) == "DOWNLOAD_FAILED", repr(error))
         else:
             check("media._download_via_browser 非 2xx", False, "没有抛错")
+
+        # 轮换模式：浏览器下载改传 proxy_rotator，不再传单值 proxy。
+        rotator_captured: dict[str, Any] = {}
+        sentinel_rotator = object()
+        guard.browser_proxy_rotator_for = lambda url: sentinel_rotator
+
+        def rotating_fetch(url: str, **kwargs: Any) -> Any:
+            rotator_captured.update({"url": url, "params": kwargs})
+            return _SearchResponse(status=500)
+
+        fetchers.StealthyFetcher.fetch = rotating_fetch
+        try:
+            media._download_via_browser(
+                "https://example.test/a",
+                name="a",
+                directory=_TMP,
+                limit=10,
+                timeout=1.0,
+                headers=None,
+            )
+        except Exception as error:  # noqa: BLE001
+            check(
+                "media._download_via_browser 轮换模式非 2xx",
+                getattr(error, "code", None) == "DOWNLOAD_FAILED",
+                repr(error),
+            )
+        else:
+            check("media._download_via_browser 轮换模式非 2xx", False, "没有抛错")
+        finally:
+            guard.browser_proxy_rotator_for = original_rotator
+        params = rotator_captured.get("params", {})
+        check(
+            "浏览器下载轮换模式传 proxy_rotator 且不传 proxy",
+            params.get("proxy_rotator") is sentinel_rotator and "proxy" not in params,
+            repr(params)[:240],
+        )
 
         class TextBodyResponse:
             status = 200
@@ -1672,6 +1744,7 @@ def run_media_browser_edges(check: Callable[..., None]) -> None:  # noqa: C901 �
         fetchers.StealthyFetcher.fetch = original_fetch
         fetchers.StealthySession = original_session
         guard.browser_proxy = original_proxy
+        guard.browser_proxy_rotator_for = original_rotator
         adapters.page_setup = original_page_setup
 
 
@@ -2367,22 +2440,6 @@ def run_adapter_edges(  # noqa: C901 —— 定向分支用例按模块平铺，
         ]
         == "https://a.test/",
     )
-
-    check(
-        "adapters._executable_path_arg_supported 正常安装面",
-        isinstance(adapters._executable_path_arg_supported(), bool),
-    )
-    saved_types = sys.modules.get("scrapling.engines._browsers._types")
-    sys.modules["scrapling.engines._browsers._types"] = None
-    try:
-        adapters._executable_path_arg_supported.cache_clear()
-        check("adapters._executable_path_arg_supported 缺类型面", adapters._executable_path_arg_supported() is False)
-    finally:
-        adapters._executable_path_arg_supported.cache_clear()
-        if saved_types is None:
-            sys.modules.pop("scrapling.engines._browsers._types", None)
-        else:
-            sys.modules["scrapling.engines._browsers._types"] = saved_types
 
     saved_modules = sys.modules.get("patchright.sync_api")
     sys.modules["patchright.sync_api"] = None
@@ -3431,11 +3488,10 @@ def run_document_subprocess_edges(check: Callable[..., None]) -> None:
         patch.object(document, "_parse_pdf", return_value={"ok": True}),
         patch.object(document.sys, "stdout", _BrokenOut()),
     ):
-        check(
-            "document worker 写 stdout 失败退出 1",
-            document._pdf_worker_main(["x", "1", "2"], limit_memory=False) == 1,
-            "",
-        )
+        # 不能把 check() 放进这个 with：它每 25 条会往全局 stdout 打一个点，正好撞上
+        # 这里的 _BrokenOut 就会在断言计数有变化时以 OSError 炸掉整条测试。
+        worker_code = document._pdf_worker_main(["x", "1", "2"], limit_memory=False)
+    check("document worker 写 stdout 失败退出 1", worker_code == 1, "")
 
     import pypdf
 

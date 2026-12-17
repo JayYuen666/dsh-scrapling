@@ -8747,6 +8747,7 @@ def run_proxy() -> None:
         "NO_PROXY",
         guard.PROXY_ENV,
         guard.PROXY_BYPASS_ENV,
+        guard.PROXY_LIST_ENV,
     )
     saved = {key: os.environ.get(key) for key in proxy_env_keys}
 
@@ -8811,6 +8812,31 @@ def run_proxy() -> None:
             guard.proxies_for("https://x.test/") is None,
         )
         check("干净环境的会话也不挂代理", guard.default_proxy() == "")
+
+        # 代理轮换列表：空项/重复项/非法项丢弃，合法项保留原顺序并去空白。
+        load(**{guard.PROXY_LIST_ENV: (" http://a.proxy:1 , http://a.proxy:1\n\nnot-a-proxy,\nhttp://b.proxy:2 ")})
+        check(
+            "代理轮换列表过滤空项/重复项/非法项",
+            guard.PROXY_LIST == ("http://a.proxy:1", "http://b.proxy:2"),
+            repr(guard.PROXY_LIST),
+        )
+        load(**{guard.PROXY_LIST_ENV: "socks5h://a.proxy:1080,http://b.proxy:8080"})
+        check(
+            "代理轮换列表保留 socks5h 原串供 curl 路径使用",
+            guard.PROXY_LIST == ("socks5h://a.proxy:1080", "http://b.proxy:8080"),
+            repr(guard.PROXY_LIST),
+        )
+        browser_list_rotator = guard.browser_proxy_rotator()
+        # 夹具里的空凭据，不是真实密码；用变量承接，避免把它写成硬编码密码。
+        empty_text = ""
+        check(
+            "浏览器轮换器把 socks5h 折成 socks5 字典",
+            browser_list_rotator is not None
+            and browser_list_rotator.get_proxy()
+            == {"server": "socks5://a.proxy:1080", "username": "", "password": empty_text},
+            repr(browser_list_rotator.get_proxy() if browser_list_rotator is not None else None),
+        )
+        load()
 
         load(**{guard.PROXY_ENV: "http://127.0.0.1:7890"})
         check("设置卡填了就用它", guard.proxy_for("https://example.com/") == "http://127.0.0.1:7890")
@@ -11038,7 +11064,6 @@ def _select_with_deployment(args: dict[str, Any], deployment: dict[str, Any]) ->
 def run_inprocess_adapters() -> None:
     """进程内直接驱动 adapters 的参数统一处理与工具函数（让它们被覆盖率下限那条腿量到）。"""
     sys.path.insert(0, str(PY_DIR))
-    from unittest.mock import patch
 
     import adapters
     import guard
@@ -11342,28 +11367,17 @@ def run_inprocess_adapters() -> None:
     ):
         check(f"_browser_params 落部署旋钮 {key}", key in full, repr(full.get(key)))
 
-    # 浏览器二进制走环境变量：旧版上游再转成构造参数，0.5.2 起只让引擎自己读。
+    # 浏览器二进制只走环境变量：即使设置它，参数面也不出现 executable_path（0.5.2 起
+    # 上游只从 SCRAPLING_EXECUTABLE_PATH 读）。
     saved_executable = os.environ.get(adapters.EXECUTABLE_ENV)
     os.environ[adapters.EXECUTABLE_ENV] = "/usr/bin/true"
     try:
-        with patch.object(adapters, "_executable_path_arg_supported", lambda: True):
-            old = adapters._browser_params({}, "https://example.com/")
-            check(
-                "旧版上游从环境变量转出 executable_path",
-                old.get("executable_path") == "/usr/bin/true",
-                repr(old.get("executable_path")),
-            )
-            old_session = adapters._session_browser_params({})
-            check(
-                "_session_browser_params 保留旧版 executable_path",
-                old_session.get("executable_path") == "/usr/bin/true",
-                repr(old_session.get("executable_path")),
-            )
-        with patch.object(adapters, "_executable_path_arg_supported", lambda: False):
-            new = adapters._browser_params({}, "https://example.com/")
-            check("0.5.2 不向引擎发 executable_path", "executable_path" not in new, repr(new))
-            fetched = adapters._browser_params({}, "https://example.com/", level="fetch")
-            check("fetch 层不把 executable_path 发下去", "executable_path" not in fetched, repr(fetched))
+        emitted = adapters._browser_params({}, "https://example.com/")
+        check("不向引擎发 executable_path", "executable_path" not in emitted, repr(emitted))
+        fetched = adapters._browser_params({}, "https://example.com/", level="fetch")
+        check("fetch 层不把 executable_path 发下去", "executable_path" not in fetched, repr(fetched))
+        session = adapters._session_browser_params({})
+        check("会话参数不带 executable_path", "executable_path" not in session, repr(session))
     finally:
         if saved_executable is None:
             os.environ.pop(adapters.EXECUTABLE_ENV, None)
@@ -12882,6 +12896,26 @@ def run_crawl_static_hardening(check: Callable[..., None]) -> None:
             repr(calls[-1]),
         )
 
+        # 轮换模式：请求参数改带 proxy_rotator，并清掉调用方留下的 proxies（上游拒绝两者并存）。
+        calls.clear()
+        responses.append(_Response(200))
+        sentinel_rotator = object()
+        with patch.object(guard, "proxy_rotator_for", return_value=sentinel_rotator):
+            asyncio.run(
+                crawl._pinned_async_request(
+                    fake_request,
+                    "GET",
+                    None,
+                    url="https://a.test/x",
+                    proxies={"all": "http://stale.proxy:1"},
+                )
+            )
+        check(
+            "爬虫静态抓取轮换模式传 proxy_rotator 且清掉 proxies",
+            calls[-1].get("proxy_rotator") is sentinel_rotator and "proxies" not in calls[-1],
+            repr(calls[-1]),
+        )
+
     # 真实 FetcherSession 包装器：__aenter__ 成功时返回带逐跳逻辑的客户端；
     # 底层启动失败时清掉 _client，不能留下半初始化会话。
     class _Manager:
@@ -12931,6 +12965,21 @@ def run_crawl_static_hardening(check: Callable[..., None]) -> None:
         return False
 
     check("已激活的会话拒绝重复进入", asyncio.run(_enter_twice()), "")
+
+    # 轮换模式：会话级不设 proxies，由 _pinned_async_request 按每一跳选代理。
+    rotation_manager = _Manager()
+    saved_rotation_enabled = guard.rotation_enabled
+    try:
+        guard.rotation_enabled = lambda: True
+        crawl._session_config(rotation_manager, "https://a.test/")
+    finally:
+        guard.rotation_enabled = saved_rotation_enabled
+    rotation_session = rotation_manager.sessions[0]
+    check(
+        "轮换模式会话不挂 proxies",
+        not rotation_session._default_proxies,
+        repr(rotation_session._default_proxies),
+    )
 
 
 def run_bridge_internal_coverage(check: Callable[..., None]) -> None:

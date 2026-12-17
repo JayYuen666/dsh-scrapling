@@ -91,7 +91,7 @@ export interface McpServerHandle {
 }
 
 /** MCP server 自述的版本；由 test/publish-manifest.test.ts 钉成 package.json 同值。 */
-export const MCP_SERVER_VERSION = "0.3.0";
+export const MCP_SERVER_VERSION = "0.3.1";
 
 const RAW_PREFIX = "scrapling_";
 
@@ -572,6 +572,23 @@ export function allowedEndpoints(host: string, port: number): McpAllowedEndpoint
   return { allowedHosts, allowedOrigins: allowedHosts.map((entry) => `http://${entry}`) };
 }
 
+/**
+ * 请求头判据：Host 必须逐字命中白名单，Origin 缺席（非浏览器客户端）或在白名单内。
+ *
+ * SDK 已把内置 DNS 重绑定选项标成 deprecated 并建议外部中间件；这层判据就是本插件的
+ * 外部中间件，在创建协议会话、读取正文之前执行。
+ */
+export function requestAllowed(
+  headers: { readonly host?: string | undefined; readonly origin?: string | undefined },
+  endpoints: McpAllowedEndpoints,
+): boolean {
+  const { host, origin } = headers;
+  if (host === undefined || !endpoints.allowedHosts.includes(host)) {
+    return false;
+  }
+  return origin === undefined || endpoints.allowedOrigins.includes(origin);
+}
+
 async function listenOn(http: HttpServer, port: number, host: string): Promise<number> {
   // node 的 http server 只有回调：listen 的成功/失败是两个事件，没有可 await 的位置。
   // oxlint-disable-next-line promise/avoid-new
@@ -618,19 +635,18 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
   // 由 accept 之前的第一次请求把它按「实际端口」展开并缓存。handle 只会在 listen 之后被调到。
   let bound = 0;
   let guard: McpAllowedEndpoints | undefined;
-  const serverModule = await import("@modelcontextprotocol/sdk/server/index.js");
+  const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
   const types = await import("@modelcontextprotocol/sdk/types.js");
   const { StreamableHTTPServerTransport } =
     await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
 
   /** SDK 那一份装配：一请求一套协议对象与 transport，响应结束即回收。 */
-  function sdkSession(endpoints: McpAllowedEndpoints): McpSession {
-    // 高层 McpServer 只收 Zod 形状，而这里要端出去的正是 native 那份 JSON Schema。
-    // oxlint-disable-next-line typescript/no-deprecated
-    const protocol = new serverModule.Server(
-      { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
-      { capabilities: { tools: {} } },
-    );
+  function sdkSession(_endpoints: McpAllowedEndpoints): McpSession {
+    // 高层 McpServer 只收 Zod 形状，而这里要端出去的正是 native 那份 JSON Schema，
+    // 所以走它公开的底层协议对象注册原始请求处理器；能力声明也在这里一次登记。
+    const mcp = new McpServer({ name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION });
+    const protocol = mcp.server;
+    protocol.registerCapabilities({ tools: {} });
     protocol.setRequestHandler(types.ListToolsRequestSchema, () => ({
       tools: options.entries.map((entry) => {
         const { schema } = entry.definition.output;
@@ -653,35 +669,27 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
       }
       return runEntry(entry, call.params.arguments, extra.signal, options.imageSink);
     });
-    // DNS 重绑定防护：SDK 会对 Host / Origin 做逐字比较，所以白名单必须是真实可达的字面量。
-    // 不写通配就是这条判据的全部意义 —— 没有它，恶意域名解析到 127.0.0.1 的请求看起来与本地请求一样。
-    // SDK 把这三项标成了 deprecated、建议改用外部中间件；本插件不起任何 web 框架，
-    // 「外部中间件」这一层就是这里 —— 仍用 SDK 自带判据，它与 handleRequest 同批执行，
-    // 不会出现中间件顺序错位那种漏判。
-    // oxlint-disable typescript/no-deprecated
-    const transport = new StreamableHTTPServerTransport({
-      enableDnsRebindingProtection: true,
-      allowedHosts: [...endpoints.allowedHosts],
-      allowedOrigins: [...endpoints.allowedOrigins],
-    });
-    // oxlint-enable typescript/no-deprecated
+    const transport = new StreamableHTTPServerTransport();
     return {
-      connect: () => protocol.connect(transport),
+      connect: () => mcp.connect(transport),
       handle: (request, response) => transport.handleRequest(request, response),
       // 关不上也没有可做的事：allSettled 把两侧的失败都收进结果，不让它们成为未处理的拒绝
       // （Node 默认会因此终止进程）。
       close: async () => {
-        await Promise.allSettled([transport.close(), protocol.close()]);
+        await Promise.allSettled([transport.close(), mcp.close()]);
       },
     };
   }
 
   const sessionFactory = options.sessionFactory ?? sdkSession;
 
-  async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  async function handle(
+    request: IncomingMessage,
+    response: ServerResponse,
+    endpoints: McpAllowedEndpoints,
+  ): Promise<void> {
     try {
-      guard ??= allowedEndpoints(host, bound);
-      const session = sessionFactory(guard);
+      const session = sessionFactory(endpoints);
       response.on("close", () => {
         void session.close();
       });
@@ -702,6 +710,12 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
       refused(response, 404, false);
       return;
     }
+    const endpoints = guard ?? allowedEndpoints(host, bound);
+    guard = endpoints;
+    if (!requestAllowed(request.headers, endpoints)) {
+      refused(response, 403, false);
+      return;
+    }
     const rejection = bodyRejection(request);
     if (rejection !== "none") {
       refused(response, rejection === "too-large" ? 413 : 411, false);
@@ -710,7 +724,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<McpServ
     // handle 的 try/catch 是总的：它的 catch 只调 refused()，而 refused() 在响应已经写过时
     // 直接返回（见 headerWritable），不会再往一个已写完的响应上抛第二次状态行。所以这里
     // 不需要再包一层防护。
-    void handle(request, response);
+    void handle(request, response, endpoints);
   }
 
   const http = createServer((request, response) => {

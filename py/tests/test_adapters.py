@@ -218,6 +218,7 @@ def run_adapter_fixes(check: Any) -> None:
         _run_p8(check)
         _run_p9(check)
         _run_p10(adapters, guard, check)
+        _run_p11(adapters, guard, check)
         saved_actions = guard.ALLOW_BROWSER_ACTIONS
         guard.ALLOW_BROWSER_ACTIONS = False
         try:
@@ -235,6 +236,155 @@ def run_adapter_fixes(check: Any) -> None:
         guard.ALLOW_WRITE_METHODS = saved_writes
         guard.ALLOW_BROWSER_ACTIONS = saved_actions
         adapters._SESSIONS.pop("fix", None)
+
+
+def _run_p11(adapters: Any, guard: Any, check: Any) -> None:
+    """代理轮换列表：优先级、共享 ProxyRotator、静态/浏览器参数与绕过清单。"""
+
+    saved = (
+        guard.PROXY_LIST,
+        guard.PROXY_URL,
+        guard._BYPASS_ENTRIES,
+        guard._PROXY_ROTATOR,
+        guard._BROWSER_PROXY_ROTATOR,
+        guard._BROWSER_PROXY_ROTATOR_SOURCE,
+    )
+    saved_calls = list(_RecordingFetcher.calls)
+    # 夹具里的空凭据，不是真实密码；用变量承接，避免把它写成硬编码密码。
+    empty_text = ""
+    try:
+        guard.PROXY_LIST = ("http://a.proxy:1",)
+        guard._PROXY_ROTATOR = None
+        guard._BROWSER_PROXY_ROTATOR = None
+        guard._BROWSER_PROXY_ROTATOR_SOURCE = ()
+        check("proxyList 不足两项时不建轮换器", guard.proxy_rotator() is None)
+        check("proxyList 不足两项时不建浏览器轮换器", guard.browser_proxy_rotator() is None)
+        guard.PROXY_LIST = ("http://a.proxy:1", "http://b.proxy:2")
+        guard.PROXY_URL = "http://single.proxy:9"
+        guard._BYPASS_ENTRIES = ("internal.test",)
+        guard._PROXY_ROTATOR = None
+        guard._BROWSER_PROXY_ROTATOR = None
+        guard._BROWSER_PROXY_ROTATOR_SOURCE = ()
+        check("proxyList 至少两项时启用轮换", guard.rotation_enabled() is True)
+        check("proxy_for 取第一项", guard.proxy_for("https://public.test/") == "http://a.proxy:1")
+        check("default_proxy 取第一项", guard.default_proxy() == "http://a.proxy:1")
+        check(
+            "proxy_settings 报 settings 与第一项 server",
+            guard.proxy_settings()
+            == {
+                "configured": True,
+                "source": "settings",
+                "server": "http://a.proxy:1",
+            },
+            repr(guard.proxy_settings()),
+        )
+        rotator = guard.proxy_rotator_for("https://public.test/")
+        check("proxy_rotator_for 返回共享轮换器", rotator is not None and rotator is guard.proxy_rotator())
+        check(
+            "同共享轮换器按循环发代理",
+            (guard.next_rotating_proxy("https://x.test/"), guard.next_rotating_proxy("https://y.test/"))
+            == ("http://a.proxy:1", "http://b.proxy:2"),
+        )
+        check("绕过清单命中时不用轮换器", guard.proxy_rotator_for("https://internal.test/") is None)
+        check("绕过清单命中时不用浏览器轮换器", guard.browser_proxy_rotator_for("https://internal.test/") is None)
+        check("绕过清单命中时 proxy_for 为空", guard.proxy_for("https://internal.test/") == "")
+        browser_rotator = guard.browser_proxy_rotator_for("https://public.test/")
+        check(
+            "browser_proxy_rotator_for 返回独立的浏览器轮换器",
+            browser_rotator is not None
+            and browser_rotator is guard.browser_proxy_rotator()
+            and browser_rotator is not rotator,
+        )
+        check(
+            "浏览器轮换器按循环发 Playwright 代理字典",
+            browser_rotator.get_proxy() == {"server": "http://a.proxy:1", "username": "", "password": empty_text}
+            and browser_rotator.get_proxy() == {"server": "http://b.proxy:2", "username": "", "password": empty_text},
+        )
+        static = adapters._static_params({}, "https://public.test/")
+        check(
+            "静态参数改传 proxy_rotator",
+            static.get("proxy_rotator") is rotator and "proxies" not in static,
+            repr(static)[:200],
+        )
+        bypass_static = adapters._static_params({}, "https://internal.test/")
+        check(
+            "静态参数绕过时传明确直连表",
+            bypass_static.get("proxies") == {"all": ""} and "proxy_rotator" not in bypass_static,
+            repr(bypass_static),
+        )
+        browser = adapters._browser_params({}, "https://public.test/")
+        check(
+            "浏览器参数改传浏览器轮换器",
+            browser.get("proxy_rotator") is browser_rotator and "proxy" not in browser,
+            repr(browser)[:200],
+        )
+        check("轮换代理同样强制 block_webrtc", browser.get("block_webrtc") is True)
+        browser_fetch = adapters._browser_params({}, "https://public.test/", level="fetch")
+        check(
+            "fetch 层不发 proxy_rotator",
+            "proxy_rotator" not in browser_fetch and "proxy" not in browser_fetch,
+            repr(browser_fetch)[:200],
+        )
+        session_params = adapters._session_browser_params({})
+        check("会话参数不发 proxy_rotator", "proxy_rotator" not in session_params, repr(session_params)[:200])
+        _RecordingFetcher.calls.clear()
+        adapters._static_follow("GET", "https://public.test/", static, client=_RecordingFetcher)
+        recorded = _RecordingFetcher.calls[0]
+        check(
+            "静态逐跳把 proxy_rotator 交给 Fetcher",
+            recorded.params.get("proxy_rotator") is rotator and "proxies" not in recorded.params,
+            repr(recorded.params)[:200],
+        )
+        _RecordingFetcher.calls.clear()
+        adapters._static_follow("GET", "https://internal.test/", static, client=_RecordingFetcher)
+        recorded = _RecordingFetcher.calls[0]
+        check(
+            "静态逐跳绕过时传明确直连表",
+            recorded.params.get("proxies") == {"all": ""} and "proxy_rotator" not in recorded.params,
+            repr(recorded.params)[:200],
+        )
+        # socks5h 是 curl 的写法：curl 轮换器保留原串给 libcurl，浏览器轮换器折成 socks5 字典。
+        guard.PROXY_LIST = ("socks5h://a.proxy:1080", "http://b.proxy:8080")
+        guard._PROXY_ROTATOR = None
+        guard._BROWSER_PROXY_ROTATOR = None
+        guard._BROWSER_PROXY_ROTATOR_SOURCE = ()
+        check(
+            "socks5h 在 curl 轮换器中保留原串",
+            tuple(guard.proxy_rotator().proxies) == guard.PROXY_LIST,
+            repr(guard.proxy_rotator().proxies),
+        )
+        socks_browser_rotator = guard.browser_proxy_rotator_for("https://public.test/")
+        check(
+            "socks5h 在浏览器轮换器中折成 socks5 字典",
+            socks_browser_rotator is not None
+            and socks_browser_rotator.get_proxy()
+            == {"server": "socks5://a.proxy:1080", "username": "", "password": empty_text},
+            repr(socks_browser_rotator.get_proxy() if socks_browser_rotator is not None else None),
+        )
+        check(
+            "浏览器轮换器缓存随列表变化重建",
+            guard.browser_proxy_rotator() is socks_browser_rotator,
+        )
+        guard.PROXY_LIST = ("socks5h://c.proxy:1080", "http://d.proxy:8080")
+        rebuilt_browser_rotator = guard.browser_proxy_rotator()
+        check(
+            "浏览器轮换器随 PROXY_LIST 变化重建",
+            rebuilt_browser_rotator is not None and rebuilt_browser_rotator is not socks_browser_rotator,
+        )
+        guard.PROXY_LIST = ("not-a-proxy", "http://b.proxy:8080")
+        guard._BROWSER_PROXY_ROTATOR = None
+        guard._BROWSER_PROXY_ROTATOR_SOURCE = ()
+        check("浏览器轮换器条目不足两项时返回 None", guard.browser_proxy_rotator() is None)
+    finally:
+        (
+            guard.PROXY_LIST,
+            guard.PROXY_URL,
+            guard._BYPASS_ENTRIES,
+            guard._PROXY_ROTATOR,
+            guard._BROWSER_PROXY_ROTATOR,
+            guard._BROWSER_PROXY_ROTATOR_SOURCE,
+        ) = saved
+        _RecordingFetcher.calls[:] = saved_calls
 
 
 def _run_p1(adapters: Any, guard: Any, check: Any) -> None:

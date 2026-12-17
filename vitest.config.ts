@@ -24,7 +24,7 @@ for (const [dirName, artifact] of [
 }
 
 // 公共配置（test.include / environment / testTimeout / provider / exclude / reporter /
-// reportsDirectory / 四项 100% 判据）在 shared/config/vitest.base.ts 唯一来源；这里只留本包差异。
+// reportsDirectory）在 shared/config/vitest.base.ts 唯一来源；四项 100% 由 gates 的 coverage 门判。这里只留本包差异。
 const sharedConfig: unknown = createRequire(import.meta.url)(
   "@jayyuen66/dsh-plugin-shared/config/vitest.base",
 );

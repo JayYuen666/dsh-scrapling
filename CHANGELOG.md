@@ -6,6 +6,29 @@
 标准六类之外的小节（本仓的 `Boundaries` 收各版本的验证范围与能力边界，即哪些平台/档位真跑过、
 哪些只到本地夹具为止）。
 
+## 0.3.1
+
+### rc.3 宿主线、弃用 API 清理与工具链同步
+
+本版跟随 dsh `0.3.0-rc.3` 宿主线，清退 MCP SDK 的弃用装配路径，并同步共享 oxfmt 基线、fast-check 5。
+
+#### Changed
+
+- **宿主线前移到 `0.3.0-rc.3`。** `engines.dsh`、`@deepseek-ai/dsh-*` peer 与精确 devDependencies 统一到 `0.3.0-rc.3`，`@deepseek-ai/cordis` 4.2.1、`@deepseek-ai/schemastery` 3.20.1；MCP 客户端默认钉版改为 `0.3.0-rc.3`，`0.3.0-rc.2` 留在旧 profile 的显式放行名单中；两份 README 与 `THIRD_PARTY_NOTICES.md` 同步。
+- **MCP server 改用 `McpServer` 与外部请求头校验。** 移除低层 `Server` 构造与 `StreamableHTTPServerTransport` 的 `enableDnsRebindingProtection` / `allowedHosts` / `allowedOrigins` 弃用字段；新增 `requestAllowed` 中间件在创建会话与读取正文前逐字校验 `Host` 并校验 `Origin`（缺席或在白名单内），配套单测覆盖。
+- **工具链与共享配置。** `oxfmt.config.ts` 改用 `@jayyuen66/dsh-plugin-shared/config/oxfmt`，保留 `bin/**` 例外；`fast-check` 升到 `5.0.0`，属性测试改为具名导入、`property` 与异步 `await fc.assert`；`vitest.config.ts` 注释改为四项 100% 由 gates 的 coverage 门判；锁文件与 `.gates/baseline.json` 随根 catalog 重算。
+
+### Scrapling 0.5.4 对齐与代理轮换
+
+#### Added
+
+- **多代理轮换（`ProxyRotator`）。** 设置卡新增 `proxyList`（`DSH_SCRAPLING_PROXY_LIST`，逗号或换行分隔多个代理地址），至少两项时静态抓取、爬虫与一次性浏览器抓取按请求/重试轮换，流式下载按跳取代理；浏览器会话、登录态存取与附件回退会话固定用第一项（上游轮换模式每次 fetch 新建 context 并禁用 `save_state` / `load_state`）。`proxyList` 非空时压过 `proxyUrl`、环境代理变量与系统代理。
+
+#### Changed
+
+- **浏览器代理轮换完整支持 `socks5h://`。** 新增独立的浏览器 `ProxyRotator`，每项经 `split_proxy` 折成 Playwright 代理字典（`socks5h` 折成 `socks5`、凭据 percent-decode），与 curl 原始字符串轮换器分开缓存；静态抓取、爬虫与流式下载继续把原始 `socks5h://` 交给 libcurl。
+- **清理 0.5.0/0.5.1 兼容残留。** 删除 `adapters` 中恒为 no-op 的 `_executable_path_arg_supported` / `_apply_executable_path` 及其测试与契约探针字段；修正 `guard` 顶部关于必须关闭 `block_ads` 的过期说明（0.5.3 起由 `route.fallback()` 与上游拦截叠加），以及广告拦截归属版本（0.5.3 起移入 `playwright_blocker`，0.5.4 升到 v1.2）。
+
 ## 0.3.0
 
 ### rc.2 宿主适配与 Scrapling 0.5.4

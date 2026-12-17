@@ -410,6 +410,15 @@ export interface Config {
    */
   syntheticDnsRanges: Volatile<string>;
   /**
+   * 代理轮换列表：逗号或换行分隔的多个代理地址（每项格式同 proxyUrl）。至少两项时，
+   * 静态抓取、爬虫与一次性浏览器抓取按请求/重试轮流使用；浏览器会话、登录态存取与
+   * 附件下载回退会话固定用第一项（上游轮换模式每次 fetch 新建 context，会丢 cookie）。
+   * 非空时压过 proxyUrl、环境代理变量与系统代理。
+   *
+   * **安全相关**：与 proxyUrl 同级，只从设置卡与部署配置来，绝不进入任何工具 schema。
+   */
+  proxyList: Volatile<string>;
+  /**
    * 抓取走的代理地址，如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7890；可带
    * user:pass@。留空表示依次跟随环境里的代理变量与操作系统的代理设置。
    *
@@ -583,6 +592,7 @@ const configSchema = Schema.object({
   allowedHosts: Schema.string().default("").volatile(),
   // 代理软件合成的 DNS 答案要放行才抓得了东西，默认关。不开代理就不需要它。
   syntheticDnsRanges: Schema.string().default("").volatile(),
+  proxyList: Schema.string().default("").volatile(),
   proxyUrl: Schema.string().default("").volatile(),
   proxyBypass: Schema.string().default("").volatile(),
 });
@@ -2101,6 +2111,7 @@ export function sidecarEnvOf(config: Config): Record<string, string> {
     // 表现为 Page.goto: net::ERR_FAILED。
     DSH_SCRAPLING_SYNTHETIC_RANGES: config.syntheticDnsRanges.get(),
     DSH_SCRAPLING_PROXY: proxyOf(config),
+    DSH_SCRAPLING_PROXY_LIST: config.proxyList.get(),
     DSH_SCRAPLING_PROXY_BYPASS: config.proxyBypass.get(),
     // 写方法这一档同样两侧各判一次：这一份送过去让 Python 硬拒，而 Host 这边直接不把
     // method/body 摆到模型可见前。给 "0" 而不是留空，是为了在进程环境里一眼读得出表态。

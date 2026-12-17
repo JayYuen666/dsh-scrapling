@@ -85,8 +85,6 @@ export interface ProbeFacts {
   noiseTagsActuallyStripped: string[];
   /** ``SQLiteStorageSystem`` 的构造参数。 */
   storageInitParams: string[];
-  /** 当前上游是否仍收构造参数 ``executable_path``（0.5.2 起为假）。 */
-  executableArgSupported: boolean;
   /** stealth 会话按本仓参数真造出来后拿到的启动参数条数。 */
   stealthArgCount: number;
   /** 上游 STEALTH_ARGS 的条数。 */
@@ -570,7 +568,6 @@ export function assertProbeReport(parsed: unknown): ProbeReport {
   for (const field of FACTS_NUMBER_FIELDS) {
     requireKind(facts, field, "number", "facts.");
   }
-  requireKind(facts, "executableArgSupported", "boolean", "facts.");
   requireSpiderDefaults(facts["spiderDefaults"]);
   // type-escape: 逐字段 requireKind 校验过才收口，静态类型只能在这里从运行期形状铸出
   return parsed as unknown as ProbeReport;

@@ -3,23 +3,31 @@
 // 写明的契约，不从实现派生。
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
-import fc from "fast-check";
+import {
+  array as fcArray,
+  assert as fcAssert,
+  boolean as fcBoolean,
+  integer as fcInteger,
+  property as fcProperty,
+  record as fcRecord,
+  stringMatching as fcStringMatching,
+} from "fast-check";
 
 import { FrameSplitter, FrameError, encodeFrame } from "../../lib/jsonl.ts";
 import { redactUrlSecrets } from "../../lib/url-policy.ts";
 
 /** 帧载荷：单行 JSON 对象（不含换行）。 */
-const framePayloadArb = fc.record(
-  { id: fc.stringMatching(/^h\d{1,3}$/u), seq: fc.integer({ min: 0, max: 999 }) },
+const framePayloadArb = fcRecord(
+  { id: fcStringMatching(/^h\d{1,3}$/u), seq: fcInteger({ min: 0, max: 999 }) },
   { requiredKeys: [] },
 );
 
 describe("frame 切块重组的性质", () => {
-  it("任意切块方式喂入，吐出的帧序列与整段喂入完全一致", () => {
-    fc.assert(
-      fc.property(
-        fc.array(framePayloadArb, { maxLength: 6 }),
-        fc.integer({ min: 1, max: 12 }),
+  it("任意切块方式喂入，吐出的帧序列与整段喂入完全一致", async () => {
+    await fcAssert(
+      fcProperty(
+        fcArray(framePayloadArb, { maxLength: 6 }),
+        fcInteger({ min: 1, max: 12 }),
         (frames, sliceCount) => {
           const stream = frames.map((frame) => `${encodeFrame(frame)}\n`).join("");
           // 随机切块：按 sliceCount 个等宽窗切开（切块边界与帧边界刻意不对齐）。
@@ -58,18 +66,18 @@ describe("frame 切块重组的性质", () => {
 });
 
 describe("url 脱敏的性质", () => {
-  const userArb = fc.stringMatching(/^[a-z0-9]{3,8}$/u);
-  const secretArb = fc.stringMatching(/^[A-Za-z0-9]{8,16}$/u);
-  const hostArb = fc.stringMatching(/^example-[a-z0-9]{1,6}\.invalid$/u);
+  const userArb = fcStringMatching(/^[a-z0-9]{3,8}$/u);
+  const secretArb = fcStringMatching(/^[A-Za-z0-9]{8,16}$/u);
+  const hostArb = fcStringMatching(/^example-[a-z0-9]{1,6}\.invalid$/u);
 
-  it("任意带 userinfo 的 URL，产物永不含明文口令；scheme 与路径保留", () => {
-    fc.assert(
-      fc.property(
+  it("任意带 userinfo 的 URL，产物永不含明文口令；scheme 与路径保留", async () => {
+    await fcAssert(
+      fcProperty(
         userArb,
         secretArb,
         hostArb,
-        fc.boolean(),
-        fc.boolean(),
+        fcBoolean(),
+        fcBoolean(),
         (user, secret, host, https, trailing) => {
           const scheme = https ? "https" : "http";
           const url = `${scheme}://${user}:${secret}@${host}/a/b${trailing ? "/" : ""}`;
@@ -83,18 +91,18 @@ describe("url 脱敏的性质", () => {
     );
   });
 
-  it("路径里的普通 @ 不是 userinfo（探针实测的负例面）", () => {
-    fc.assert(
-      fc.property(hostArb, (host) => {
+  it("路径里的普通 @ 不是 userinfo（探针实测的负例面）", async () => {
+    await fcAssert(
+      fcProperty(hostArb, (host) => {
         const plain = `https://${host}/a@b/c`;
         assert.equal(redactUrlSecrets(plain), plain, "路径中的 @ 被误抹");
       }),
     );
   });
 
-  it("无 scheme 形态（user:pass@host 与协议相对）同样脱敏", () => {
-    fc.assert(
-      fc.property(userArb, secretArb, hostArb, (user, secret, host) => {
+  it("无 scheme 形态（user:pass@host 与协议相对）同样脱敏", async () => {
+    await fcAssert(
+      fcProperty(userArb, secretArb, hostArb, (user, secret, host) => {
         assert.equal(redactUrlSecrets(`${user}:${secret}@${host}/x`).includes(secret), false);
         assert.equal(redactUrlSecrets(`//${user}:${secret}@${host}/x`).includes(secret), false);
       }),

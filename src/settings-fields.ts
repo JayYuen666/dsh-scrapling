@@ -487,6 +487,19 @@ export const SETTINGS_GROUPS: readonly GroupSpec[] = [
     },
     fields: [
       {
+        key: "proxyList",
+        kind: "text",
+        // 列表里每项可以是 http(s) 或 socks5，与单代理字段同一套下游能力；入口不按 url
+        // 校验（那是单值校验），逐项合法性由 Python 侧 configure_from_env 过滤并记日志。
+        secret: true,
+        label: { zh: "代理轮换列表", en: "Proxy rotation list" },
+        hint: {
+          zh: "逗号或换行分隔的多个代理地址（每项格式同代理地址）。至少两项时静态抓取、爬虫与一次性浏览器抓取逐请求轮换；浏览器会话与登录态存取固定用第一项。填了就压过代理地址、环境变量与系统代理。值按密码遮罩显示。",
+          en: "Comma- or newline-separated proxy URLs (same format as Proxy URL). With two or more entries, static fetches, crawls and one-off browser fetches rotate per request; browser sessions and saved login state use the first entry. Outranks Proxy URL, environment proxies and OS settings. Masked like a password.",
+        },
+        fallback: "",
+      },
+      {
         key: "proxyUrl",
         kind: "text",
         format: "url",

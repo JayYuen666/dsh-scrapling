@@ -1,16 +1,16 @@
 """py/guard.py —— 浏览器路径的网络守卫。
 
 Scrapling 自己**没有任何** SSRF 防护：Playwright 原生跟随重定向，也没有拦截层。
-本模块用 Scrapling 的 `page_setup` 钩子注册**唯一一个** route handler，在每个请求
-真正发出前判定目标地址，命中私网/元数据端点就 abort。
+本模块用 Scrapling 的 `page_setup` 钩子注册一条 route handler，在每个请求真正发出前
+判定目标地址，命中私网/元数据端点就 abort。
 
 为什么不直接把守卫写在 Node 侧：浏览器侧的每一个子请求都发生在 Python 进程里，Host
 侧看不到；而重定向是 Playwright 在 Python 内部跟进的，Node 侧更无从逐跳判定。
 
-为什么只注册一个 handler：Playwright 的 route 是「后注册的优先」，两个 handler 同时
-匹配时前一个会被 `continue_()` 掉而永不执行。所以 SSRF 与广告拦截必须**合并在同一个
-handler 里**；对应地，调用 Scrapling 时必须把 `block_ads` / `blocked_domains` /
-`disable_resources` 全关掉（见 `adapters.py`），否则 Scrapling 自己也会注册一个。
+为什么能与上游的广告拦截叠加：Playwright 的 route 是「后注册的优先」。上游 0.5.3 起把
+广告拦截与内部请求检查放进 `playwright_blocker`，它在 `page_setup` 之前注册；本模块在
+`page_setup` 里注册的守卫后注册、因而先执行，放行时调用 `route.fallback()` 把请求交回
+上游那条，所以本模块不要求关闭 `block_ads` / `blocked_domains`。
 
 `page_setup` 的回调由本模块提供，**不接受任何模型入参** —— 沿用 Scrapling 官方 MCP
 的 `_EXCLUDED_FETCH_KEYS` 原则：模型只传数据，不传可执行对象。
@@ -55,10 +55,14 @@ NAT64_PREFIXES_ENV = "DSH_SCRAPLING_NAT64_PREFIXES"
 SYNTHETIC_RANGES_ENV = "DSH_SCRAPLING_SYNTHETIC_RANGES"
 
 # 抓取走的代理地址与它的绕过清单，逗号分隔的清单项形如 NO_PROXY。判定顺序是
-# 「设置卡 proxyUrl → 环境里的代理变量 → 操作系统代理设置 → 直连」，详见
-# :func:`proxy_for`。
+# 「绕过清单 → 设置卡 proxyList（至少两项时轮换，取第一项定会话）→ 设置卡 proxyUrl →
+# 环境里的代理变量 → 操作系统代理设置 → 直连」，详见 :func:`proxy_for`。
 PROXY_ENV = "DSH_SCRAPLING_PROXY"
 PROXY_BYPASS_ENV = "DSH_SCRAPLING_PROXY_BYPASS"
+# 代理轮换列表（逗号或换行分隔）。至少两项时静态抓取与一次性浏览器抓取按请求轮流使用；
+# 浏览器会话、登录态存取与流式下载的会话固定用第一项。非空时压过单代理 proxyUrl、环境
+# 代理变量与系统代理。
+PROXY_LIST_ENV = "DSH_SCRAPLING_PROXY_LIST"
 
 # 是否把 POST/PUT/DELETE 这类**写方法**开放给模型。默认不设 ⇒ 关 ⇒ 最严。
 #
@@ -92,6 +96,16 @@ SYNTHETIC_POOLS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (ip
 
 # 抓取走的代理（部署设置）。留空表示依次跟随环境里的代理变量与操作系统的代理设置。
 PROXY_URL = ""
+
+# 代理轮换列表（部署设置）。至少两项时启用轮换；curl 路径见 :func:`proxy_rotator_for`，
+# 浏览器路径见 :func:`browser_proxy_rotator_for`。
+PROXY_LIST: tuple[str, ...] = ()
+_PROXY_ROTATOR_LOCK = threading.Lock()
+_PROXY_ROTATOR: Any = None
+# 浏览器引擎不认 socks5h，也不接受本包给 curl 的原始 URL 形态；这一份轮换器存
+# ``split_proxy`` 折好的 Playwright 字典，与 curl 用的原始字符串轮换器分开维护。
+_BROWSER_PROXY_ROTATOR: Any = None
+_BROWSER_PROXY_ROTATOR_SOURCE: tuple[str, ...] = ()
 
 # 不走代理的主机名（逗号分隔，对应 NO_PROXY）。命中时该请求直连。
 PROXY_BYPASS = ""
@@ -211,6 +225,7 @@ def configure_from_env() -> None:
     configure(nat64_prefixes=prefixes)
 
     global SYNTHETIC_NETWORKS, PROXY_URL, PROXY_BYPASS, ALLOW_WRITE_METHODS, _BYPASS_ENTRIES  # noqa: PLW0603 —— 启动时定一次
+    global PROXY_LIST, _PROXY_ROTATOR, _BROWSER_PROXY_ROTATOR, _BROWSER_PROXY_ROTATOR_SOURCE  # noqa: PLW0603 —— 同上
     global ALLOW_BROWSER_ACTIONS, ALLOW_FILE_DOWNLOADS  # noqa: PLW0603
     global _ENV_PROXIES, _ENV_BYPASS, _SYSTEM_PROXIES, _PAC_NOTICE  # 同上
     networks: list[ipaddress.IPv4Network] = []
@@ -230,6 +245,22 @@ def configure_from_env() -> None:
     SYNTHETIC_NETWORKS = tuple(networks)
     PROXY_URL = os.environ.get(PROXY_ENV, "").strip()
     PROXY_BYPASS = os.environ.get(PROXY_BYPASS_ENV, "").strip()
+    parsed_list: list[str] = []
+    for item in os.environ.get(PROXY_LIST_ENV, "").replace(",", "\n").splitlines():
+        text = item.strip()
+        if not text or text in parsed_list:
+            continue
+        if split_proxy(text) is None:
+            _log(
+                f"ignoring an unusable {PROXY_LIST_ENV} entry: {redact_url_secrets(text)!r}"
+                f" (scheme must be one of {_PROXY_SCHEMES})"
+            )
+            continue
+        parsed_list.append(text)
+    PROXY_LIST = tuple(parsed_list)
+    _PROXY_ROTATOR = None
+    _BROWSER_PROXY_ROTATOR = None
+    _BROWSER_PROXY_ROTATOR_SOURCE = ()
     # 写方法开关只认那几种明确写法：拼错的值（"ture"）必须按关闭处理，而不是被
     # `bool("非空")` 读成开 —— 一个安全开关的默认失败方向是收紧。
     ALLOW_WRITE_METHODS = os.environ.get(ALLOW_WRITE_METHODS_ENV, "").strip().lower() in ("1", "true", "yes", "on")
@@ -265,7 +296,7 @@ def configure_from_env() -> None:
             f"system proxy is a PAC script ({redact_url_secrets(_PAC_NOTICE)}); it is not evaluated here — "
             f"set {PROXY_ENV} (the settings card's proxy) to the proxy address you want"
         )
-    if _SYSTEM_PROXIES and not (PROXY_URL or _ENV_PROXIES):
+    if _SYSTEM_PROXIES and not (PROXY_LIST or PROXY_URL or _ENV_PROXIES):
         # 只在「本来要直连、却发现系统里开着代理」时记一行：这时候用户看到的现象是
         # 「浏览器能上，本插件抓不到」，这行日志就是他们要找的那条线索。
         _log(f"following the system proxy for fetches: {sorted(_SYSTEM_PROXIES.values())}")
@@ -520,11 +551,13 @@ def _proxy_scheme_key(url: str) -> str:
 def proxy_for(url: str) -> str:
     """这次请求该走哪个代理；空串 = 直连。
 
-    顺序是**设置卡 proxyUrl → 环境里的代理变量 → 操作系统的代理设置 → 直连**，绕过清单
-    横切在最前（命中即直连，无论代理来自哪边）。设置里填了 proxyUrl 时后面两档整份被忽略：
-    显式设置就该压过隐式来源，否则「我明明填了 7890 却还在走 1080」这类问题无从查起。
+    顺序是**绕过清单 → 设置卡 proxyList → 设置卡 proxyUrl → 环境里的代理变量 →
+    操作系统的代理设置 → 直连**。绕过清单横切在最前（命中即直连，无论代理来自哪边）；
+    轮换列表至少两项时，这里返回第一项（供不知道如何轮换的调用方与会话定档用），
+    会轮换的路径走 :func:`proxy_rotator_for` 或 :func:`next_rotating_proxy`。显式设置
+    压过后面所有隐式来源：否则「我明明填了 7890 却还在走 1080」这类问题无从查起。
 
-    三档各有各的存在理由，少一档就有一类用户抓不到东西：设置卡是显式意图；环境变量覆盖
+    各档各有各的存在理由，少一档就有一类用户抓不到东西：设置卡是显式意图；环境变量覆盖
     CI、ssh 会话、docker exec 这类只在 shell 里 export 过的地方；系统代理是 macOS 与
     Windows 上代理软件的默认形态（Clash Verge、Surge 等把「系统代理」一勾浏览器立刻就上，
     而 curl_cffi 对它一无所知）。
@@ -534,6 +567,8 @@ def proxy_for(url: str) -> str:
     """
     if _is_bypassed(urlparse(url).hostname or ""):
         return ""
+    if PROXY_LIST:
+        return PROXY_LIST[0]
     if PROXY_URL:
         return PROXY_URL
     key = _proxy_scheme_key(url)
@@ -553,9 +588,109 @@ def proxies_for(url: str) -> dict[str, str] | None:
     :param url: 待判定的完整 URL
     :returns: 代理表，或 None 表示交给底层自己判断
     """
-    if not (PROXY_URL or PROXY_BYPASS or _BYPASS_ENTRIES or _ENV_PROXIES or _SYSTEM_PROXIES):
+    if not (PROXY_LIST or PROXY_URL or PROXY_BYPASS or _BYPASS_ENTRIES or _ENV_PROXIES or _SYSTEM_PROXIES):
         return None
     return {"all": proxy_for(url)}
+
+
+def rotation_enabled() -> bool:
+    """当前部署是否启用了多代理轮换（列表里至少两项合法地址）。
+
+    :returns: 是否启用轮换
+    """
+    return len(PROXY_LIST) >= 2
+
+
+def proxy_rotator() -> Any:
+    """当前部署供 curl 路径使用的共享 ``ProxyRotator``；列表不足两项时返回 None。
+
+    上游的 ``ProxyRotator`` 自带锁并按循环策略发代理。实例在部署状态变化时重建：测试直接
+    改 ``PROXY_LIST`` 后不需要手动清缓存。这里保留原始代理字符串，curl 能力原样交给
+    libcurl（包括 ``socks5h://`` 的代理端解析 DNS 语义）。
+
+    :returns: 共享轮换器，或 None
+    """
+    global _PROXY_ROTATOR  # noqa: PLW0603 —— 进程级缓存
+    if len(PROXY_LIST) < 2:
+        return None
+    with _PROXY_ROTATOR_LOCK:
+        if _PROXY_ROTATOR is None or tuple(_PROXY_ROTATOR.proxies) != PROXY_LIST:
+            from scrapling.engines.toolbelt.proxy_rotation import ProxyRotator
+
+            _PROXY_ROTATOR = ProxyRotator(list(PROXY_LIST))
+        return _PROXY_ROTATOR
+
+
+def browser_proxy_rotator() -> Any:
+    """当前部署供浏览器引擎使用的共享 ``ProxyRotator``；每项已折成 Playwright 代理字典。
+
+    上游 ``StealthySession`` 在轮换模式下对每次 fetch/重试取出的代理调用
+    ``construct_proxy_dict``，只接受 ``http`` / ``https`` / ``socks4`` / ``socks5``；
+    这里用 :func:`split_proxy` 把 ``socks5h`` 折成 ``socks5`` 并解掉凭据的
+    percent-encoding，与单代理浏览器路径保持同一份转换。列表不足两项时返回 None。
+
+    :returns: 浏览器形态的共享轮换器，或 None
+    """
+    global _BROWSER_PROXY_ROTATOR, _BROWSER_PROXY_ROTATOR_SOURCE  # noqa: PLW0603 —— 进程级缓存
+    if len(PROXY_LIST) < 2:
+        return None
+    with _PROXY_ROTATOR_LOCK:
+        if _BROWSER_PROXY_ROTATOR is None or _BROWSER_PROXY_ROTATOR_SOURCE != PROXY_LIST:
+            entries: list[str | dict[str, str]] = []
+            for raw in PROXY_LIST:
+                entry = split_proxy(raw)
+                if entry is not None:
+                    entries.append(entry)
+            if len(entries) < 2:
+                return None
+            from scrapling.engines.toolbelt.proxy_rotation import ProxyRotator
+
+            _BROWSER_PROXY_ROTATOR = ProxyRotator(entries)
+            _BROWSER_PROXY_ROTATOR_SOURCE = PROXY_LIST
+        return _BROWSER_PROXY_ROTATOR
+
+
+def proxy_rotator_for(url: str) -> Any:
+    """这个 URL 该用的 curl 路径共享 ``ProxyRotator``；直连或未启用轮换时为 None。
+
+    给支持 ``proxy_rotator`` 参数的 Scrapling 静态引擎路径（一次性静态抓取、动态静态会话、
+    爬虫）用。浏览器引擎路径用 :func:`browser_proxy_rotator_for`。
+
+    :param url: 待判定的完整 URL
+    :returns: 轮换器，或 None
+    """
+    if not rotation_enabled():
+        return None
+    if _is_bypassed(urlparse(url).hostname or ""):
+        return None
+    return proxy_rotator()
+
+
+def browser_proxy_rotator_for(url: str) -> Any:
+    """这个 URL 该用的浏览器形态共享 ``ProxyRotator``；直连或未启用轮换时为 None。
+
+    :param url: 待判定的完整 URL
+    :returns: 浏览器形态轮换器，或 None
+    """
+    if not rotation_enabled():
+        return None
+    if _is_bypassed(urlparse(url).hostname or ""):
+        return None
+    return browser_proxy_rotator()
+
+
+def next_rotating_proxy(url: str) -> str | None:
+    """轮换模式下为这一次请求取下一个代理地址。
+
+    给不认 ``proxy_rotator`` 参数的底层调用方（例如流式下载里的 curl_cffi 会话）用。
+
+    :param url: 待判定的完整 URL
+    :returns: 代理地址；未启用轮换或该 URL 直连时为 None
+    """
+    rotator = proxy_rotator_for(url)
+    if rotator is None:
+        return None
+    return str(rotator.get_proxy())
 
 
 def default_proxy() -> str:
@@ -569,7 +704,11 @@ def default_proxy() -> str:
     """
     if any(entry.strip() == "*" for entry in _BYPASS_ENTRIES):
         return ""
-    return PROXY_URL or next(iter(_ENV_PROXIES.values()), "") or next(iter(_SYSTEM_PROXIES.values()), "")
+    return (
+        PROXY_LIST[0]
+        if PROXY_LIST
+        else PROXY_URL or next(iter(_ENV_PROXIES.values()), "") or next(iter(_SYSTEM_PROXIES.values()), "")
+    )
 
 
 def split_proxy(raw: str) -> dict[str, str] | None:
@@ -640,7 +779,9 @@ def proxy_settings() -> dict[str, Any]:
 
     :returns: ``{configured, source, server}``
     """
-    if PROXY_URL:
+    if PROXY_LIST:
+        source, raw = "settings", PROXY_LIST[0]
+    elif PROXY_URL:
         source, raw = "settings", PROXY_URL
     elif _ENV_PROXIES:
         source, raw = "environment", next(iter(_ENV_PROXIES.values()))

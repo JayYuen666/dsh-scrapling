@@ -4,8 +4,8 @@
 与上游对得上。而真实故障形态恰好是**静默失效**：Scrapling 的会话在 fetch 层只认
 ``_fetch_params`` 的那十几个字段（``engines/_browsers/_validators.py``），其余一律
 **丢弃且不报错**；会话级才生效的东西（``record_requests``、``block_ads``、``locale``、
-``timezone_id``、``useragent``、``headless``，以及 0.5.1 及更早的 ``executable_path``）
-从 fetch 传进去就等于没传。表现是「设置卡拧了旋钮，行为没变」，日志里一个字都没有。
+``timezone_id``、``useragent``、``headless``）从 fetch 传进去就等于没传。
+表现是「设置卡拧了旋钮，行为没变」，日志里一个字都没有。
 
 做法：把引擎换成记录器，用**尽可能填满参数**的入参驱动 adapters 的真实代码路径，抓下
 每个调用点实际发出的 kwargs，再逐一问上游：
@@ -775,9 +775,6 @@ def _launch_args(site: str) -> list[str]:
     递进来的那套反检测 flag 上（0.5 起），所以「本仓到底发没发 extra_flags」这件事只能问
     上游产物本身，而不是读我们那张表。
 
-    ``executable_path`` 在造之前摘掉：它是本机文件路径而不是启动参数，留着等于把
-    「参数面」与「上游按设计不传」两件事混成同一个读数。
-
     :param site: 调用点名字（必须是 stealth 的会话级站点）
     :returns: 最终的 chromium 启动参数；造不出来时给空表
     """
@@ -787,9 +784,8 @@ def _launch_args(site: str) -> list[str]:
     import scrapling.fetchers as fetchers
 
     kwargs = dict(call["kwargs"])
-    # page_setup 是回调，与启动参数无关；executable_path 见上面说明。
-    for drop in ("page_setup", "executable_path"):
-        kwargs.pop(drop, None)
+    # page_setup 是回调，与启动参数无关。
+    kwargs.pop("page_setup", None)
     try:
         session = fetchers.StealthySession(**kwargs)
     except Exception:  # noqa: BLE001 —— 造不出来本身就是结论，由调用侧按空表判
@@ -945,8 +941,6 @@ def facts() -> dict[str, Any]:
         ],
         "noiseTagsActuallyStripped": _stripped_tags(),
         "storageInitParams": sorted(_init_keys(_real_storage())),
-        # 0.5.0/0.5.1 仍收构造参数 executable_path，0.5.2 起只认环境变量。
-        "executableArgSupported": adapters._executable_path_arg_supported(),
         # 反检测参数的条数基线：本仓发出的 kwargs 真造一次 stealth 会话后拿到的启动参数条数。
         # 钉的是「这套 flag 还在、没被 extra_flags 之类的输入整段换掉」。
         "stealthArgCount": len(_launch_args("browser.render")),

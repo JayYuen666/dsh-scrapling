@@ -129,7 +129,7 @@ THE SOFTWARE.
 
 | 依赖 | 版本 | 许可 | 引入方 |
 | --- | --- | --- | --- |
-| `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.3.5） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
+| `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.3.6） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
 | `scrapling` | 0.5.4 | BSD-3-Clause | Python sidecar |
 | `pypdf` | 7.2.0 | BSD-3-Clause | 可选 `documents` 能力包的 PDF 文本读取 |
 | `browserforge` | 1.2.4 | MIT | Scrapling 静态抓取的浏览器头生成 |
@@ -170,14 +170,14 @@ THE SOFTWARE.
 
 | 包 | 声明范围 |
 | --- | --- |
-| `@deepseek-ai/dsh` | ^0.3.0-rc.2 |
-| `@deepseek-ai/dsh-error` | ^0.3.0-rc.2 |
-| `@deepseek-ai/dsh-llm` | ^0.3.0-rc.2 |
-| `@deepseek-ai/dsh-output-retention` | ^0.3.0-rc.2 |
-| `@deepseek-ai/dsh-tools` | ^0.3.0-rc.2 |
-| `@deepseek-ai/dsh-typert-protocol` | ^0.3.0-rc.2 |
-| `@deepseek-ai/dsh-web` | ^0.3.0-rc.2 |
-| `@deepseek-ai/schemastery` | ^3.20.0 |
+| `@deepseek-ai/dsh` | ^0.3.0-rc.3 |
+| `@deepseek-ai/dsh-error` | ^0.3.0-rc.3 |
+| `@deepseek-ai/dsh-llm` | ^0.3.0-rc.3 |
+| `@deepseek-ai/dsh-output-retention` | ^0.3.0-rc.3 |
+| `@deepseek-ai/dsh-tools` | ^0.3.0-rc.3 |
+| `@deepseek-ai/dsh-typert-protocol` | ^0.3.0-rc.3 |
+| `@deepseek-ai/dsh-web` | ^0.3.0-rc.3 |
+| `@deepseek-ai/schemastery` | ^3.20.1 |
 | `react` | ^19.3.1 |
 | `react-dom` | ^19.3.1 |
 

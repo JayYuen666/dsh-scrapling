@@ -415,6 +415,7 @@ function makeConfig(overrides: Record<string, unknown> = {}): ConfigType {
     answerMaxTokens: pick("answerMaxTokens", 2000),
     allowedHosts: pick("allowedHosts", ""),
     syntheticDnsRanges: pick("syntheticDnsRanges", ""),
+    proxyList: pick("proxyList", ""),
     proxyUrl: pick("proxyUrl", ""),
     proxyBypass: pick("proxyBypass", ""),
   };

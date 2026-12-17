@@ -534,7 +534,7 @@ describe("测试架：展开器与 effect 时机", () => {
     const rendered = expand(renderProbe());
 
     // 渲染期一次都不执行：effect 里那句 setCount 若在此刻跑，drawCard 的 cursor 归零会让
-    // 后续槽位错位，而本卡 54 个控件的断言仍可能全绿。
+    // 后续槽位错位，而本卡 55 个控件的断言仍可能全绿。
     expect(seen).toStrictEqual([]);
     expect(hostNodes(rendered)[0]?.props.value).toBe(0);
 
@@ -616,7 +616,7 @@ describe("scrapling 设置卡：渲染结构", () => {
 
   afterEach(runCleanups);
 
-  it("page 视图按字段表渲染 7 组、54 个控件，组标题与说明取自字典", () => {
+  it("page 视图按字段表渲染 7 组、55 个控件，组标题与说明取自字典", () => {
     const { form } = formOf({});
     const card = mountCard({ ...PAGE, t, form });
     const tree = card.tree();
@@ -636,7 +636,7 @@ describe("scrapling 设置卡：渲染结构", () => {
     // 这两个数字**刻意不从 SETTINGS_GROUPS 推导**：上面那个循环的期望值来自同一张表，
     // 表被删空时它照样全绿。独立写死的规模才是「字段表面变了要有人确认」的哨兵，
     // 代价是改表时要同步这两个数（本仓判据要求期望值独立写死，不接受自证）。
-    expect(fields).toBe(54);
+    expect(fields).toBe(55);
     expect(SETTINGS_GROUPS).toHaveLength(7);
   });
 
@@ -841,21 +841,31 @@ describe("scrapling 设置卡：渲染结构", () => {
     );
   });
 
-  it("凭据字段默认遮罩，点「显示」后切成明文", () => {
-    const { form } = formOf({ proxyUrl: "http://127.0.0.1:7890" });
+  it("凭据字段默认遮罩，点「显示」后各自切成明文", () => {
+    const { form } = formOf({
+      proxyList: "http://a.proxy:1\nhttp://b.proxy:2",
+      proxyUrl: "http://127.0.0.1:7890",
+    });
     const card = mountCard({ ...PAGE, t, form });
-    const reveal = hostNodes(card.tree()).find((node) =>
-      classNameOf(node).includes("dsu-secretEye"),
-    );
-    if (reveal === undefined) {
-      throw new Error("找不到凭据字段的显示按钮");
+
+    for (const field of ["proxyList", "proxyUrl"] as const) {
+      const nodes = hostNodes(card.tree());
+      const index = nodes.findIndex(
+        (node) =>
+          node.props["data-field"] === field && classNameOf(node).includes("dsu-secretInput"),
+      );
+      const reveal = index === -1 ? undefined : nodes[index + 1];
+
+      if (reveal === undefined || !classNameOf(reveal).includes("dsu-secretEye")) {
+        throw new Error(`找不到字段 ${field} 的显示按钮`);
+      }
+
+      expect(controlOf(card.tree(), field).props.type).toBe("password");
+
+      click(reveal);
+
+      expect(controlOf(card.tree(), field).props.type).toBe("text");
     }
-
-    expect(controlOf(card.tree(), "proxyUrl").props.type).toBe("password");
-
-    click(reveal);
-
-    expect(controlOf(card.tree(), "proxyUrl").props.type).toBe("text");
   });
 
   it("只读：控件与保存按钮一起禁用，状态说明可见", () => {

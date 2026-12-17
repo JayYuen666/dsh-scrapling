@@ -12,7 +12,7 @@
   <a href="https://github.com/JayYuen666/dsh-scrapling/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/JayYuen666/dsh-scrapling/ci.yml?branch=main&style=flat-square&label=ci" alt="ci" /></a>
   <img src="https://img.shields.io/badge/license-MIT-4c1?style=flat-square" alt="MIT" />
   <img src="https://img.shields.io/badge/node-%3E%3D24.22.3-4c1?style=flat-square&logo=nodedotjs&logoColor=white" alt="node" />
-  <img src="https://img.shields.io/badge/dsh-%5E0.3.0--rc.2-658EFF?style=flat-square" alt="dsh" />
+  <img src="https://img.shields.io/badge/dsh-%5E0.3.0--rc.3-658EFF?style=flat-square" alt="dsh" />
   <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/powered_by_dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white" alt="powered by dsh" /></a>
 </p>
 
@@ -54,7 +54,7 @@ dsh plugin --profile web add @jayyuen66/dsh-scrapling
 卸载用 `dsh plugin --profile web remove @jayyuen66/dsh-scrapling`。包在公共 npm registry 上，安装不需要凭据，也不需要 scoped-registry 配置。
 
 - **需要 Node.js `>=24.22.3`。** 这条声明的是本包统一的发布下限，不是 Node 22.18 的类型剥离线；宿主能否启动仍由宿主自己的 `engines.node` 决定。
-- **需要宿主 `dsh` 在 `0.3.0-rc.2` 这条线上。** 宿主真正读的是 `engines.dsh`（`^0.3.0-rc.2`），且它单独决定；窗口外的宿主会被拒，需要显式风险授权 `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`。支持窗口是滚动的，这一句里的版本号不是长期承诺。
+- **需要宿主 `dsh` 在 `0.3.0-rc.3` 这条线上。** 宿主真正读的是 `engines.dsh`（`^0.3.0-rc.3`），且它单独决定；窗口外的宿主会被拒，需要显式风险授权 `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`。支持窗口是滚动的，这一句里的版本号不是长期承诺。
 - **需要 Python 3.14+ 且装了 Scrapling**——由 `pythonBin` 指定，或按固定链找到（macOS arm64 的托管 venv → 源码检出的仓内 `_env/.venv` → `PATH` 上的 `python3`/`python`）。选中的是哪一支，装载时会打进日志；缺 Scrapling 时报错里带着可照抄的安装行：
 
 ```sh
@@ -70,7 +70,7 @@ python -m patchright install chromium
 
 ### shared 的版本下限
 
-本包声明 `^0.3.5`。profile 用 pnpm `overrides` 钉得更低时，会装到一份缺少运行期所导入名字的副本，宿主启动时报 `N entries did not activate` 加 `does not provide an export named ...`——装得上、永不加载，而单仓 CI 看不见这一类。
+本包声明 `^0.3.6`。profile 用 pnpm `overrides` 钉得更低时，会装到一份缺少运行期所导入名字的副本，宿主启动时报 `N entries did not activate` 加 `does not provide an export named ...`——装得上、永不加载，而单仓 CI 看不见这一类。
 
 bundle 顺序也会决定这件事：多个 bundle 插入同名 `dsh-plugin-shared` 行时，由 `dsh.profile.bundles` 里最靠前且声明该依赖的 bundle 决定加载哪份。请让最终拿到的那份不低于本包声明的版本；混装新旧插件时先统一升级。本版起的客户端样式表（`meta.stylesheets`）、`ProgressBar` 与保存回路的 `useInvalidFields.clear({ guard })` 需要 `0.3.4` 或更晚，`scripts/gates.mjs` 用的 `./tool/gates` 也不在 `0.3.3` 里。
 
@@ -200,10 +200,10 @@ dsh-scrapling setup --status
 
 - **`mcp` 模式**的 server 跑在插件自己的宿主进程里、调同一个 sidecar——URL 闸门、会话、作业与 adaptive 存储与原生工具同一套。端点 `http://127.0.0.1:<mcpPort>/mcp`（默认 `39217`），只绑回环；声明体积超 1 MiB 得 `413`，其余路径 `404`。鉴权：设 `DSH_SCRAPLING_MCP_TOKEN` 后每个请求必须带 `Authorization: Bearer <token>`；token 只从环境读。工具就是原生注册的那批 `ToolDefinition`；`scrapling_answer` 不外供（外部客户端没有会话模型），`search` 工具只存在于这个面上。MCP 裸名去掉 `scrapling_` 前缀（`mcp__scrapling__fetch`，依此类推）。
 - **宿主有 `mcpManager` 时**（`web-app` 与 `sdk-app` 组合包挂载）插件装载即注册 server：不需要装 `dsh-mcp-client`、也不需要 profile 条目。升级后仍留着手工条目的，改用动态注册时要把它删掉——否则 manager 拒收重名的 server。
-- **手工接入（CLI/headless）** 需要 `@deepseek-ai/dsh-mcp-client` 钉与宿主逐字同版的构建（默认 `0.3.0-rc.2`；被豁免的旧宿主用 `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1`，`next` 跟 beta 线）：
+- **手工接入（CLI/headless）** 需要 `@deepseek-ai/dsh-mcp-client` 钉与宿主逐字同版的构建（默认 `0.3.0-rc.3`；被豁免的旧宿主用 `0.3.0-rc.2` / `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1`，`next` 跟 beta 线）：
 
 ```bash
-dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.3.0-rc.2
+dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.3.0-rc.3
 ```
 
 ```yaml
@@ -267,10 +267,11 @@ dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.3.0-rc.2
 一次抓取从哪儿出去，按这个顺序取第一个命中的：
 
 1. `proxyBypass` 或环境里的 `NO_PROXY` 命中这台主机 -> 直连。
-2. 设置卡上的 `proxyUrl` 非空 -> 用它。
-3. 环境里的 `http_proxy` / `https_proxy` / `all_proxy` -> 用对应槽位。
-4. 操作系统的代理设置（macOS `scutil --proxy`、Windows Internet Settings）-> 用它。
-5. 都没有 -> 直连。
+2. 设置卡上的 `proxyList` 非空 -> 至少两项时静态抓取、爬虫与一次性浏览器抓取逐请求轮换，任一项还会用于流式下载按跳取代理；浏览器会话、登录态存取与附件回退会话固定用第一项。
+3. 设置卡上的 `proxyUrl` 非空 -> 用它。
+4. 环境里的 `http_proxy` / `https_proxy` / `all_proxy` -> 用对应槽位。
+5. 操作系统的代理设置（macOS `scutil --proxy`、Windows Internet Settings）-> 用它。
+6. 都没有 -> 直连。
 
 **配不配代理，工具都开箱即用，没有必填项**——解析出的代理会显式交给浏览器引擎，因为 Chromium 不读 `HTTP_PROXY`。值得知道的：
 
@@ -284,7 +285,7 @@ dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.3.0-rc.2
 | PAC（自动配置脚本） | 不求值；stderr 提示去设 `proxyUrl` | 浏览器按系统设置原生跟随 |
 
 - **代理与合成 DNS 是两个问题。** fake-ip 型代理把所有域名解析进非公共段，闸门本会全拒；闸门自己能认出这类解析器，但只自动放宽 `198.18.0.0/15`，而私网、回环与链路本地地址在配了代理的机器上照样拒绝。其他段（包括 `100.64.0.0/10`）必须显式写进 `syntheticDnsRanges`。
-- **浏览器会话的代理在 `scrapling_session_open` 时定死**——换代理要新开上下文，等于丢掉会话的 cookie 与登录态。静态会话逐请求决定。
+- **浏览器会话的代理在 `scrapling_session_open` 时定死**——换代理要新开上下文，等于丢掉会话的 cookie 与登录态。静态会话逐请求决定；`proxyList` 在浏览器会话里只用固定第一项。
 - **有代理时 WebRTC 泄露一并堵上**（强制 `blockWebrtc`，不经模型输入）。
 - **凭据不进日志也不进能力帧**：代理摘要只回 `scheme://host:port` 加命中的那一档；安装器的 stderr 与下载 URL 走同一道脱敏闸门。
 

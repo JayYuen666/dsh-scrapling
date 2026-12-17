@@ -197,11 +197,6 @@ describe("上游 Scrapling 契约：适配器发出的关键字必须被上游�
       "block_webrtc",
       "allow_webgl",
     ];
-    // executable_path 是 0.5.1 及更早才存在的构造参数；0.5.2 起改由
-    // SCRAPLING_EXECUTABLE_PATH 直达引擎。两边各判一次，而不是简单地放过这一枚。
-    if (report.facts.executableArgSupported) {
-      stealthOpen.push("executable_path");
-    }
     const WANTED: Record<string, string[]> = {
       "session.open.static": ["impersonate", "timeout"],
       [STEALTH_OPEN_SITE]: stealthOpen,
@@ -213,10 +208,11 @@ describe("上游 Scrapling 契约：适配器发出的关键字必须被上游�
       }
     }
 
+    // 浏览器二进制只走 SCRAPLING_EXECUTABLE_PATH 环境变量，任何参数面都不发 executable_path。
     expect(
       open.get(STEALTH_OPEN_SITE)?.has("executable_path"),
-      "0.5.2 起不该再发 executable_path（它只会被静默丢弃），旧版上游则必须发",
-    ).toBe(report.facts.executableArgSupported);
+      "不该再发 executable_path（上游只认环境变量）",
+    ).toBe(false);
   });
 
   it("stealth 路径的三条不变量都成立（不发 extra_flags、走代理时 block_webrtc 为真、参数仍在）", () => {
