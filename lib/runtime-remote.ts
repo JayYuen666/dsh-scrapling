@@ -68,6 +68,56 @@ function isLive(status: RuntimeJobStatus): boolean {
   return status === "running" || status === "stopping";
 }
 
+/** 旧 label 的最后一个空白分隔段是能力包名；非合法包名时返回 null。 */
+function packFromLabel(label: string): RuntimePack | null {
+  const tail = label.split(" ").at(-1);
+  return isRuntimePack(tail) ? tail : null;
+}
+
+/**
+ * 从作业元数据里取能力包。
+ *
+ * 钉版的 `@deepseek-ai/dsh-jobs` 0.4.0-alpha.1 的 `JobView` 只有 kind/label/description
+ * 等字段，`JobSpec` 也没有可持久化的元数据槽（jobs-local 只登记固定字段），因此当前本包
+ * 自建作业仍只能把 pack 写进 label。这里按可能的结构化位置做前向兼容：直接的 `pack`，
+ * `meta`/`metadata` 里的 `pack`，以及结构化 `operation`（对象）里的 `pack`。
+ * 取值不是已知能力包时返回 null，由 {@link packFromLabel} 兜底。
+ */
+function packFromStructured(record: Record<string, unknown>): RuntimePack | null {
+  const direct = field(record, "pack");
+  if (isRuntimePack(direct)) {
+    return direct;
+  }
+  const operation = field(record, "operation");
+  if (isRecord(operation)) {
+    const operationPack = field(operation, "pack");
+    if (isRuntimePack(operationPack)) {
+      return operationPack;
+    }
+  }
+  return null;
+}
+
+export function structuredPackOf(view: unknown): RuntimePack | null {
+  if (!isRecord(view)) {
+    return null;
+  }
+  const top = packFromStructured(view);
+  if (top !== null) {
+    return top;
+  }
+  for (const containerKey of ["meta", "metadata"] as const) {
+    const container = field(view, containerKey);
+    if (isRecord(container)) {
+      const nested = packFromStructured(container);
+      if (nested !== null) {
+        return nested;
+      }
+    }
+  }
+  return null;
+}
+
 function outputOf(read: JobOutputRead): string {
   const text = read.chunks.map((chunk) => chunk.text).join("");
   return text.length > JOB_OUTPUT_VIEW_CHARS ? text.slice(-JOB_OUTPUT_VIEW_CHARS) : text;
@@ -91,7 +141,9 @@ function outputOf(read: JobOutputRead): string {
  */
 function outputTextOf(jobs: RuntimeJobs, id: JobId, total: number): string {
   try {
-    const from = Math.max(0, total - JOB_OUTPUT_VIEW_CHARS);
+    // total 与 readAt 的起点都是 UTF-8 字节：一个 UTF-16 码元最多占 4 字节，按字符数回退会让
+    // 非 ASCII 日志的窗口不够长（截出来的正文短于展示上限）。
+    const from = Math.max(0, total - JOB_OUTPUT_VIEW_CHARS * 4);
     return outputOf(jobs.readAt(id, from));
   } catch {
     return "";
@@ -115,10 +167,10 @@ export class ScraplingRuntimeService extends TypertRemoteService {
   }
 
   private jobView(jobs: RuntimeJobs | undefined): RuntimeJobView | null {
-    if (this.job === null || jobs === undefined) {
+    const tracked = this.trackedJob(jobs);
+    if (tracked === null || jobs === undefined) {
       return null;
     }
-    const tracked = this.job;
     let status: RuntimeJobStatus;
     let total: number;
     try {
@@ -141,6 +193,45 @@ export class ScraplingRuntimeService extends TypertRemoteService {
       status,
       output: outputTextOf(jobs, tracked.id, total),
     };
+  }
+
+  /**
+   * 找到本实例应跟踪的作业：实例内记录优先，否则按 kind 从注册表恢复最近一条。
+   *
+   * 插件重载后新实例的 `this.job` 是 null，但上一次安装可能仍在跑；不恢复的话状态读成
+   * 没有作业、取消回 404，而第二次安装只能撞上 INSTALL_BUSY。pack 优先取作业元数据里的
+   * 结构化字段；旧宿主或旧作业没有这些字段时，退回 label 的 `<action> <pack>` 尾巴
+   * （pack 名来自固定清单）。
+   */
+  private trackedJob(jobs: RuntimeJobs | undefined): TrackedJob | null {
+    if (this.job !== null) {
+      return this.job;
+    }
+    if (jobs === undefined) {
+      return null;
+    }
+    try {
+      let latest: ReturnType<RuntimeJobs["list"]>[number] | undefined;
+      for (const view of jobs.list()) {
+        if (
+          view.kind === RUNTIME_JOB_KIND &&
+          (latest === undefined || view.startedAt > latest.startedAt)
+        ) {
+          latest = view;
+        }
+      }
+      if (latest === undefined) {
+        return null;
+      }
+      const pack = structuredPackOf(latest) ?? packFromLabel(latest.label);
+      if (pack === null) {
+        return null;
+      }
+      this.job = { id: latest.id, pack };
+      return this.job;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -259,6 +350,7 @@ export class ScraplingRuntimeService extends TypertRemoteService {
     const spec: JobSpec = {
       kind: RUNTIME_JOB_KIND,
       label: `${action} ${pack}`,
+      description: `dsh-scrapling runtime: ${action} ${pack}`,
       run: (job) => {
         const progress = (line: string): void => {
           // 进度回调不能把安装本身打掉：`installCapabilityPack` 是把它当同步回调在 await 链里
@@ -341,11 +433,11 @@ export class ScraplingRuntimeService extends TypertRemoteService {
     if (typeof raw !== "string" || raw.length === 0) {
       return refused(400, "cancel requires a jobId");
     }
-    const tracked = this.job;
+    const jobs = this.deps.jobsOf();
+    const tracked = jobs === undefined ? this.job : this.trackedJob(jobs);
     if (tracked === null || String(tracked.id) !== raw) {
       return refused(404, `unknown jobId: ${raw}`);
     }
-    const jobs = this.deps.jobsOf();
     if (jobs === undefined) {
       return refused(503, "this profile has no jobs backend");
     }

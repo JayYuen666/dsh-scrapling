@@ -89,14 +89,12 @@ export function createDocumentTool(deps: ToolDeps): ToolDefinition {
     isConcurrencySafe: () => true,
     async execute(args, exec: ToolRunContext): Promise<DocumentResult> {
       const requestedBytes =
-        typeof args["maxBytes"] === "number" ? args["maxBytes"] : settings.documentMaxBytes;
+        typeof args.maxBytes === "number" ? args.maxBytes : settings.documentMaxBytes;
       const requestedPages =
-        typeof args["maxPages"] === "number" ? args["maxPages"] : settings.documentMaxPages;
+        typeof args.maxPages === "number" ? args.maxPages : settings.documentMaxPages;
       const requestedOutput =
-        typeof args["maxOutputChars"] === "number"
-          ? args["maxOutputChars"]
-          : settings.maxOutputBytes;
-      const requestedTimeout = args["timeoutSeconds"];
+        typeof args.maxOutputChars === "number" ? args.maxOutputChars : settings.maxOutputBytes;
+      const requestedTimeout = args.timeoutSeconds;
       const timeoutSeconds =
         typeof requestedTimeout === "number" && Number.isFinite(requestedTimeout)
           ? Math.min(requestedTimeout, settings.requestTimeoutSeconds)
@@ -105,13 +103,13 @@ export function createDocumentTool(deps: ToolDeps): ToolDefinition {
         sidecar,
         "document.read",
         {
-          url: args["url"],
+          url: args.url,
           maxBytes: Math.min(requestedBytes, settings.documentMaxBytes),
           maxPages: Math.min(requestedPages, settings.documentMaxPages),
           maxOutputChars: Math.min(requestedOutput, settings.maxOutputBytes),
-          headers: args["headers"] ?? null,
-          cookies: args["cookies"] ?? null,
-          impersonate: args["impersonate"] ?? "",
+          headers: args.headers ?? null,
+          cookies: args.cookies ?? null,
+          impersonate: args.impersonate ?? "",
           timeoutSeconds,
           deployment: {
             documentMaxBytes: settings.documentMaxBytes,
@@ -147,7 +145,7 @@ export function createDocumentTool(deps: ToolDeps): ToolDefinition {
     },
     presentCall: (args) => ({
       card: "generic",
-      title: redactUrlSecrets(args["url"]),
+      title: redactUrlSecrets(args.url),
       kind: "fetch",
     }),
   });

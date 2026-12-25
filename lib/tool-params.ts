@@ -322,6 +322,10 @@ export const crawlModeParamTable = (messages: ScraplingMessages) =>
     },
     sitemapUrl: { type: "string", description: messages.crawlModeSitemapUrlDescription },
     sitemapFollow: { type: "string", description: messages.crawlModeSitemapFollowDescription },
+    sitemapAlternateLinks: {
+      type: "boolean",
+      description: messages.crawlModeSitemapAlternateLinksDescription,
+    },
     feedUrl: { type: "string", description: messages.crawlModeFeedUrlDescription },
     feedType: {
       type: "string",
@@ -330,4 +334,8 @@ export const crawlModeParamTable = (messages: ScraplingMessages) =>
     },
     itertag: { type: "string", description: messages.crawlModeItertagDescription },
     fields: { type: "json", description: messages.crawlModeFieldsDescription },
+    feedNamespaces: {
+      type: "json",
+      description: messages.crawlModeFeedNamespacesDescription,
+    },
   }) as const;

@@ -14,7 +14,7 @@
 
 `mcpToolLoading` 默认 `eager`，`on-demand` 经 `mcp__scrapling__load_tools`；`toolLoading` 共用这一档，改完重启。其余部署表见 README。
 
-![设置卡七组五十四字段：解释器与目录、工具开关、抽取与输出、浏览器行为、超时与回收、网络与安全、页面问答。](images/settings-card.zh.svg)
+![设置卡七组五十六字段：解释器与目录、工具开关、抽取与输出、浏览器行为、超时与回收、网络与安全、页面问答。](images/settings-card.zh.svg)
 
 ![两个来源与七块能力包：core、browser、search、media、documents、mcp、adaptive-redis。](images/runtime-packs.zh.svg)
 

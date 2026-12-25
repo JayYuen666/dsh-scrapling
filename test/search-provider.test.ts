@@ -878,7 +878,7 @@ describe("search provider 检索与按策略读取", () => {
     const second = await provider.search({ query: "second" });
 
     expect(Buffer.byteLength(second.content ?? "", "utf8")).toBeLessThanOrEqual(20);
-    expect(second.truncated).toBe(true);
+    expect(second.truncated).toBe(false);
   });
 
   it("三条各 20,000 字符的正文按字节共享总预算，并保留每页小节", async () => {
@@ -898,14 +898,14 @@ describe("search provider 检索与按策略读取", () => {
     const content = result.content ?? "";
 
     expect(Buffer.byteLength(content, "utf8")).toBeLessThanOrEqual(24_000);
-    expect(result.truncated).toBe(true);
+    expect(result.truncated).toBe(false);
     expect(content).toContain("## A");
     expect(content).toContain("## B");
     expect(content).toContain("## C");
     expect(content).not.toContain("Omitted ");
   });
 
-  it("单页均未截断但小节分隔符将总内容推过预算时仍截断", async () => {
+  it("单页均未截断但小节分隔符将总内容推过预算时仍裁剪正文", async () => {
     const sidecar = makeSidecar({
       hits: [
         { url: PAGE_A, title: "A" },
@@ -920,11 +920,11 @@ describe("search provider 检索与按策略读取", () => {
 
     // 每个小节恰为 8,000 字节，单页预算不截断；两个分隔符再把总内容推到 24,004 字节。
     expect(Buffer.byteLength(result.content ?? "", "utf8")).toBe(24_000);
-    expect(result.truncated).toBe(true);
+    expect(result.truncated).toBe(false);
     expect(result.content).not.toContain("Omitted ");
   });
 
-  it("sidecar 单页标了截断时，最终结果也保留 truncated", async () => {
+  it("sidecar 单页标了截断不冒充来源截断", async () => {
     const sidecar = makeSidecar({
       hits: [{ url: PAGE_A, title: "A" }],
       onFetch: () => ({ content: "短正文", truncated: true }),
@@ -934,7 +934,7 @@ describe("search provider 检索与按策略读取", () => {
     });
 
     expect(result.content).toBe("## A\n\n短正文");
-    expect(result.truncated).toBe(true);
+    expect(result.truncated).toBe(false);
   });
 
   it("总内容未超预算时原样返回且 truncated 为 false", async () => {

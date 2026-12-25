@@ -11,6 +11,6 @@
 # 不引入 orjson：Scrapling 0.5.4 因其未修复的严重漏洞把它从运行期移除，本包的 Redis
 # 指纹串编解码已改用标准库 json（见 py/redis_storage.py）。
 scrapling[rag]==0.5.4
-mcp==2.3.0
-redis==8.2.0
+mcp==2.4.1
+redis==8.2.1
 certifi==2026.11.20

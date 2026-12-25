@@ -72,10 +72,12 @@ export const SYNC_IO_SCOPES = [
  * `.ts` 不在这两个 scope 里，仍按生产规则判——`cli-main.ts` 就是个例子。
  *
  * 这里只剩 `dot-notation` 的 TS 兼容选项；其余包级 off 已改为行内 disable。
+ * 选项作用于全包 TypeScript：`tsconfig.base.json` 打开了 `noPropertyAccessFromIndexSignature`，
+ * 任何 `Record<string, unknown>` 上的属性访问都必须用方括号（TS4111），不能逐文件豁免。
  */
 export const EXTRA_OVERRIDES = [
   {
-    files: ["src/client-entry.ts"],
+    files: ["**/*.ts"],
     rules: {
       // Record<string, unknown> 上的属性访问：TS 的 noPropertyAccessFromIndexSignature
       // 要求方括号（TS4111），本规则默认要求点号。打开 allowIndexSignaturePropertyAccess

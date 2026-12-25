@@ -70,8 +70,11 @@ import {
 import { officialMcpBinary, officialMcpHint } from "./lib/official-mcp.ts";
 import type { SearchBackend } from "./lib/search-backends.ts";
 import { SEARCH_BACKENDS } from "./lib/search-backends.ts";
+import { PROXY_ROTATION_STRATEGIES } from "./lib/proxy-rotation.ts";
+import type { ProxyRotationStrategy } from "./lib/proxy-rotation.ts";
 import { createAnswerer, profileRoute } from "./lib/answer.ts";
 import type { AnswerRoute } from "./lib/answer.ts";
+import { bindAnswerModelSlot } from "./lib/answer-slot.ts";
 import {
   createDownloadTool,
   createScreenshotTool,
@@ -419,6 +422,11 @@ export interface Config {
    */
   proxyList: Volatile<string>;
   /**
+   * 代理轮换策略：`cyclic` 按列表顺序轮流（默认），`random` 每次请求随机选一项。
+   * 仅当 `proxyList` 至少有两项时生效；只从设置卡与部署配置来，绝不进入任何工具 schema。
+   */
+  proxyRotationStrategy: Volatile<ProxyRotationStrategy>;
+  /**
    * 抓取走的代理地址，如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7890；可带
    * user:pass@。留空表示依次跟随环境里的代理变量与操作系统的代理设置。
    *
@@ -593,6 +601,7 @@ const configSchema = Schema.object({
   // 代理软件合成的 DNS 答案要放行才抓得了东西，默认关。不开代理就不需要它。
   syntheticDnsRanges: Schema.string().default("").volatile(),
   proxyList: Schema.string().default("").volatile(),
+  proxyRotationStrategy: Schema.union(PROXY_ROTATION_STRATEGIES).default("cyclic").volatile(),
   proxyUrl: Schema.string().default("").volatile(),
   proxyBypass: Schema.string().default("").volatile(),
 });
@@ -1079,7 +1088,7 @@ export function planTools(
       return capabilities?.documents === true ? NONE : "documents-missing";
     }
     // 还没握手成功时一律按「缺 scrapling」处理：没有 scrapling，后面什么都没意义。
-    if (capabilities === undefined || !capabilities.scrapling) {
+    if (capabilities?.scrapling !== true) {
       return "scrapling-missing";
     }
     if (requires === "browser" && !capabilities.browser) {
@@ -1455,6 +1464,7 @@ function startCrawlJob(
       startUnderCrawlController(jobs, {
         kind: "scrapling",
         label,
+        description: `scrapling_crawl: ${label}`,
         run: (job) => {
           const controller = new AbortController();
           const sink = sinkOf(job, controller.signal, router);
@@ -1852,6 +1862,94 @@ function withUsageGuidance(definition: ToolDefinition, guidance: ToolGuidance): 
   return { ...definition, guidance };
 }
 
+/** `registerNativeTool` 取用的宿主面；结构类型便于在测试里只造这两项。 */
+export interface NativeToolHost {
+  readonly tools: {
+    readonly getRegistration: (name: string) => ToolDefinition | undefined;
+    readonly register: (tool: ToolDefinition) => () => void;
+  };
+  readonly logger: {
+    readonly info: (line: string) => void;
+    readonly error: (line: string, ...args: unknown[]) => void;
+  };
+}
+
+/** 一枚工具的注册结果；`registered` 为真时确实调用了宿主 `register()`。 */
+export interface NativeToolRegistrationResult {
+  readonly registered: boolean;
+  readonly status: "registered" | "idempotent-duplicate" | "name-conflict" | "lookup-failed";
+  readonly name: string;
+}
+
+/** 取工具描述首行用于冲突诊断；与宿主歧义错误的截断口径一致（80 字符）。 */
+function registrationSummary(definition: ToolDefinition): string {
+  const { description } = definition;
+  const newline = description.indexOf("\n");
+  const firstLine = newline === -1 ? description : description.slice(0, newline);
+  return firstLine.length > 80 ? `${firstLine.slice(0, 79)}…` : firstLine;
+}
+
+/**
+ * 注册一个原生工具前先看同一作用域是否已有同名定义。
+ *
+ * 宿主契约（`@deepseek-ai/dsh-tools`）：同一作用域重复 `register` 同名工具抛普通 Error
+ * （`tool "<name>" is already registered in this scope`）；同名定义来自被 include 的另一
+ * 注册表、或解析出多份定义时，查询与注册会抛 `ToolCompositionError`（code
+ * `INVALID_TOOL_COMPOSITION`）。正常重载由 cordis effect 先卸载旧工具，因此命中**同一个
+ * 注册对象**只可能是本插件的幂等重入，记 info 后跳过。命中另一份定义属于外部同名冲突，
+ * 模型侧会缺这枚工具，记 error 级结构化诊断并跳过这一枚，让其余工具与设置面继续装配。
+ * 查询本身失败时无法断定是不是冲突，同样按 error 诊断并跳过。`register()` 自身抛出的错误
+ * 不在这里吞掉 —— 那说明定义或装配前提有问题，应沿装配路径暴露。
+ *
+ * 仅以对象身份判定幂等：工具定义每次装配都会重建（guidance/timeout 等包装产生新对象），
+ * 同一作用域内的重建重复注册会按 `name-conflict` 处理，因为宿主本就把它视为重复；
+ * `ToolDefinition` 没有属主字段，仅凭名称与描述无法可靠区分“本插件重建”和外部占用。
+ *
+ * @param host - 提供 `tools` 与 `logger` 的装配上下文
+ * @param definition - 要注册的工具定义
+ * @returns 注册状态、原因与工具名
+ */
+export function registerNativeTool(
+  host: NativeToolHost,
+  definition: ToolDefinition,
+): NativeToolRegistrationResult {
+  const toolName = definition.name;
+  let existing: ToolDefinition | undefined;
+  try {
+    existing = host.tools.getRegistration(toolName);
+  } catch (error) {
+    host.logger.error(
+      `[dsh-scrapling] code=TOOL_LOOKUP_FAILED 工具 ${toolName} 注册前查询同名定义失败，` +
+        "本枚未注册；请检查宿主工具组合是否存在多定义或注册表异常。",
+      error,
+    );
+    return { registered: false, status: "lookup-failed", name: toolName };
+  }
+
+  if (existing !== undefined) {
+    if (existing === definition) {
+      host.logger.info(
+        `[dsh-scrapling] code=TOOL_REGISTER_IDEMPOTENT 工具 ${toolName} ` +
+          "已由当前装配注册，跳过重复注册。",
+      );
+      return {
+        registered: false,
+        status: "idempotent-duplicate",
+        name: toolName,
+      };
+    }
+    host.logger.error(
+      `[dsh-scrapling] code=TOOL_NAME_CONFLICT 工具 ${toolName} 已被另一份工具定义占用，` +
+        `本枚未注册（既有定义：${registrationSummary(existing) || "<no description>"}）；` +
+        "停用提供该名称的其他插件、修正重名或调整工具名后重载，否则模型侧缺少这枚工具。",
+    );
+    return { registered: false, status: "name-conflict", name: toolName };
+  }
+
+  host.tools.register(definition);
+  return { registered: true, status: "registered", name: toolName };
+}
+
 /**
  * 远端两档（`mcp` / `official-mcp`）的常驻段。
  *
@@ -1887,6 +1985,9 @@ function registerRemoteGuidance(ctx: Context, guidance: ToolGuidance): void {
   }
   const order: unknown = Reflect.apply(getSectionOrder, prompt, [guidance.order]);
   if (typeof order !== "number") {
+    ctx.logger.warn(
+      `[dsh-scrapling] 工具指引段位序未找到（${guidance.order}），常驻指引未注册；宿主可能已移除该段名`,
+    );
     return;
   }
   // `section` 在 ToolGuidance 上可选，但 `usageGuidanceOf` 恒给 "scrapling-usage"，
@@ -1961,7 +2062,10 @@ async function registerSurface(args: SurfaceArgs, guidance: ToolGuidance): Promi
       // `guidance` 与 timeoutMs 分开挂：前者是常量声明（宿主按段名合并），后者是活视图。
       // 各自都必须在**注册那一刻**就在对象上 —— `ctx.tools.register()` 读的是产物本身。
       const definition = withUsageGuidance(spec.build(deps), guidance);
-      ctx.tools.register(bindLiveTimeout(definition, deps.settings));
+      registerNativeTool(
+        { tools: ctx.tools, logger: ctx.logger },
+        bindLiveTimeout(definition, deps.settings),
+      );
     }
   }
 }
@@ -2112,6 +2216,7 @@ export function sidecarEnvOf(config: Config): Record<string, string> {
     DSH_SCRAPLING_SYNTHETIC_RANGES: config.syntheticDnsRanges.get(),
     DSH_SCRAPLING_PROXY: proxyOf(config),
     DSH_SCRAPLING_PROXY_LIST: config.proxyList.get(),
+    DSH_SCRAPLING_PROXY_ROTATION_STRATEGY: config.proxyRotationStrategy.get(),
     DSH_SCRAPLING_PROXY_BYPASS: config.proxyBypass.get(),
     // 写方法这一档同样两侧各判一次：这一份送过去让 Python 硬拒，而 Host 这边直接不把
     // method/body 摆到模型可见前。给 "0" 而不是留空，是为了在进程环境里一眼读得出表态。
@@ -2427,6 +2532,7 @@ async function activate(ctx: Context & SettingsFace, config: Config): Promise<vo
     ctx,
     override: answerRoute,
     fallback: () => profileRoute(ctx.get("agentDefaultModel")),
+    slot: bindAnswerModelSlot(ctx),
     // 取值函数而不是数值：`answerMaxTokens` 是 volatile，宿主改设置卡不会重跑 apply，
     // 快照进闭包的话卡片保存成功、问答却仍用旧上限。
     maxTokens: () => config.answerMaxTokens.get(),

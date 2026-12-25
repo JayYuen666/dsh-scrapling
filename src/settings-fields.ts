@@ -12,6 +12,7 @@
 // 于是「字段表」与「真正显示出来的文案」不可能各走各的。
 
 import { SEARCH_BACKENDS } from "../lib/search-backends.ts";
+import { PROXY_ROTATION_STRATEGIES } from "../lib/proxy-rotation.ts";
 
 /** 一个字段的控件形态。 */
 export type FieldKind = "boolean" | "text" | "number" | "enum";
@@ -500,6 +501,17 @@ export const SETTINGS_GROUPS: readonly GroupSpec[] = [
         fallback: "",
       },
       {
+        key: "proxyRotationStrategy",
+        kind: "enum",
+        options: PROXY_ROTATION_STRATEGIES,
+        label: { zh: "代理轮换策略", en: "Proxy rotation strategy" },
+        hint: {
+          zh: "仅当代理轮换列表至少两项时生效。cyclic 按列表顺序轮流；random 每次请求随机选一项，可能连续命中同一个代理。",
+          en: "Only applies when the proxy rotation list has two or more entries. cyclic takes them in list order; random picks one per request and may repeat the same proxy.",
+        },
+        fallback: "cyclic",
+      },
+      {
         key: "proxyUrl",
         kind: "text",
         format: "url",
@@ -671,22 +683,28 @@ export const SETTINGS_GROUPS: readonly GroupSpec[] = [
     id: "answer",
     title: { zh: "页面问答", en: "Page Q&A" },
     note: {
-      zh: "provider 与 model 留空跟随当前会话用的模型，不额外烧一份额度；token 上限留空用默认值。",
-      en: "provider and model blank follow the session's own model, costing no extra quota; the token cap falls back to its default.",
+      zh: "provider 与 model 留空时跟随当前会话用的模型，不额外烧一份额度；辅助模型设置里「网页问答」任务选择共享辅助模型或固定路由时优先于这里。token 上限留空用默认值。",
+      en: "With provider and model blank the call follows the session's own model, costing no extra quota; choosing the shared auxiliary model or a fixed route for the “Page answers” task in auxiliary-model settings overrides these fields. The token cap falls back to its default.",
     },
     fields: [
       {
         key: "answerProvider",
         kind: "text",
         label: { zh: "回答用 provider", en: "Answer provider" },
-        hint: { zh: "留空跟随会话模型。", en: "Blank follows the session model." },
+        hint: {
+          zh: "留空跟随会话模型；若辅助模型设置把「网页问答」任务配成共享辅助模型或固定路由，那边优先。",
+          en: "Blank follows the session model; the shared auxiliary model or a fixed route chosen for the “Page answers” task takes precedence when set.",
+        },
         fallback: "",
       },
       {
         key: "answerModel",
         kind: "text",
         label: { zh: "回答用模型 id", en: "Answer model id" },
-        hint: { zh: "与 provider 一起生效。", en: "Takes effect together with the provider." },
+        hint: {
+          zh: "与 provider 一起生效；辅助模型任务的共享或固定路由优先于这一对。",
+          en: "Takes effect together with the provider; the shared auxiliary model or a fixed route on the task takes precedence over this pair.",
+        },
         fallback: "",
       },
       {
@@ -734,6 +752,8 @@ const CHROME: Readonly<Record<BuiltInLang, Readonly<Record<string, string>>>> = 
     failed: "保存失败：{reason}",
     panelPacks: "就绪能力包",
     panelPython: "解释器",
+    heroReady: "Scrapling 环境就绪（{ready}/{total} 个能力包）",
+    heroNotReady: "Scrapling 运行环境未就绪",
     runtimeTitle: "运行环境",
     runtimeHint: "能力包装在数据目录的 runtime/ 下；安装是后台作业，关掉这张卡也会继续。",
     runtimeCommandLabel: "终端命令",
@@ -791,6 +811,8 @@ const CHROME: Readonly<Record<BuiltInLang, Readonly<Record<string, string>>>> = 
     failed: "Save failed: {reason}",
     panelPacks: "Ready packs",
     panelPython: "Interpreter",
+    heroReady: "Scrapling runtime ready ({ready}/{total} packs)",
+    heroNotReady: "Scrapling runtime not ready",
     runtimeTitle: "Runtime",
     runtimeHint:
       "Capability packs live under runtime/ in the data directory; installs run as background jobs and keep going when this page closes.",

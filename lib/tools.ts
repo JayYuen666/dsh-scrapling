@@ -17,7 +17,7 @@ import type { ToolSettings } from "./tool-settings.ts";
 import type { ToolDefinition, ToolRunContext } from "@deepseek-ai/dsh-tools";
 import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import type { AttachmentSaver } from "./attachment-saver.ts";
-import { anySignal, drainCrawl } from "./crawl-support.ts";
+import { anySignal, crawlRequestArgs, drainCrawl } from "./crawl-support.ts";
 import type { CrawlJobStarter } from "./crawl-support.ts";
 import {
   boundNetworkEntries,
@@ -1010,7 +1010,7 @@ export function createFetchTool(deps: ToolDeps): ToolDefinition {
       return impliedFetchMethod(args).toUpperCase() === "GET";
     },
     async execute(args, exec: ToolRunContext): Promise<FetchResult> {
-      const requested = args["extractionType"];
+      const requested = args.extractionType;
       const extractionType = requested ?? settings.extractionType;
       // 闸门关着时**就地拒绝写意图**，而不是悄悄发成 GET。
       //
@@ -1023,8 +1023,8 @@ export function createFetchTool(deps: ToolDeps): ToolDefinition {
       // 两条拒绝分开：GET + 请求体是**组合本身**矛盾，与部署开没开写方法无关 —— 模型该做的
       // 是去掉 body 或换个方法，而不是去改部署。先判因果，再判开关。
       const explicitMethod =
-        typeof args["method"] === "string" && args["method"].length > 0
-          ? args["method"].toUpperCase()
+        typeof args.method === "string" && args.method.length > 0
+          ? args.method.toUpperCase()
           : undefined;
       if (explicitMethod === "GET" && hasFetchBody(args)) {
         throw sidecarErrorWithCode(
@@ -1059,7 +1059,7 @@ export function createFetchTool(deps: ToolDeps): ToolDefinition {
         notice: capped.notice,
       };
     },
-    presentCall: (args) => ({ card: "generic", title: args["url"], kind: "fetch" }),
+    presentCall: (args) => ({ card: "generic", title: args.url, kind: "fetch" }),
     presentResult: fetchPresentation,
   });
 }
@@ -1105,7 +1105,7 @@ export function createExtractTool(deps: ToolDeps): ToolDefinition {
         ...(notice.length === 0 ? {} : { notice }),
       };
     },
-    presentCall: (args) => ({ card: "generic", title: args["selector"], kind: "search" }),
+    presentCall: (args) => ({ card: "generic", title: args.selector, kind: "search" }),
   });
 }
 
@@ -1228,6 +1228,7 @@ const linksParameters = (messages: ScraplingMessages) =>
     limit: { type: "integer", description: messages.linksLimitDescription },
     maxContentChars: { type: "integer", description: messages.linksMaxContentCharsDescription },
     findNext: { type: "boolean", description: messages.linksFindNextDescription },
+    process: { type: "json", description: messages.linksProcessDescription },
   }) as const;
 
 /** `scrapling_links` 的输出 schema。 */
@@ -1348,8 +1349,8 @@ export function createLocateTool(deps: ToolDeps): ToolDefinition {
       // 两套同时给时以新名为准，老调用只给旧名时行为逐字不变。query 与 selector 都没有
       // 就等于没给查询目标 —— Python 侧也会报 BAD_ARGS，这里先拦一次是为了让文案点名
       // 模型看得见的两个参数，而不是只在报错里说「selector is required」。
-      const by = typeof args["by"] === "string" ? args["by"] : (args["queryType"] ?? "css");
-      const query = typeof args["query"] === "string" ? args["query"] : args["selector"];
+      const by = typeof args.by === "string" ? args.by : (args.queryType ?? "css");
+      const query = typeof args.query === "string" ? args.query : args.selector;
       if (typeof query !== "string" || query.length === 0) {
         throw sidecarErrorWithCode("BAD_ARGS", "query (or its alias selector) is required");
       }
@@ -1357,27 +1358,25 @@ export function createLocateTool(deps: ToolDeps): ToolDefinition {
         sidecar,
         "locate",
         {
-          html: args["html"],
+          html: args.html,
           selector: query,
           queryType: by,
-          ...(typeof args["url"] === "string" && args["url"].length > 0
-            ? { url: args["url"] }
+          ...(typeof args.url === "string" && args.url.length > 0 ? { url: args.url } : {}),
+          ...(args.partial === true ? { partial: true } : {}),
+          ...(args.caseSensitive === true ? { caseSensitive: true } : {}),
+          ...(args.cleanMatch === undefined ? {} : { cleanMatch: args.cleanMatch }),
+          ...(typeof args.similarityThreshold === "number"
+            ? { similarityThreshold: args.similarityThreshold }
             : {}),
-          ...(args["partial"] === true ? { partial: true } : {}),
-          ...(args["caseSensitive"] === true ? { caseSensitive: true } : {}),
-          ...(args["cleanMatch"] === undefined ? {} : { cleanMatch: args["cleanMatch"] }),
-          ...(typeof args["similarityThreshold"] === "number"
-            ? { similarityThreshold: args["similarityThreshold"] }
-            : {}),
-          ...(args["ignoreAttributes"] === undefined
+          ...(args.ignoreAttributes === undefined
             ? {}
-            : { ignoreAttributes: args["ignoreAttributes"] }),
-          ...(args["matchText"] === true ? { matchText: true } : {}),
-          limit: args["limit"] ?? 200,
-          includeAncestors: args["includeAncestors"] !== false,
-          generateSelectors: args["generateSelectors"] !== false,
+            : { ignoreAttributes: args.ignoreAttributes }),
+          ...(args.matchText === true ? { matchText: true } : {}),
+          limit: args.limit ?? 200,
+          includeAncestors: args.includeAncestors !== false,
+          generateSelectors: args.generateSelectors !== false,
           // 与 selectOutputPayload 同一套整帧预算（不是按正文 clip），说明写在那里。
-          maxContentChars: callNumber(args["maxContentChars"], settings.maxOutputBytes),
+          maxContentChars: callNumber(args.maxContentChars, settings.maxOutputBytes),
         },
         { signal: exec.signal, timeoutMs: settings.timeoutMs },
       );
@@ -1424,29 +1423,24 @@ export function createLinksTool(deps: ToolDeps): ToolDefinition {
         sidecar,
         "links",
         {
-          html: args["html"],
-          baseUrl: typeof args["baseUrl"] === "string" ? args["baseUrl"] : "",
-          ...(args["allow"] === undefined ? {} : { allow: args["allow"] }),
-          ...(args["deny"] === undefined ? {} : { deny: args["deny"] }),
-          ...(args["allowDomains"] === undefined ? {} : { allowDomains: args["allowDomains"] }),
-          ...(args["denyDomains"] === undefined ? {} : { denyDomains: args["denyDomains"] }),
-          ...(args["restrictCss"] === undefined ? {} : { restrictCss: args["restrictCss"] }),
-          ...(args["restrictXpath"] === undefined ? {} : { restrictXpath: args["restrictXpath"] }),
-          ...(args["tags"] === undefined ? {} : { tags: args["tags"] }),
-          ...(args["attrs"] === undefined ? {} : { attrs: args["attrs"] }),
-          ...(typeof args["canonicalize"] === "boolean"
-            ? { canonicalize: args["canonicalize"] }
-            : {}),
-          ...(typeof args["strip"] === "boolean" ? { strip: args["strip"] } : {}),
-          ...(typeof args["keepFragment"] === "boolean"
-            ? { keepFragment: args["keepFragment"] }
-            : {}),
-          ...(args["denyExtensions"] === undefined
-            ? {}
-            : { denyExtensions: args["denyExtensions"] }),
-          limit: args["limit"] ?? 200,
-          maxContentChars: args["maxContentChars"] ?? settings.maxOutputBytes,
-          findNext: args["findNext"] !== false,
+          html: args.html,
+          baseUrl: typeof args.baseUrl === "string" ? args.baseUrl : "",
+          ...(args.allow === undefined ? {} : { allow: args.allow }),
+          ...(args.deny === undefined ? {} : { deny: args.deny }),
+          ...(args.allowDomains === undefined ? {} : { allowDomains: args.allowDomains }),
+          ...(args.denyDomains === undefined ? {} : { denyDomains: args.denyDomains }),
+          ...(args.restrictCss === undefined ? {} : { restrictCss: args.restrictCss }),
+          ...(args.restrictXpath === undefined ? {} : { restrictXpath: args.restrictXpath }),
+          ...(args.tags === undefined ? {} : { tags: args.tags }),
+          ...(args.attrs === undefined ? {} : { attrs: args.attrs }),
+          ...(typeof args.canonicalize === "boolean" ? { canonicalize: args.canonicalize } : {}),
+          ...(typeof args.strip === "boolean" ? { strip: args.strip } : {}),
+          ...(typeof args.keepFragment === "boolean" ? { keepFragment: args.keepFragment } : {}),
+          ...(args.denyExtensions === undefined ? {} : { denyExtensions: args.denyExtensions }),
+          limit: args.limit ?? 200,
+          maxContentChars: args.maxContentChars ?? settings.maxOutputBytes,
+          findNext: args.findNext !== false,
+          ...(args.process === undefined ? {} : { process: args.process }),
         },
         { signal: exec.signal, timeoutMs: settings.timeoutMs },
       );
@@ -1462,7 +1456,7 @@ export function createLinksTool(deps: ToolDeps): ToolDefinition {
     },
     presentCall: (args) => ({
       card: "generic",
-      title: typeof args["baseUrl"] === "string" ? args["baseUrl"] : "links",
+      title: typeof args.baseUrl === "string" ? args.baseUrl : "links",
       kind: "search",
     }),
   });
@@ -1545,15 +1539,6 @@ const browserParamsText = (messages: ScraplingMessages) =>
     },
   }) as const;
 
-/**
- * 一次性浏览器抓取独有的「身份与区域」参数。
- *
- * 刻意不并进上面那份共享块：`headless` / `useragent` / `locale` / `timezone_id` / 三条 flag 类
- * 反检测参数在**会话**路径上只在构造期生效，从会话内的 fetch 传过去会被上游 validate_fetch
- * 静默丢掉。共享块 scrapling_session_fetch 也在用，写进去等于给模型一个不起作用的旋钮 ——
- * 会话侧的入口是 scrapling_session_open。waitMs 与 extraHeaders 两边都真生效，因此留在这份里
- * 也给会话抓取单独声明。
- */
 /**
  * 一次性浏览器抓取独有的「身份与区域」参数。
  *
@@ -1707,8 +1692,8 @@ function sessionFetchExtras(
     headers: args["headers"] ?? null,
     retries: args["retries"] ?? null,
     ...(args["params"] === undefined ? {} : { params: args["params"] }),
-    ...(args["form"] === undefined ? {} : { form: args["form"] }),
-    ...(args["json"] === undefined ? {} : { json: args["json"] }),
+    ...(settings.allowWriteMethods && args["form"] !== undefined ? { form: args["form"] } : {}),
+    ...(settings.allowWriteMethods && args["json"] !== undefined ? { json: args["json"] } : {}),
     ...arrayParam(args, "cookies"),
     // 静态会话不接受 timeoutMs，只认 timeoutSeconds；不给的话部署级那枚
     // requestTimeoutSeconds 对会话路径完全无效，每次都落回 Python 写死的 120 秒。
@@ -1894,7 +1879,7 @@ function createBrowserTool(deps: ToolDeps, options: BrowserToolOptions): ToolDef
             }),
       };
     },
-    presentCall: (args) => ({ card: "generic", title: args["url"], kind: "fetch" }),
+    presentCall: (args) => ({ card: "generic", title: args.url, kind: "fetch" }),
     presentResult: fetchPresentation,
   });
 }
@@ -2034,7 +2019,7 @@ export function createAnswerTool(deps: ToolDeps): ToolDefinition {
     // 一次问答里有一次模型调用，并发放开会让同一轮里多个问答互相抢额度。
     isConcurrencySafe: () => false,
     async execute(args, exec: ToolRunContext): Promise<AnswerToolResult> {
-      const rendered = args["render"] === true;
+      const rendered = args.render === true;
       const payload = browserPayload(args, settings, rendered ? "render" : "fetch");
       const raw = await callSidecar(sidecar, payload.method, payload.params, {
         signal: exec.signal,
@@ -2043,7 +2028,7 @@ export function createAnswerTool(deps: ToolDeps): ToolDefinition {
       const base = toFetchResult(raw, String(payload.params["extractionType"]));
       const capped = capText(base.content, settings.maxOutputBytes, messages.contentRecoveryHint);
       const answered = await answer({
-        question: args["question"],
+        question: args.question,
         context: capped.text,
         url: base.url,
         agent: exec.agent,
@@ -2061,7 +2046,7 @@ export function createAnswerTool(deps: ToolDeps): ToolDefinition {
         notice: capped.notice,
       };
     },
-    presentCall: (args) => ({ card: "generic", title: args["url"], kind: "fetch" }),
+    presentCall: (args) => ({ card: "generic", title: args.url, kind: "fetch" }),
     presentResult: fetchPresentation,
   });
 }
@@ -2186,17 +2171,17 @@ export function createSessionOpenTool(deps: ToolDeps): ToolDefinition {
         sidecar,
         "session.open",
         {
-          sessionType: args["sessionType"],
-          headless: args["headless"] ?? settings.headless,
-          solveCloudflare: args["solveCloudflare"] === true,
-          useragent: args["useragent"] ?? "",
-          locale: args["locale"] ?? "",
-          timezoneId: args["timezoneId"] ?? "",
-          impersonate: args["impersonate"] ?? "",
-          hideCanvas: args["hideCanvas"] === true,
-          blockWebrtc: args["blockWebrtc"] === true,
-          allowWebgl: args["allowWebgl"] ?? true,
-          recordNetwork: args["recordNetwork"] === true,
+          sessionType: args.sessionType,
+          headless: args.headless ?? settings.headless,
+          solveCloudflare: args.solveCloudflare === true,
+          useragent: args.useragent ?? "",
+          locale: args.locale ?? "",
+          timezoneId: args.timezoneId ?? "",
+          impersonate: args.impersonate ?? "",
+          hideCanvas: args.hideCanvas === true,
+          blockWebrtc: args.blockWebrtc === true,
+          allowWebgl: args.allowWebgl ?? true,
+          recordNetwork: args.recordNetwork === true,
           ...sessionOpenExtras(args),
           // 这几枚旋钮**只在开场生效**：会话内每次 fetch 传过去会被上游 validate_fetch
           // 静默丢掉（见 py/adapters.py 的 FETCH_LEVEL_KEYS）。之前只发 sessionType /
@@ -2230,6 +2215,7 @@ export function createSessionOpenTool(deps: ToolDeps): ToolDefinition {
 export function createSessionFetchTool(deps: ToolDeps): ToolDefinition {
   const { sidecar, settings } = deps;
   const messages = messagesOf(deps);
+  const writeBody = writeBodyParamTable(messages);
   return defineTool({
     name: "scrapling_session_fetch",
     host: HOST_INDEPENDENT,
@@ -2258,11 +2244,9 @@ export function createSessionFetchTool(deps: ToolDeps): ToolDefinition {
       googleSearch: browserRequestParamTable(messages).googleSearch,
       includeMetadata: browserRequestParamTable(messages).includeMetadata,
       params: staticRequestParamTable(messages).params,
-      // form/json 与 method/body 同档的写意图，但会话侧参数表不随 allowWriteMethods 收窄
-      // （那是静态抓取参数表上的事）：这里逐键取用同一份描述，帧上仍由 Python 侧的
-      // session.fetch 判写意图，别让两边对一份文案各改各的。
-      form: writeBodyParamTable(messages).form,
-      json: writeBodyParamTable(messages).json,
+      // form/json 与一次性抓取同档的写意图：部署没开放写方法时参数表里没有它们，
+      // 帧上也不发（Python 侧另有同样的写方法门禁）。
+      ...(settings.allowWriteMethods ? { form: writeBody.form, json: writeBody.json } : {}),
       cookies: browserRequestParamTable(messages).cookies,
       timeoutSeconds: {
         type: "integer",
@@ -2299,21 +2283,21 @@ export function createSessionFetchTool(deps: ToolDeps): ToolDefinition {
         METHOD_SESSION_FETCH,
         {
           ...browserPayload(args, settings, METHOD_SESSION_FETCH).params,
-          sessionId: args["sessionId"],
+          sessionId: args.sessionId,
         },
         { signal: exec.signal, timeoutMs: settings.timeoutMs },
       );
-      const base = toFetchResult(raw, args["extractionType"] ?? settings.extractionType);
+      const base = toFetchResult(raw, args.extractionType ?? settings.extractionType);
       const capped = capText(base.content, settings.maxOutputBytes, messages.contentRecoveryHint);
       return {
         ...base,
         content: capped.text,
         truncated: truncationOf(base.truncated, capped),
         notice: capped.notice,
-        sessionId: args["sessionId"],
+        sessionId: args.sessionId,
       };
     },
-    presentCall: (args) => ({ card: "generic", title: args["url"], kind: "fetch" }),
+    presentCall: (args) => ({ card: "generic", title: args.url, kind: "fetch" }),
   });
 }
 
@@ -2387,7 +2371,7 @@ export function createSessionNetworkTool(deps: ToolDeps): ToolDefinition {
         sidecar,
         METHOD_SESSION_NETWORK,
         {
-          sessionId: args["sessionId"],
+          sessionId: args.sessionId,
           ...networkReadParams(METHOD_SESSION_NETWORK, args),
         },
         { signal: exec.signal, timeoutMs: settings.timeoutMs },
@@ -2402,7 +2386,7 @@ export function createSessionNetworkTool(deps: ToolDeps): ToolDefinition {
         /* v8 ignore next —— 非字符串到不了：schema 声明 sessionId 是必填字符串，而
            defineTool 的包装在校验不过时先抛，根本走不到这里。留着只为工具契约变更时
            不把一次调用打挂。 */
-        sessionId: typeof args["sessionId"] === "string" ? args["sessionId"] : "",
+        sessionId: typeof args.sessionId === "string" ? args.sessionId : "",
         count,
         returnedCount: network.returnedCount,
         truncated: network.truncated || network.returnedCount < count,
@@ -2410,7 +2394,7 @@ export function createSessionNetworkTool(deps: ToolDeps): ToolDefinition {
         ...(network.nextAfterId === undefined ? {} : { nextAfterId: network.nextAfterId }),
       };
     },
-    presentCall: (args) => ({ card: "generic", title: args["sessionId"], kind: "search" }),
+    presentCall: (args) => ({ card: "generic", title: args.sessionId, kind: "search" }),
   });
 }
 
@@ -2490,18 +2474,18 @@ function createSessionStateTool(deps: ToolDeps, saving: boolean): ToolDefinition
         sidecar,
         saving ? "session.state_save" : "session.state_load",
         {
-          sessionId: args["sessionId"],
-          name: args["name"],
+          sessionId: args.sessionId,
+          name: args.name,
           deployment: { sessionStateDir: settings.sessionStateDir },
         },
         { signal: exec.signal, timeoutMs: settings.timeoutMs },
       );
       /* v8 ignore next —— 同 scrapling_session_network 那条：sessionId 由 schema 保证是
          字符串，非字符串那条分支不可达（defineTool 先校验后执行）。 */
-      const sessionId = typeof args["sessionId"] === "string" ? args["sessionId"] : "";
+      const sessionId = typeof args.sessionId === "string" ? args.sessionId : "";
       return toStateResult(raw, sessionId, saving);
     },
-    presentCall: (args) => ({ card: "generic", title: args["sessionId"], kind: "search" }),
+    presentCall: (args) => ({ card: "generic", title: args.sessionId, kind: "search" }),
   });
 }
 
@@ -2640,14 +2624,12 @@ export function createSessionCloseTool(deps: ToolDeps): ToolDefinition {
       const raw = await callSidecar(
         sidecar,
         "session.close",
-        { sessionId: args["sessionId"] },
+        { sessionId: args.sessionId },
         { signal: exec.signal, timeoutMs: settings.timeoutMs },
       );
       return {
         sessionId:
-          isRecord(raw) && typeof raw["sessionId"] === "string"
-            ? raw["sessionId"]
-            : args["sessionId"],
+          isRecord(raw) && typeof raw["sessionId"] === "string" ? raw["sessionId"] : args.sessionId,
         closed: isRecord(raw) && raw["closed"] === true,
       };
     },
@@ -2730,7 +2712,7 @@ export function createCrawlTool(deps: ToolDeps): ToolDefinition {
       // 夹成 1 等于把一个明确的参数错误换成一个静默跑起来的爬虫，模型再也学不到「这个参数
       // 是非法的」。NaN / Infinity 到不了这里：defineTool 的 integer 参数校验在 execute
       // 之前就拒收（JSON 也没有这两个值）。
-      const requested = typeof args["maxPages"] === "number" ? args["maxPages"] : 20;
+      const requested = typeof args.maxPages === "number" ? args.maxPages : 20;
       const maxPages = Math.min(requested, settings.crawlMaxItems);
       // crawlId 只在作业体内部拿得到（作业是异步调度的，execute 返回时它还不存在），
       // 所以它是纯内部变量，不进返回值也不进 schema。
@@ -2744,44 +2726,7 @@ export function createCrawlTool(deps: ToolDeps): ToolDefinition {
         const started = await callSidecar(
           sidecar,
           "crawl.run",
-          {
-            url,
-            maxPages,
-            owner,
-            maxDurationMs: settings.crawlMaxRuntimeSeconds * 1000,
-            // 单页正文预算。不给的话 Python 落回它写死的默认值，设置卡上「渲染输出上限」
-            // 这一档对爬虫就完全无效 —— 而 job_output 里读到的正是每页正文。
-            maxContentChars: settings.maxOutputBytes,
-            ...(args["cssSelector"] === undefined ? {} : { cssSelector: args["cssSelector"] }),
-            ...(args["mainContentOnly"] === undefined
-              ? {}
-              : { mainContentOnly: args["mainContentOnly"] }),
-            ...(args["includePatterns"] === undefined
-              ? {}
-              : { includePatterns: args["includePatterns"] }),
-            ...(args["excludePatterns"] === undefined
-              ? {}
-              : { excludePatterns: args["excludePatterns"] }),
-            ...(args["mode"] === undefined ? {} : { mode: args["mode"] }),
-            ...(args["sitemapUrl"] === undefined ? {} : { sitemapUrl: args["sitemapUrl"] }),
-            ...(args["sitemapFollow"] === undefined
-              ? {}
-              : { sitemapFollow: args["sitemapFollow"] }),
-            ...(args["feedUrl"] === undefined ? {} : { feedUrl: args["feedUrl"] }),
-            ...(args["feedType"] === undefined ? {} : { feedType: args["feedType"] }),
-            ...(args["itertag"] === undefined ? {} : { itertag: args["itertag"] }),
-            ...(args["fields"] === undefined ? {} : { fields: args["fields"] }),
-            // 待站策略全是部署级：它们决定「这台机器怎么对待别人的站点」，模型入参到不了
-            // 这里（Python 侧只从 deployment 读）。
-            deployment: {
-              crawlRespectRobots: settings.crawlRespectRobots,
-              crawlDownloadDelayMs: settings.crawlDownloadDelayMs,
-              crawlConcurrentRequests: settings.crawlConcurrentRequests,
-              crawlAutothrottle: settings.crawlAutothrottle,
-              crawlStrategy: settings.crawlStrategy,
-              crawlCheckpointDir: settings.crawlCheckpointDir,
-            },
-          },
+          crawlRequestArgs(url, maxPages, owner, args, settings),
           {
             signal,
             // 爬多久不固定，不能套用工具的默认超时。

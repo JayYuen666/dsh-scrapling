@@ -9,6 +9,7 @@ import type { ToolCallViewProps } from "@deepseek-ai/dsh-client-ui-tool/client";
 import {
   apply,
   buildRow,
+  heroReadinessText,
   inject,
   readArgs,
   resultMetaOf,
@@ -21,6 +22,7 @@ import {
   SETTINGS_ENTRY_ID,
   localeDictionaries,
 } from "../src/settings-fields.ts";
+import type { RuntimeStatusResult } from "../lib/runtime-shape.ts";
 
 /** 测试里反复用到的示例地址。 */
 const SAMPLE = "https://example.test/a";
@@ -337,6 +339,8 @@ describe("resultMetaOf", () => {
 const BUNDLE_CONFIG_SLOT = "plugins.bundle.config";
 const TOOLVIEW_SLOT = "tool.call.toolview";
 const SESSION_PANEL_SLOT = "conversation.session.panel.section";
+const HERO_HEADLINE_SLOT = "conversation.hero.headline";
+const EXPECTED_HERO_ID = "scrapling-hero-headline";
 /** 设置页一级分区与它的导航图标：两个槽名独立声明（不引实现里的常量），改名时这条才红得住。 */
 const SECTION_SLOT = "settings.section";
 const SECTION_ICON_SLOT = "settings.section.icon";
@@ -641,6 +645,22 @@ describe("apply", () => {
     expect(disposed).toContain("slot:scrapling-runtime");
   });
 
+  it("首页头条注册 conversation.hero.headline 插槽并带上 locale 与 runtime 注入", () => {
+    const { registered } = applyWith();
+    const hero = registered.filter((entry) => entry.name === HERO_HEADLINE_SLOT);
+
+    expect(hero).toHaveLength(1);
+    expect(hero[0]?.id).toBe(EXPECTED_HERO_ID);
+    expect(hero[0]?.inject).toBeTypeOf("function");
+
+    const injected = hero[0]?.inject?.() as {
+      t?: unknown;
+      runtime?: unknown;
+    };
+
+    expect(injected.t).toBeTypeOf("function");
+  });
+
   it("同一位次与 id 在两条注册里同源：改一处漏另一处的症状是「图标永远不出现」", async () => {
     const { registered } = applyWith();
     const section = registered.find((entry) => entry.name === SECTION_SLOT);
@@ -871,11 +891,45 @@ describe("apply", () => {
 
     // 先钉「第一次确实登记满了」：一次都没注册时（标记没复位、claimApply 认为已应用过），
     // 下面那句「长度没变」照样成立 —— 那是最严重的坏形状，不能被当成幂等。
-    // +4 = 设置卡 + 设置页一级分区 + 导航图标 + 会话侧栏小节（本包在客户端一共贡献五个面）。
-    expect(first).toBe(ROW_TOOLS.length + 4);
+    // +5 = 设置卡 + 设置页一级分区 + 导航图标 + 会话侧栏小节 + 首页头条（本包在客户端一共贡献六个面）。
+    expect(first).toBe(ROW_TOOLS.length + 5);
 
     apply(ctx as never);
 
     expect(registered).toHaveLength(first);
+  });
+});
+
+const heroTranslate = (key: string, params?: Record<string, unknown>): string =>
+  params === undefined ? key : `${key}:${String(params["ready"])}/${String(params["total"])}`;
+
+const snapshotWithPacks = (packs: RuntimeStatusResult["packs"]): RuntimeStatusResult => ({
+  ok: true,
+  packs,
+  python: { path: "/usr/bin/python3", via: "managed", version: "unknown" },
+  dataDir: "/tmp/scrapling-hero",
+  jobsReady: false,
+  job: null,
+});
+
+describe("heroReadinessText", () => {
+  it("核心未就绪时只报未就绪，不报可用计数", () => {
+    const snapshot = snapshotWithPacks({ core: "missing", browser: "ready" });
+
+    expect(heroReadinessText(heroTranslate, snapshot)).toBe("heroNotReady");
+  });
+
+  it("核心就绪时按能力包清单里的就绪数量给计数", () => {
+    const snapshot = snapshotWithPacks({
+      core: "ready",
+      browser: "ready",
+      documents: "missing",
+      search: "ready",
+      media: "ready",
+      "adaptive-redis": "ready",
+      mcp: "ready",
+    });
+
+    expect(heroReadinessText(heroTranslate, snapshot)).toBe("heroReady:6/7");
   });
 });

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any, Iterable, NoReturn, cast
 
 _URL_ATTRIBUTES = frozenset({"href", "src", "action"})
@@ -17,6 +18,8 @@ DEFAULT_MAX_CONTENT_CHARS = 200_000
 MIN_CONTENT_CHARS = 128
 MAX_CONTENT_CHARS = 8 * 1024 * 1024
 MAX_LIMIT = 10_000
+MAX_LINK_PROCESS_STEPS = 32
+MAX_LINK_PROCESS_PATTERN_CHARS = 2048
 
 # 这些异常类型来自 cssselect / lxml / re，统一归成「输入里的选择器或正则写错了」。
 # 不能把所有异常都归成 BAD_ARGS：抓取/存储故障必须继续走 FETCH_FAILED。
@@ -529,6 +532,9 @@ def links(args: dict[str, Any]) -> dict[str, Any]:
         value = args.get(source)
         if isinstance(value, bool):
             options[target] = value
+    process = _link_process(args.get("process"))
+    if process is not None:
+        options["process"] = process
     try:
         extractor = LinkExtractor(**options)
     except Exception as error:
@@ -552,6 +558,14 @@ def links(args: dict[str, Any]) -> dict[str, Any]:
             return url
 
     filtered_urls = {identity(url) for url in urls}
+
+    def processed_identity(url: str) -> str:
+        """对候选先跑与主提取同一份 process，再做 LinkExtractor 的归一形状。"""
+        processed = process(url) if process is not None else url
+        if not processed:
+            return ""
+        return identity(processed)
+
     raw_all: list[dict[str, str]] = []
     seen: set[str] = set()
     if find_next:
@@ -586,8 +600,8 @@ def links(args: dict[str, Any]) -> dict[str, Any]:
     filtered_all: list[dict[str, Any]] = []
     filtered_seen: set[str] = set()
     for item in raw_all:
-        normalized = identity(item["url"])
-        if normalized not in filtered_urls or normalized in filtered_seen:
+        normalized = processed_identity(item["url"])
+        if not normalized or normalized not in filtered_urls or normalized in filtered_seen:
             continue
         filtered_seen.add(normalized)
         filtered_all.append({**item, "url": normalized})
@@ -602,6 +616,60 @@ def links(args: dict[str, Any]) -> dict[str, Any]:
         "rawNextCandidates": raw,
         "rawNextCandidatesTruncated": raw_truncated,
     }
+
+
+def _link_process(value: Any) -> Callable[[str], str | None] | None:
+    """把声明的链接改写规则编译成上游 ``LinkExtractor(process=)`` 接受的函数。
+
+    每条规则是 ``{pattern, replacement}``（正则替换）或 ``{pattern, drop: true}``
+    （命中即丢弃）；按数组顺序逐条应用，替换成空串等价于丢弃该 URL。
+    """
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) > MAX_LINK_PROCESS_STEPS:
+        raise ValueError(f"process must be an array of at most {MAX_LINK_PROCESS_STEPS} steps")
+    steps: list[tuple[re.Pattern[str], str, bool]] = []
+    for spec in value:
+        if not isinstance(spec, dict):
+            raise ValueError("each process step must be an object")
+        unknown = set(spec) - {"pattern", "replacement", "drop"}
+        if unknown:
+            raise ValueError(f"process step has unknown keys: {sorted(unknown)!r}")
+        pattern = spec.get("pattern")
+        if not isinstance(pattern, str) or not pattern or len(pattern) > MAX_LINK_PROCESS_PATTERN_CHARS:
+            raise ValueError(
+                f"process step pattern must be a non-empty string of at most "
+                f"{MAX_LINK_PROCESS_PATTERN_CHARS} characters"
+            )
+        drop = spec.get("drop", False)
+        replacement = spec.get("replacement")
+        if not isinstance(drop, bool):
+            raise ValueError("process step drop must be a boolean")
+        if replacement is not None and not isinstance(replacement, str):
+            raise ValueError("process step replacement must be a string")
+        if drop and replacement is not None:
+            raise ValueError("process step cannot set both drop and replacement")
+        if not drop and replacement is None:
+            raise ValueError("process step must set replacement or drop")
+        try:
+            compiled = re.compile(pattern)
+        except re.error as error:
+            raise ValueError(f"invalid process pattern: {error}") from error
+        steps.append((compiled, replacement if replacement is not None else "", drop))
+
+    def apply(url: str) -> str | None:
+        current = url
+        for compiled, replacement, drop in steps:
+            if drop:
+                if compiled.search(current):
+                    return None
+            else:
+                current = compiled.sub(replacement, current)
+                if not current:
+                    return None
+        return current
+
+    return apply
 
 
 def _content_budget(value: Any) -> int:

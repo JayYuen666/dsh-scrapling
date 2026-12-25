@@ -560,6 +560,27 @@ def _collect_row(
 _MAX_STATIC_REDIRECTS = 10
 
 
+def _clone_async_logic(logic: Any) -> Any:
+    """按现有 logic 的配置建一个未进入的同类 logic，供单次逻辑请求独占会话。
+
+    curl_cffi 的异步会话把 ``curl_options`` 放在会话对象上，而 Spider 的所有并发
+    请求共享同一个 ``_async_curl_session``；在那个字典上写逐跳 RESOLVE 会互相覆盖，
+    所以每次逻辑请求克隆一份配置并自己 ``__aenter__`` 出独立会话（cookie 罐仍与
+    原会话共用，登录态与 Set-Cookie 保持连续）。关闭由调用方负责。
+    """
+    from scrapling.engines.static import _ConfigurationLogic
+
+    config = {
+        key.removeprefix("_default_"): getattr(logic, key)
+        for key in _ConfigurationLogic.__slots__
+        if key.startswith("_default_")
+    }
+    config["stealthy_headers"] = logic._stealth
+    config["selector_config"] = logic.selector_config
+    config["proxy_rotator"] = logic._proxy_rotator
+    return type(logic)(**config)
+
+
 async def _pinned_async_request(request: Any, method: str, stealth: Any, **kwargs: Any) -> Any:
     """在 Spider 的每个请求上逐跳复核、剥跨源凭据并把判定地址钉给 curl。
 
@@ -573,6 +594,11 @@ async def _pinned_async_request(request: Any, method: str, stealth: Any, **kwarg
     ``proxies_for``（``{"all": ""}`` 压掉上一跳/环境代理）。
     地址钉扎读的是 ``url_allowed`` 同一次判定留下的同上下文记录（
     ``media.static_pin_options``），不重新解析。
+
+    curl_cffi 0.17 的 ``AsyncSession.request`` 不收 ``curl_options``，RESOLVE 只能
+    写在会话的 ``curl_options`` 字典上；共享会话不能逐跳改，所以绑定到真实 logic 的
+    请求会为这一条逻辑请求克隆独占会话（cookie 罐共用）。测试里传入的无绑定函数
+    仍走参数面（``curl_options`` 关键字），保持替身接口。
 
     :param request: 底层 ``_ASyncSessionLogic._make_request`` 的绑定方法
     :param method: HTTP 方法
@@ -599,79 +625,112 @@ async def _pinned_async_request(request: Any, method: str, stealth: Any, **kwarg
     current_method = method
     history: list[Any] = []
 
-    for hop in range(_MAX_STATIC_REDIRECTS + 1):
-        allowed, reason = guard.url_allowed(current_url)
-        if not allowed:
-            raise adapters._url_blocked_error(current_url, reason)
-        pin = media.static_pin_options(current_url)
-        request_kwargs = dict(kwargs)
-        request_kwargs["url"] = current_url
-        request_kwargs["follow_redirects"] = False
-        request_kwargs["max_redirects"] = 0
-        request_kwargs.pop("proxy_rotator", None)
-        hop_rotator = guard.proxy_rotator_for(current_url)
-        if hop_rotator is not None:
-            # 轮换模式：不能同时留 proxies（上游会以 ValueError 拒绝）；会话默认代理
-            # 也必须在 _session_config 里留空。
-            request_kwargs.pop("proxies", None)
-            request_kwargs["proxy_rotator"] = hop_rotator
-        else:
-            # 空表表示明确直连：不能留下会话初始化时按起始 URL 定下的代理。
-            hop_proxies = guard.proxies_for(current_url)
-            request_kwargs["proxies"] = hop_proxies if hop_proxies is not None else {}
-        if headers is not None:
-            request_kwargs["headers"] = headers
-        else:
-            request_kwargs.pop("headers", None)
-        if cookies is not None:
-            request_kwargs["cookies"] = cookies
-        else:
-            request_kwargs.pop("cookies", None)
-        options = request_kwargs.get("curl_options")
-        resolved = dict(options) if isinstance(options, dict) else {}
-        resolved.pop(CurlOpt.RESOLVE, None)
-        if pin:
-            resolved.update(pin)
-        if resolved:
-            request_kwargs["curl_options"] = resolved
-        else:
-            request_kwargs.pop("curl_options", None)
+    owner = getattr(request, "__self__", None)
+    shared = getattr(owner, "_async_curl_session", None) if owner is not None else None
+    caller_curl_options = kwargs.get("curl_options")
+    fresh: Any = None
+    base_request = request
+    if owner is not None and shared is not None and hasattr(shared, "curl_options"):
+        fresh = _clone_async_logic(owner)
+        await fresh.__aenter__()
+        base_request = getattr(request, "__func__", request)
+        if hasattr(shared, "_cookies"):
+            fresh._async_curl_session._cookies = shared._cookies
+        if isinstance(caller_curl_options, dict):
+            fresh._async_curl_session.curl_options.update(caller_curl_options)
 
-        response = await request(current_method, stealth=stealth, **request_kwargs)
-        status = int(getattr(response, "status", 0) or 0)
-        location = media._header_value(getattr(response, "headers", None), "Location")
-        if 300 <= status < 400 and location:
-            if hop >= _MAX_STATIC_REDIRECTS:
-                raise adapters.AdapterError("FETCH_FAILED", f"crawl exceeded {_MAX_STATIC_REDIRECTS} redirects")
-            next_url = urljoin(current_url, location)
-            next_allowed, next_reason = guard.url_allowed(next_url)
-            if not next_allowed:
-                raise adapters._url_blocked_error(next_url, next_reason)
-            cross_origin = adapters._static_origin(next_url) != first_origin
-            if cross_origin and current_method.upper() not in {"GET", "HEAD"} and status in {307, 308}:
-                raise adapters.AdapterError(
-                    "FETCH_FAILED",
-                    "refusing to forward a request body to another origin after a 307/308 redirect",
-                )
-            if cross_origin:
-                # 跨源后不再转发调用方给的自定义凭据。
-                headers = None
-                cookies = None
-            # 初始查询串只属于第一跳；后续 URL 自己带查询串。
-            kwargs.pop("params", None)
-            if status in {301, 302, 303} and current_method.upper() not in {"GET", "HEAD"}:
-                current_method = "GET"
-                for key in ("data", "json", "content", "files"):
-                    kwargs.pop(key, None)
-                if headers is not None:
-                    headers = {key: value for key, value in headers.items() if key.lower() != "content-type"}
-            history.append(response)
-            current_url = next_url
-            continue
-        if history:
-            response.history = history
-        return response
-    return None  # pragma: no cover —— 循环每一支都 return/raise
+    try:
+        for hop in range(_MAX_STATIC_REDIRECTS + 1):
+            allowed, reason = guard.url_allowed(current_url)
+            if not allowed:
+                raise adapters._url_blocked_error(current_url, reason)
+            pin = media.static_pin_options(current_url)
+            request_kwargs = dict(kwargs)
+            request_kwargs["url"] = current_url
+            request_kwargs["follow_redirects"] = False
+            request_kwargs["max_redirects"] = 0
+            request_kwargs.pop("proxy_rotator", None)
+            hop_rotator = guard.proxy_rotator_for(current_url)
+            if hop_rotator is not None:
+                # 轮换模式：不能同时留 proxies（上游会以 ValueError 拒绝）；会话默认代理
+                # 也必须在 _session_config 里留空。
+                request_kwargs.pop("proxies", None)
+                request_kwargs["proxy_rotator"] = hop_rotator
+            else:
+                # 空表表示明确直连：不能留下会话初始化时按起始 URL 定下的代理。
+                hop_proxies = guard.proxies_for(current_url)
+                request_kwargs["proxies"] = hop_proxies if hop_proxies is not None else {}
+            if headers is not None:
+                request_kwargs["headers"] = headers
+            else:
+                request_kwargs.pop("headers", None)
+            if cookies is not None:
+                request_kwargs["cookies"] = cookies
+            else:
+                request_kwargs.pop("cookies", None)
+            if fresh is not None:
+                request_kwargs.pop("curl_options", None)
+                curl_options = fresh._async_curl_session.curl_options
+                had_resolve = CurlOpt.RESOLVE in curl_options
+                previous = curl_options.get(CurlOpt.RESOLVE)
+                if pin:
+                    curl_options.update(pin)
+                else:
+                    curl_options.pop(CurlOpt.RESOLVE, None)
+                try:
+                    response = await base_request(fresh, current_method, stealth=stealth, **request_kwargs)
+                finally:
+                    if had_resolve:
+                        curl_options[CurlOpt.RESOLVE] = previous
+                    else:
+                        curl_options.pop(CurlOpt.RESOLVE, None)
+            else:
+                resolved = dict(caller_curl_options) if isinstance(caller_curl_options, dict) else {}
+                resolved.pop(CurlOpt.RESOLVE, None)
+                if pin:
+                    resolved.update(pin)
+                if resolved:
+                    request_kwargs["curl_options"] = resolved
+                else:
+                    request_kwargs.pop("curl_options", None)
+                response = await request(current_method, stealth=stealth, **request_kwargs)
+            status = int(getattr(response, "status", 0) or 0)
+            location = media._header_value(getattr(response, "headers", None), "Location")
+            if 300 <= status < 400 and location:
+                if hop >= _MAX_STATIC_REDIRECTS:
+                    raise adapters.AdapterError("FETCH_FAILED", f"crawl exceeded {_MAX_STATIC_REDIRECTS} redirects")
+                next_url = urljoin(current_url, location)
+                next_allowed, next_reason = guard.url_allowed(next_url)
+                if not next_allowed:
+                    raise adapters._url_blocked_error(next_url, next_reason)
+                cross_origin = adapters._static_origin(next_url) != first_origin
+                if cross_origin and current_method.upper() not in {"GET", "HEAD"} and status in {307, 308}:
+                    raise adapters.AdapterError(
+                        "FETCH_FAILED",
+                        "refusing to forward a request body to another origin after a 307/308 redirect",
+                    )
+                if cross_origin:
+                    # 跨源后不再转发调用方给的自定义凭据。
+                    headers = None
+                    cookies = None
+                # 初始查询串只属于第一跳；后续 URL 自己带查询串。
+                kwargs.pop("params", None)
+                if status in {301, 302, 303} and current_method.upper() not in {"GET", "HEAD"}:
+                    current_method = "GET"
+                    for key in ("data", "json", "content", "files"):
+                        kwargs.pop(key, None)
+                    if headers is not None:
+                        headers = {key: value for key, value in headers.items() if key.lower() != "content-type"}
+                history.append(response)
+                current_url = next_url
+                continue
+            if history:
+                response.history = history
+            return response
+        return None  # pragma: no cover —— 循环每一支都 return/raise
+    finally:
+        if fresh is not None:
+            await fresh.__aexit__(None, None, None)
 
 
 def _session_config(manager: Any, url: str) -> None:
@@ -846,6 +905,7 @@ def _make_sitemap_spider(
     follow = options["sitemap_follow"]
     content_selector = options["css_selector"]
     body_only = options["main_content_only"]
+    alternate_links = bool(options.get("sitemap_alternate_links", False))
 
     # 发现期的账：上游的 ``max_pages`` 只拦 ``parse()``（收页），发现期的 sitemap 请求是
     # 另一条路 —— 一个 sitemapindex 指向几百个子 sitemap 时，``maxPages=2`` 照样能打出
@@ -865,6 +925,7 @@ def _make_sitemap_spider(
         name = f"scrapling-{crawl_id}"
         sitemap_urls = [options["sitemap_url"]]
         sitemap_follow = LinkExtractor(allow=follow) if follow else None
+        sitemap_alternate_links = alternate_links
         allowed_domains = domains
         max_pages = limit
         css_selector = content_selector
@@ -1090,6 +1151,7 @@ def _make_feed_spider(
     feed_type = options["feed_type"]
     fields = options["fields"]
     iter_tag = options["itertag"]
+    namespace_pairs = options.get("feed_namespaces", ())
     base = CSVFeedSpider if feed_type == "csv" else XMLFeedSpider
     # 上游 feed 模板在 parse() 里一次性遍历整份文档，on_scraped_item 是在 yield 之后
     # 才被引擎消费的：只在 on_scraped_item 里到量 pause 时，parse_row 已经被调用完
@@ -1108,6 +1170,7 @@ def _make_feed_spider(
         allowed_domains = domains
         max_pages = limit
         itertag = iter_tag
+        namespaces = namespace_pairs
         robots_txt_obey = policy["obey_robots"]
         download_delay = policy["delay_seconds"]
         concurrent_requests = policy["concurrency"]
@@ -1180,6 +1243,23 @@ def _owner_arg(args: dict[str, Any]) -> str:
     return owner
 
 
+def _feed_namespaces(value: Any) -> tuple[tuple[str, str], ...]:
+    """校验 feedNamespaces 的 JSON 对象形态并转成上游 namespaces 元组。"""
+    from adapters import AdapterError
+
+    if value is None:
+        return ()
+    if not isinstance(value, dict) or any(
+        not isinstance(prefix, str) or not prefix or ":" in prefix or not isinstance(uri, str) or not uri
+        for prefix, uri in value.items()
+    ):
+        raise AdapterError(
+            "BAD_ARGS",
+            "feedNamespaces must be a JSON object mapping non-empty prefixes (without ':') to non-empty URIs",
+        )
+    return tuple((prefix, uri) for prefix, uri in value.items())
+
+
 def _validate_mode_options(
     mode: str,
     sitemap_url: Any,
@@ -1188,8 +1268,10 @@ def _validate_mode_options(
     feed_type: Any,
     itertag: Any,
     fields: Any,
-) -> None:
-    """校验 sitemap / feed 模式专属参数；content / shopify 无专属参数。"""
+    sitemap_alternate_links: Any = None,
+    feed_namespaces: Any = None,
+) -> tuple[tuple[str, str], ...]:
+    """校验 sitemap / feed 模式专属参数，返回解析后的 feed 命名空间。"""
     from adapters import AdapterError
 
     if mode == "sitemap":
@@ -1207,6 +1289,8 @@ def _validate_mode_options(
                 re.compile(sitemap_follow)
             except re.error as error:
                 raise AdapterError("BAD_ARGS", f"invalid sitemapFollow: {error}") from error
+        if sitemap_alternate_links is not None and not isinstance(sitemap_alternate_links, bool):
+            raise AdapterError("BAD_ARGS", "sitemapAlternateLinks must be a boolean")
     elif mode == "feed":
         if not isinstance(feed_url, str) or not feed_url:
             raise AdapterError("BAD_ARGS", "feed mode requires feedUrl")
@@ -1223,6 +1307,14 @@ def _validate_mode_options(
             )
         ):
             raise AdapterError("BAD_ARGS", "fields must be a non-empty {output: path} mapping of non-empty strings")
+        namespaces = _feed_namespaces(feed_namespaces)
+        if feed_type == "csv" and namespaces:
+            raise AdapterError("BAD_ARGS", "feedNamespaces is only supported for XML feeds")
+        prefix, separator, _ = itertag.rpartition(":")
+        if separator and prefix not in dict(namespaces):
+            raise AdapterError("BAD_ARGS", f"itertag prefix {prefix!r} is not defined in feedNamespaces")
+        return namespaces
+    return ()
 
 
 def _discard_crawl(crawl_id: str, thread: Any = None) -> None:
@@ -1281,7 +1373,18 @@ def crawl_run(args: dict[str, Any]) -> dict[str, Any]:  # noqa: C901 —— 启�
     feed_type = args.get("feedType")
     itertag = args.get("itertag", "item")
     fields = args.get("fields")
-    _validate_mode_options(mode, sitemap_url, sitemap_follow, feed_url, feed_type, itertag, fields)
+    sitemap_alternate_links = args.get("sitemapAlternateLinks")
+    feed_namespaces = _validate_mode_options(
+        mode,
+        sitemap_url,
+        sitemap_follow,
+        feed_url,
+        feed_type,
+        itertag,
+        fields,
+        sitemap_alternate_links,
+        args.get("feedNamespaces"),
+    )
     sitemap_url = _shopify_sitemap_arg(mode, sitemap_url)
     policy = _crawl_policy(args)
     crawl_id = uuid.uuid4().hex[:12]
@@ -1386,6 +1489,7 @@ def crawl_run(args: dict[str, Any]) -> dict[str, Any]:  # noqa: C901 —— 启�
                 {
                     "sitemap_url": sitemap_url,
                     "sitemap_follow": sitemap_follow,
+                    "sitemap_alternate_links": bool(sitemap_alternate_links),
                     "css_selector": css_selector,
                     "main_content_only": main_content_only,
                     "include_patterns": include_patterns,
@@ -1415,6 +1519,7 @@ def crawl_run(args: dict[str, Any]) -> dict[str, Any]:  # noqa: C901 —— 启�
                     "feed_type": feed_type,
                     "itertag": itertag,
                     "fields": fields,
+                    "feed_namespaces": feed_namespaces,
                 },
             )
         else:

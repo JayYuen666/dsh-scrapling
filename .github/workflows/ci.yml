@@ -33,7 +33,7 @@ permissions:
 # env 里写这枚字面值；唯一例外是 dsh-lesson-loop，它的 package.json 自带 packageManager，由
 # pnpm/action-setup 自己读，再写 env 就成了两份唯一来源。
 env:
-  PNPM_VERSION: 12.25.1
+  PNPM_VERSION: 12.30.1
 jobs:
   gate:
     name: gate (${{ matrix.os }}, node ${{ matrix.node }})
@@ -45,7 +45,7 @@ jobs:
         # 跨平台判据。运行时能力包仍然只在 macOS arm64 提供（安装器在别的平台拒绝），
         # 所以 win32 这一格验的是「插件与门禁能跑」，不是「能力包装得上」。
         os: [ubuntu-latest, macos-latest, windows-latest]
-        node: [24.22.3]
+        node: [24.22.3, 26.15.1]
     runs-on: ${{ matrix.os }}
     # 官方对单 job 的上限是 6 小时，那是「系统允许」不是「应该允许」。不设这一行，
     # 一个卡住的 install 或测试会烧满 6 小时 runner 分钟才被杀，而期间没有任何信号。
@@ -176,12 +176,12 @@ jobs:
       # 但覆盖率判据本身不依赖宿主。这里单独跑 `--only coverage`，三平台各用自己的报告，
       # 不再让覆盖率只由本地 check 覆盖。
       - name: 覆盖率门（三平台）
-        if: always() && matrix.node == '24.22.3'
+        if: always() && matrix.node == '26.15.1'
         shell: bash
         run: node scripts/gates.mjs run --only coverage
 
       - name: 上传覆盖率报告
-        if: always() && matrix.node == '24.22.3'
+        if: always() && matrix.node == '26.15.1'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-${{ matrix.os }}
@@ -257,7 +257,7 @@ jobs:
           version: ${{ env.PNPM_VERSION }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24.22.3
+          node-version: 26.15.1
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # 只用 pnpm pack：`npm pack` 不解析 `catalog:`，会把未解析的协议原样写进 tarball 的
@@ -390,7 +390,7 @@ jobs:
           version: ${{ env.PNPM_VERSION }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24.22.3
+          node-version: 26.15.1
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: 出货探针（pack → 干净目录安装 → 载入 → CLI 离线 status）

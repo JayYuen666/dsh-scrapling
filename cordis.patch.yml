@@ -22,3 +22,7 @@
       name: "@jayyuen66/dsh-plugin-shared"
     - id: scrapling
       name: "@jayyuen66/dsh-scrapling"
+    # 页面问答的辅助模型任务行；不显式配置时沿用任务的默认策略（跟随主路由、继承共享推理强度）。
+    # 停用或缺失该行不会让插件失效，bindSlot 会退回默认策略并在日志里给出告警。
+    - id: auxiliary-model-scrapling-answer
+      name: "@deepseek-ai/dsh-auxiliary-model/slot"

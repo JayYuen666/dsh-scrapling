@@ -416,6 +416,7 @@ function makeConfig(overrides: Record<string, unknown> = {}): ConfigType {
     allowedHosts: pick("allowedHosts", ""),
     syntheticDnsRanges: pick("syntheticDnsRanges", ""),
     proxyList: pick("proxyList", ""),
+    proxyRotationStrategy: pick("proxyRotationStrategy", "cyclic"),
     proxyUrl: pick("proxyUrl", ""),
     proxyBypass: pick("proxyBypass", ""),
   };
@@ -1329,7 +1330,10 @@ describe("apply", () => {
           warn: (): void => undefined,
           debug: (): void => undefined,
         },
-        tools: { register: (): (() => void) => (): void => undefined },
+        tools: {
+          getRegistration: (): undefined => undefined,
+          register: (): (() => void) => (): void => undefined,
+        },
         settings: settingsStub(),
         systemPrompt: promptStub(),
         web: webStub(),
@@ -1427,6 +1431,7 @@ describe("apply", () => {
       },
       // 只记名字，不真的进注册表 —— 这里验的是「apply 打算注册哪些」。
       tools: {
+        getRegistration: (): undefined => undefined,
         register: (definition: {
           name: string;
           guidance?: { section?: string; text?: unknown };
@@ -1762,7 +1767,10 @@ describe("apply 的爬虫作业接线", () => {
         warn: (): void => undefined,
         debug: (): void => undefined,
       },
-      tools: { register: (): (() => void) => (): void => undefined },
+      tools: {
+        getRegistration: (): undefined => undefined,
+        register: (): (() => void) => (): void => undefined,
+      },
       settings: settingsStub(),
       systemPrompt: promptStub(),
       web: webStub(),
@@ -1933,6 +1941,7 @@ describe("apply 到爬虫作业的完整链路", () => {
         debug: (): void => undefined,
       },
       tools: {
+        getRegistration: (): undefined => undefined,
         register: (definition: { name: string }): (() => void) => {
           registered.set(definition.name, definition as never);
           return (): void => undefined;
@@ -2082,6 +2091,7 @@ function makeJobHarness({
       debug: (): void => undefined,
     },
     tools: {
+      getRegistration: (): undefined => undefined,
       register: (definition: { name: string }): (() => void) => {
         tools.set(definition.name, definition as never);
         return (): void => undefined;
@@ -2729,6 +2739,7 @@ describe("接管 ctx.web 的两个接缝", () => {
         debug: (): void => undefined,
       },
       tools: {
+        getRegistration: (): undefined => undefined,
         register: (definition: { name: string }): (() => void) => {
           tools.set(definition.name, definition);
           return (): void => undefined;
@@ -3027,6 +3038,7 @@ function degradedHarness(): {
     settings: settingsStub(),
     systemPrompt: promptStub(),
     tools: {
+      getRegistration: (): undefined => undefined,
       register: (definition: { name: string }): (() => void) => {
         names.push(definition.name);
         return (): void => undefined;
@@ -3338,6 +3350,7 @@ describe("mcp 模式的装配", () => {
         debug: (): void => undefined,
       },
       tools: {
+        getRegistration: (): undefined => undefined,
         register: (definition: { name: string }): (() => void) => {
           registered.push(definition.name);
           return (): void => undefined;

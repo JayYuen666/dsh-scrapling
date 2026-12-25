@@ -387,7 +387,7 @@ describe("resolveRuntime", () => {
     expect(runtimeManifest.documents).toMatchObject({
       requirements: "py/documents-requirements.txt",
       distribution: "pypdf",
-      version: "7.2.0",
+      version: "7.4.2",
     });
     expect(runtimeManifest.documents.sha256).toMatch(/^[0-9a-f]{64}$/u);
   });
@@ -410,8 +410,8 @@ describe("resolveRuntime", () => {
 
   it("manifest 钉死 macOS arm64 的哈希与版本", () => {
     expect(runtimeManifest.darwinArm64.sha256).toBe(
-      "ade4bddbbe48904b26c1ac6fd2f54e68e6a33c90ff8dc3f2d45e441a8a950937",
+      "1484d8e95022ead98930a7adb668a33f318c23e99ac148b416d8b9c31f37fcd9",
     );
-    expect(runtimeManifest.darwinArm64.pythonVersion).toBe("3.14.10");
+    expect(runtimeManifest.darwinArm64.pythonVersion).toBe("3.14.11");
   });
 });

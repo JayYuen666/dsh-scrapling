@@ -4,6 +4,65 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import { pageToText, rowToText } from "./crawl-output.ts";
 import type { SidecarClient } from "./sidecar.ts";
+import type { ToolSettings } from "./tool-settings.ts";
+
+const OPTIONAL_CRAWL_KEYS = [
+  "cssSelector",
+  "mainContentOnly",
+  "includePatterns",
+  "excludePatterns",
+  "mode",
+  "sitemapUrl",
+  "sitemapFollow",
+  "sitemapAlternateLinks",
+  "feedUrl",
+  "feedType",
+  "itertag",
+  "fields",
+  "feedNamespaces",
+] as const;
+
+/**
+ * 构造 crawl.run 的请求参数。
+ *
+ * @param url - 起始 URL
+ * @param maxPages - 已经过部署上限裁剪的页数
+ * @param owner - 本作业的所属凭证
+ * @param args - 模型提交的工具参数
+ * @param settings - 部署设置
+ * @returns crawl.run 的请求体
+ */
+export function crawlRequestArgs(
+  url: string,
+  maxPages: number,
+  owner: string,
+  args: Record<string, unknown>,
+  settings: ToolSettings,
+): Record<string, unknown> {
+  const request: Record<string, unknown> = {
+    url,
+    maxPages,
+    owner,
+    maxDurationMs: settings.crawlMaxRuntimeSeconds * 1000,
+    maxContentChars: settings.maxOutputBytes,
+    // 待站策略全是部署级：它们决定「这台机器怎么对待别人的站点」，模型入参到不了
+    // 这里（Python 侧只从 deployment 读）。
+    deployment: {
+      crawlRespectRobots: settings.crawlRespectRobots,
+      crawlDownloadDelayMs: settings.crawlDownloadDelayMs,
+      crawlConcurrentRequests: settings.crawlConcurrentRequests,
+      crawlAutothrottle: settings.crawlAutothrottle,
+      crawlStrategy: settings.crawlStrategy,
+      crawlCheckpointDir: settings.crawlCheckpointDir,
+    },
+  };
+  for (const key of OPTIONAL_CRAWL_KEYS) {
+    if (args[key] !== undefined) {
+      request[key] = args[key];
+    }
+  }
+  return request;
+}
 
 /** 爬虫作业往后台作业输出环形缓冲上写东西的出口。 */
 export interface CrawlSink {

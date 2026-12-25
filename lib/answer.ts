@@ -14,6 +14,12 @@ import { format } from "./messages.ts";
 import type { ScraplingMessages } from "./messages.ts";
 import { SidecarError } from "./sidecar-error.ts";
 
+declare module "@deepseek-ai/dsh-llm/types" {
+  interface LlmRequestPurposeMap {
+    "scrapling-answer": true;
+  }
+}
+
 /** 一次模型路由。 */
 export interface AnswerRoute {
   /** provider 路由名。 */
@@ -44,6 +50,29 @@ export interface AnswerResult {
   readonly provider: string;
   /** 实际使用的模型。 */
   readonly model: string;
+}
+
+/** 辅助模型任务选出的路由与调用前的参数调整。 */
+export interface AnswerModelSelection {
+  /** 这一次调用实际要走的 provider/model。 */
+  readonly route: AnswerRoute;
+  /** 宿主在 prepareCall 时应用到调用配置的钩子；没有向导出的 route 不需要调整。 */
+  readonly configure?: unknown;
+}
+
+/** 辅助模型任务槽的最小结构；AuxiliaryModel.bindSlot 的返回值可以直接赋给它。 */
+export interface AnswerModelSlot {
+  /**
+   * 按任务偏好选路由。primary 是当前会话/部署的主路由，可能缺席（例如没有会话上下文的独立调用）。
+   *
+   * @param primary - 主路由；未配置主路由时为 undefined
+   * @param signal - 取消信号
+   * @returns 任务选中的路由与可选的准备钩子
+   */
+  readonly resolve: (
+    primary: AnswerRoute | undefined,
+    signal?: AbortSignal,
+  ) => Promise<AnswerModelSelection>;
 }
 
 /**
@@ -198,8 +227,23 @@ export function profileRoute(service: unknown): AnswerRoute | undefined {
   return route;
 }
 
+/** 三条路都走一遍，得出不借助辅助模型时的主路由；没有可用的就返回 undefined。 */
+function primaryAnswerRoute(
+  override: AnswerRoute | undefined,
+  agent: unknown,
+  fallback: AnswerRoute | undefined,
+): AnswerRoute | undefined {
+  // 三条路都过同一道 `routeOf` 校验：`AnswerRoute` 的字段类型是 `string`，空串在类型上
+  // 完全合法（`createAnswerer` 是导出 API，测试与外部装配都能传 `{ provider: "", model: "" }`）。
+  // 只让会话与兜底过校验、把部署配置直接短路的话，那种路由会带着空 provider/model 去调
+  // `llm.stream`，报成 ANSWER_FAILED —— 而正确答案是「这条不算数」，继续往下找。
+  const configured =
+    override === undefined ? undefined : routeOf(override.provider, override.model);
+  return configured ?? sessionRoute(agent) ?? fallback;
+}
+
 /**
- * 定下这一次问答走哪条路由。
+ * 定下这一次问答走哪条路由（不经过辅助模型任务）。
  *
  * 部署配置优先 —— 那是部署方显式要的；没配就跟随会话当前模型，这样插件不额外烧
  * 另一份额度，模型行为也和主会话一致；连会话都读不到（工具被独立调用等）才退到
@@ -218,30 +262,74 @@ export function resolveAnswerRoute(
   fallback: AnswerRoute | undefined,
   messages: ScraplingMessages,
 ): AnswerRoute {
-  // 三条路都过同一道 `routeOf` 校验：`AnswerRoute` 的字段类型是 `string`，空串在类型上
-  // 完全合法（`createAnswerer` 是导出 API，测试与外部装配都能传 `{ provider: "", model: "" }`）。
-  // 只让会话与兜底过校验、把部署配置直接短路的话，那种路由会带着空 provider/model 去调
-  // `llm.stream`，报成 ANSWER_FAILED —— 而正确答案是「这条不算数」，继续往下找。
-  const configured =
-    override === undefined ? undefined : routeOf(override.provider, override.model);
-  const route = configured ?? sessionRoute(agent) ?? fallback;
+  const route = primaryAnswerRoute(override, agent, fallback);
   if (route === undefined) {
     throw new SidecarError("ANSWER_NO_ROUTE", messages.answerNoRoute);
   }
   return route;
 }
 
+/** finish 原因里的失败事实，取自宿主 `LlmFailure` 的诊断字段。 */
+interface LlmFailureInfo {
+  readonly message?: string;
+  readonly code?: string;
+  readonly status?: number;
+  readonly requestId?: string;
+  readonly traceId?: string;
+}
+
+/** finish 的原因。`max-tokens` 表示被输出上限截断，不是失败。 */
+interface LlmFinishReason {
+  readonly kind: string;
+  readonly maxTokens?: number;
+  readonly failure?: LlmFailureInfo;
+}
+
+/** 流里与收尾相关的 chunk 形状；成功收尾的 requestId/traceId 在顶层，失败的在 `reason.failure`。 */
+interface LlmStreamChunk {
+  readonly type: string;
+  readonly text?: string;
+  readonly reason?: LlmFinishReason;
+  readonly requestId?: string;
+  readonly traceId?: string;
+}
+
 /** `ctx.llm` 的最小结构类型。 */
+interface LlmStreamOptions {
+  provider: string;
+  model: string;
+  system?: string;
+  messages: { role: "user"; content: { type: "text"; text: string }[] }[];
+  temperature?: number;
+  maxTokens?: number;
+  stop?: readonly string[];
+  signal?: AbortSignal;
+  purpose?: string;
+}
+
+/** prepareCall 的入参面；宿主会把任务声明的推理强度合并进返回的 config。 */
+interface LlmCallConfig {
+  provider: string;
+  model: string;
+  temperature?: number;
+  maxTokens?: number;
+  stop?: readonly string[];
+  reasoningEffort?: string;
+}
+
+/** prepareCall 的返回值：已解析的调用配置与绑定该配置的流。 */
+interface PreparedLlmCall {
+  readonly config: LlmCallConfig;
+  readonly stream: (options: LlmStreamOptions) => AsyncIterable<LlmStreamChunk>;
+}
+
 interface LlmStreamer {
-  stream: (options: {
-    provider: string;
-    model: string;
-    system?: string;
-    messages: { role: "user"; content: { type: "text"; text: string }[] }[];
-    temperature?: number;
-    maxTokens?: number;
-    signal?: AbortSignal;
-  }) => AsyncIterable<{ type: string; text?: string; reason?: { kind: string } }>;
+  stream: (options: LlmStreamOptions) => AsyncIterable<LlmStreamChunk>;
+  prepareCall?: (
+    config: LlmCallConfig,
+    signal?: AbortSignal,
+    configure?: unknown,
+  ) => Promise<PreparedLlmCall>;
 }
 
 /** `ctx.llm` 上可选的模型目录面（alpha.3 起提供；旧实现缺席）。 */
@@ -340,6 +428,11 @@ export interface AnswerDeps {
   readonly maxTokens: () => number;
   /** 当前语言的文案表：系统提示、用户消息外框、六条回执正文都从它取。 */
   readonly messages: ScraplingMessages;
+  /**
+   * 辅助模型任务槽。宿主装配时传入 bindAnswerModelSlot 的返回值；旧宿主或精简装配缺席时
+   * 继续走 override/会话/profile 的主路由。
+   */
+  readonly slot?: AnswerModelSlot | undefined;
 }
 
 /**
@@ -385,27 +478,143 @@ function requireLlm(ctx: Context, messages: ScraplingMessages): LlmStreamer {
   return llm;
 }
 
+/** 把非 stop 收尾携带的诊断字段拼成一段；没有可带字段时返回空串。 */
+function finishDetail(reason: LlmFinishReason, chunk: LlmStreamChunk): string {
+  const parts: string[] = [];
+  const { failure } = reason;
+  if (failure !== undefined) {
+    if (failure.code !== undefined && failure.code !== "") {
+      parts.push(`code=${failure.code}`);
+    }
+    if (failure.status !== undefined) {
+      parts.push(`status=${failure.status}`);
+    }
+    if (failure.message !== undefined && failure.message !== "") {
+      parts.push(failure.message);
+    }
+  }
+  const requestId = failure?.requestId ?? chunk.requestId;
+  const traceId = failure?.traceId ?? chunk.traceId;
+  if (requestId !== undefined && requestId !== "") {
+    parts.push(`requestId=${requestId}`);
+  }
+  if (traceId !== undefined && traceId !== "") {
+    parts.push(`traceId=${traceId}`);
+  }
+  return parts.join(" ");
+}
+
 /**
- * finish 的收尾状态：重复 finish 忽略，缺省 reason 按正常收尾，其余原因抛出。
+ * finish 的收尾状态：重复 finish 忽略，缺省 reason / stop / max-tokens 按正常收尾，
+ * 其余原因抛出并带上 reason.failure 与 finish 顶层的诊断字段。
  *
  * @param finished - 之前是否已经收尾
  * @param reason - 这一次 finish 带的原因
+ * @param chunk - 携带 reason 的 finish chunk（诊断字段可能在顶层）
  * @param messages - 当前语言的文案表
  * @returns 恒为 true（已经收尾）
- * @throws SidecarError 代码 ANSWER_FAILED —— 结束原因不是 stop
+ * @throws SidecarError 代码 ANSWER_FAILED —— 结束原因不是 stop 或输出截断
  */
 function settleFinish(
   finished: boolean,
-  reason: { kind: string } | undefined,
+  reason: LlmFinishReason | undefined,
+  chunk: LlmStreamChunk,
   messages: ScraplingMessages,
 ): boolean {
   if (finished) {
     return true;
   }
-  if (reason !== undefined && reason.kind !== "stop") {
-    throw new SidecarError("ANSWER_FAILED", format(messages.answerNoFinish, { kind: reason.kind }));
+  if (reason !== undefined && reason.kind !== "stop" && reason.kind !== "max-tokens") {
+    const detail = finishDetail(reason, chunk);
+    const message = format(messages.answerNoFinish, { kind: reason.kind });
+    throw new SidecarError("ANSWER_FAILED", detail === "" ? message : `${message}（${detail}）`);
   }
   return true;
+}
+
+/** 已经解析出来的路由与准备钩子。 */
+interface SelectedAnswerRoute {
+  readonly route: AnswerRoute;
+  readonly selection: AnswerModelSelection | undefined;
+}
+
+/**
+ * 按辅助模型任务偏好选路由。没有任务槽时退回主路由；任务槽在没有任何主路由时仍可能给出
+ * 固定或辅助路由，而只声明「跟随主模型」又无主路由时，把宿主的 AUXILIARY_MODEL_UNAVAILABLE
+ * 映射成本模块原有的 ANSWER_NO_ROUTE。
+ */
+async function selectAnswerRoute(
+  slot: AnswerModelSlot | undefined,
+  primary: AnswerRoute | undefined,
+  signal: AbortSignal,
+  messages: ScraplingMessages,
+): Promise<SelectedAnswerRoute> {
+  if (slot === undefined) {
+    if (primary === undefined) {
+      throw new SidecarError("ANSWER_NO_ROUTE", messages.answerNoRoute);
+    }
+    return { route: primary, selection: undefined };
+  }
+  let selected: AnswerModelSelection;
+  try {
+    selected = await slot.resolve(primary, signal);
+  } catch (error: unknown) {
+    if (primary === undefined && fieldOf(error, "code") === "AUXILIARY_MODEL_UNAVAILABLE") {
+      throw new SidecarError("ANSWER_NO_ROUTE", messages.answerNoRoute);
+    }
+    throw error;
+  }
+  return { route: selected.route, selection: selected };
+}
+
+/** 发给模型的请求级参数；provider/model 属于路由，purpose 在发送时统一补上。 */
+interface AnswerCallOptions {
+  readonly system: string;
+  readonly messages: LlmStreamOptions["messages"];
+  readonly temperature: number;
+  readonly maxTokens: number;
+  readonly signal: AbortSignal;
+}
+
+const ANSWER_PURPOSE = "scrapling-answer";
+
+/**
+ * 打开一次回答的流。任务槽与宿主 prepareCall 同时存在时先准备调用，让任务声明的推理强度
+ * 等调整进入配置；否则保持旧宿主或旧夹具的 stream 面。
+ *
+ * prepareCall 会让宿主校验、补默认并冻结采样配置（temperature/maxTokens/stop/reasoningEffort
+ * 等）。最终 `stream()` 只允许请求级字段（messages/system/signal/purpose）与这份 config 不同，
+ * 调用配置字段必须逐项一致，否则宿主抛 `INVALID_PREPARED_CALL`。因此这里不能再用原始 call
+ * 整体展开：那会把调用前的 temperature/maxTokens 盖回 configure 之后的值。
+ */
+async function openAnswerStream(
+  llm: LlmStreamer,
+  selection: AnswerModelSelection | undefined,
+  route: AnswerRoute,
+  call: AnswerCallOptions,
+): Promise<AsyncIterable<LlmStreamChunk>> {
+  const { prepareCall } = llm;
+  if (selection !== undefined && prepareCall !== undefined) {
+    const prepared = await prepareCall.call(
+      llm,
+      {
+        provider: route.provider,
+        model: route.model,
+        temperature: call.temperature,
+        maxTokens: call.maxTokens,
+      },
+      call.signal,
+      selection.configure,
+    );
+    return prepared.stream({
+      ...prepared.config,
+      messages: call.messages,
+      system: call.system,
+      signal: call.signal,
+      purpose: ANSWER_PURPOSE,
+    });
+  }
+  return llm.stream({ ...route, ...call, purpose: ANSWER_PURPOSE });
 }
 
 /**
@@ -417,7 +626,7 @@ function settleFinish(
 export function createAnswerer(
   deps: AnswerDeps,
 ): (request: AnswerRequest) => Promise<AnswerResult> {
-  const { ctx, override, fallback, maxTokens, messages } = deps;
+  const { ctx, override, fallback, maxTokens, messages, slot } = deps;
   /** 已经问过目录、且结论是「在」或「判不了」的路由；同一进程里不必每次都重查目录。 */
   const catalogSettled = new Set<string>();
   return async (request: AnswerRequest): Promise<AnswerResult> => {
@@ -431,9 +640,11 @@ export function createAnswerer(
       // 机器可读码。`requireLlm` 自己抛的 SidecarError 会被下面原样放行，所以
       // ANSWER_UNAVAILABLE 这一档的行为不变。
       llm = requireLlm(ctx, messages);
-      // 两条路由都现读：`answerProvider`/`answerModel` 是 volatile，`agentDefaultModel`
-      // 的 `currentSelection()` 是活查询 —— 装配期抄一份等于把热更新冻住。
-      route = resolveAnswerRoute(override(), request.agent, fallback(), messages);
+      // 先取主路由再交给辅助模型任务槽：槽未设置时行为与旧路径一致，槽设置后由任务偏好
+      // 决定跟随主模型、共享辅助模型还是固定路由。两者都现读，volatile 设置才跟着变。
+      const primary = primaryAnswerRoute(override(), request.agent, fallback());
+      const selected = await selectAnswerRoute(slot, primary, request.signal, messages);
+      ({ route } = selected);
       // 目录是「参考性的」（宿主原文：catalog membership does not control request routing），
       // 所以只在**确定不在**时才拒；判不了就照旧发请求，让宿主给出它自己的错。
       // 结果按路由缓存：目录是 provider 级的，一次问答查一遍会白白多打一次目录接口。
@@ -450,9 +661,7 @@ export function createAnswerer(
         }
         catalogSettled.add(routeKey);
       }
-      for await (const chunk of llm.stream({
-        provider: route.provider,
-        model: route.model,
+      const chunks = await openAnswerStream(llm, selected.selection, route, {
         system: messages.answerSystemPrompt,
         messages: [
           {
@@ -464,10 +673,11 @@ export function createAnswerer(
         // 现读：一次问答一次取值，装配后改设置卡立刻生效。
         maxTokens: maxTokens(),
         signal: request.signal,
-      })) {
+      });
+      for await (const chunk of chunks) {
         if (chunk.type === "finish") {
           // 重复的 finish 是协议冗余而不是失败：收尾之后的内容本来就不再接收。
-          finished = settleFinish(finished, chunk.reason, messages);
+          finished = settleFinish(finished, chunk.reason, chunk, messages);
         } else if (!finished && chunk.type === "text-delta" && typeof chunk.text === "string") {
           // 收尾之后的增量一律不收：协议上正文到 finish 为止，破了约的对端再吐什么都
           // 不该拼进答案里。

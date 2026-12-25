@@ -975,11 +975,8 @@ export function createWebSearchProvider(deps: SearchProviderDeps): ScraplingSear
       return {
         ...(bodies.length > 0 ? { content } : {}),
         sources: kept,
-        truncated:
-          discoveryTruncated ||
-          bounded ||
-          outcomes.some((outcome) => outcome.truncated) ||
-          aggregateTruncated,
+        // 宿主 WebSearchResult.truncated 只表示来源数被 maxResults 截断，正文截断由 content 承担。
+        truncated: discoveryTruncated || bounded,
       };
     },
   };

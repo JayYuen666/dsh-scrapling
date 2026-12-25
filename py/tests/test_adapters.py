@@ -528,9 +528,17 @@ def _run_p10(adapters: Any, guard: Any, check: Any) -> None:
         responses: list[_Response] = []
         calls: list[tuple[str, str, dict[str, Any]]] = []
 
+        class _CurlSession:
+            def __init__(self) -> None:
+                self.curl_options: dict[int, Any] = {}
+
+        _curl_session = _CurlSession()
+        last_curl_options: dict[int, Any] = {}
+
         @classmethod
         def _call(cls, method: str, url: str, **params: Any) -> _Response:
             cls.calls.append((method, url, dict(params)))
+            cls.last_curl_options = dict(cls._curl_session.curl_options)
             return cls.responses.pop(0)
 
         @classmethod
@@ -613,9 +621,39 @@ def _run_p10(adapters: Any, guard: Any, check: Any) -> None:
             guard._LAST_ALLOWED.set(None)
         check(
             "静态逐跳把同批判定地址钉给 curl",
-            _Fetcher.calls[0][2].get("curl_options", {}).get(_StaticCurlOpt.RESOLVE) == ["same.test:443:203.0.113.7"],
+            _Fetcher.last_curl_options.get(_StaticCurlOpt.RESOLVE) == ["same.test:443:203.0.113.7"]
+            and "curl_options" not in _Fetcher.calls[0][2],
             repr(_Fetcher.calls[0]),
         )
+        check(
+            "静态逐跳调用后恢复会话原有 RESOLVE 选项",
+            _Fetcher._curl_session.curl_options == {},
+            repr(_Fetcher._curl_session.curl_options),
+        )
+
+        try:
+            with adapters._pinned_curl_session(object(), {_StaticCurlOpt.RESOLVE: ["same.test:443:203.0.113.7"]}):
+                pass
+        except adapters.AdapterError as error:
+            check("缺少 curl 会话选项时拒绝静默丢钉扎", error.code == "FETCH_FAILED", repr(error))
+        else:
+            check("缺少 curl 会话选项时拒绝静默丢钉扎", False, "放行")
+
+        _Fetcher._curl_session.curl_options[_StaticCurlOpt.RESOLVE] = ["old.test:443:203.0.113.9"]
+        _Fetcher.responses = [_Response(200)]
+        _Fetcher.calls = []
+        guard._LAST_ALLOWED.set(("same.test", ("203.0.113.7",)))
+        try:
+            adapters._static_follow("GET", "https://same.test/start", {})
+        finally:
+            guard._LAST_ALLOWED.set(None)
+        check(
+            "静态逐跳钉扎覆盖旧 RESOLVE 且调用后还原",
+            _Fetcher.last_curl_options.get(_StaticCurlOpt.RESOLVE) == ["same.test:443:203.0.113.7"]
+            and _Fetcher._curl_session.curl_options.get(_StaticCurlOpt.RESOLVE) == ["old.test:443:203.0.113.9"],
+            repr(_Fetcher.last_curl_options),
+        )
+        _Fetcher._curl_session.curl_options.clear()
 
         _Fetcher.responses = [_Response(307, "https://other.test/final"), _Response(200)]
         _Fetcher.calls = []

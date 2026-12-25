@@ -6,6 +6,43 @@
 标准六类之外的小节（本仓的 `Boundaries` 收各版本的验证范围与能力边界，即哪些平台/档位真跑过、
 哪些只到本地夹具为止）。
 
+## 0.3.2
+
+### dsh 0.4.0-alpha.1 宿主线适配与 Scrapling 0.5.4 运行时修复
+
+本版跟随 dsh `0.4.0-alpha.1` 宿主线，并修复 Scrapling 0.5.4 上静态抓取逐次传 `curl_options` 导致的 `TypeError`。
+
+#### Added
+
+- **`scrapling_answer` 接入宿主辅助模型。** 注册 `scrapling-answer` 任务并随分布式补丁挂出偏好行；每次调用都解析「跟随主模型 / 共享辅助模型 / 固定路由」的当前值，`answerProvider` / `answerModel` 只在跟随主模型时作为主路由使用。新增 `@deepseek-ai/dsh-auxiliary-model` 宿主线 peer；模型目录校验针对最终解析出的路由。
+- **原生工具注册前区分重复装配与外部同名冲突。** 装配期用 `ctx.tools.getRegistration` 查询同名工具：命中同一注册对象（本插件重复装配）时记 info 并幂等跳过；命中另一份定义（外部同名冲突），或查询本身抛错（含宿主的多定义歧义错误）时，记 error 级结构化诊断，带稳定错误码、工具名与既有定义摘要，再跳过这一枚，其余工具与设置面继续装配；`register()` 自身抛出的错误仍交给宿主。
+- **首页头条加入运行环境注记。** 客户端注册 `conversation.hero.headline`；在宿主默认标题后追加可用能力包数量与 Python 版本，核心能力包未就绪或读取失败时不夸大就绪状态。
+- **承接 Scrapling 0.5.4 新参数。** `scrapling_crawl` 的站点地图模式支持 `sitemapAlternateLinks`，feed 模式支持 `feedNamespaces`；`scrapling_links` 支持有序的 `process` URL 改写与丢弃步骤；代理设置新增 `proxyRotationStrategy`（`cyclic` / `random`），静态抓取与浏览器轮换器按当前策略重建。
+
+#### Changed
+
+- **宿主线前移到 `0.4.0-alpha.1`。** `engines.dsh`、`@deepseek-ai/dsh-*` peer 与精确 devDependencies 统一到 `0.4.0-alpha.1`，`@deepseek-ai/cordis` 4.2.2-alpha.3、`@deepseek-ai/schemastery` 3.20.2-alpha.3；MCP 客户端默认钉版改为 `0.4.0-alpha.1`，`0.3.0-rc.5` / `0.3.0-rc.4` 留在显式放行名单；两份 README 与 `THIRD_PARTY_NOTICES.md` 同步。
+- **remote 服务键改用 `remote:<namespace>`。** 客户端运行期读取器（`src/runtime-reader.ts`）改从规范后的新键解析，旧 host 的 `remote.<namespace>` 键不再读取；键构造随后收口到 shared `remoteServiceKey(namespace)`，测试以独立字面量 `remote:scraplingRuntime` 钉住线上键。该导出由 shared 0.3.8 首次提供；shared 0.3.8 已发布，伞根 catalog 现为 `^0.3.8`。
+- **peerDependencies 新增辅助模型宿主包。** 本版新增运行期按值导入的 `@deepseek-ai/dsh-auxiliary-model` peer（`^0.4.0-alpha.1`；装配与类型校验用的精确版本同时钉在 `devDependencies`），`cordis.patch.yml` 注册的 `auxiliary-model` 槽位由它提供。`@deepseek-ai/dsh-llm` 不是本版新增的直接 peer：它在本仓源码中只以类型出现，但 `@deepseek-ai/dsh-auxiliary-model` 的 `peerDependencies` 把 `@deepseek-ai/dsh-llm` 钉在 `0.4.0-alpha.1`，运行期共享同一个 LLM 模块，因此作为传递 peer 继续保留。其余 peer 随宿主线统一抬到 `0.4.0-alpha.1`；仅类型、测试、CLI 或装配校验使用的宿主包继续精确钉在 `devDependencies`。
+- **作业描述与重载恢复。** 爬虫作业与运行时安装作业带上 `description`；运行时安装器在插件重载后可按 kind 从 jobs 注册表恢复对上一次安装作业的跟踪，作业输出视图的字符窗口按字节估算放宽。
+- **工具声明收敛。** `session_fetch` 的 `form` / `json` 只在 `allowWriteMethods` 开启时进入 schema 与请求载荷；浏览器工具执行前快照当前设置，去掉孤立注释与重复的共享参数块。
+- **`trim` 后的搜索 `truncated` 语义。** `WebSearchProvider` 的 `truncated` 只反映发现结果或来源条数被截断，正文被截断由 `content` 自身承担，不再混入宿主的 `WebSearchResult.truncated`。
+
+- **第三方依赖、Python 运行时与 CI 工具链升级。** `@modelcontextprotocol/sdk` 1.32.2→1.32.3、`fast-check` 5.0.0→5.0.1；根 catalog 工具链与 overrides 同步到 registry 最新；Python 运行期钉版 `mcp` 2.3.0→2.4.1、`redis` 8.2.0→8.2.1，dev 钉版 `ruff` 0.17.6→0.17.8、`mypy` 2.4.1→2.5.0、`pypdf` 7.2.0→7.4.2，托管 Python 资产升到 CPython 3.14.11（python-build-standalone 20261215），两份闭包与 `runtime-manifest.json` 重新生成，`THIRD_PARTY_NOTICES.md` 与 runtime-packs SVG、README、测试同步；pnpm 版本升到 12.30.1，CI Node 矩阵覆盖 24.22.3 与 26.15.1，`engines.node` 对齐宿主支持范围 `^24.22.3 || >=26.13.1`（24.x 线为 24.22.3 及以上，或 26.13.1 及以上），workflow 的 `codeql-action` 锁版升到 v4.39.7。
+
+#### Fixed
+
+- **静态抓取恢复 DNS 钉扎。** `_static_follow` 与爬虫的 `_PinnedAsyncSession` 改为在构造期/会话选项上写 `curl_options`（必要时逐跳恢复会话级 `curl_options`），不再把 `curl_options` 传给逐次 `Session.request`；curl_cffi 0.17.1 的 `Session.request` 不接受该参数，原先所有直连主路径都会抛 `TypeError`。测试假 session 的签名与 curl_cffi 对齐，契约探针补上对应断言与覆盖。
+- **`scrapling_answer` 收尾诊断。** `max-tokens` 按正常截断收尾；失败原因（`code` / `status` / `message` / `requestId` / `traceId`）并入 `ANSWER_FAILED` 文案。
+- **安装器连接超时。** 下载请求拆出独立的连接阶段超时，连接阶段无响应报 `INSTALL_NETWORK`，总超时仍由整体预算约束。
+- **设置卡拒写判定。** mutate 被拒后按宿主重读后的最新快照判定 `stale` / `rejected`，不再用点击时闭包里的旧 revision。
+- **宿主分区段位缺失可观测。** `getSectionOrder` 取不到已知段名时写 warn 日志，不再静默放弃常驻指引。
+
+#### Boundaries
+
+- 本版未引入 MCP SDK 2.x。
+- 验证范围：`dsh-scrapling` 的 `typecheck`、`lint`、`vitest` 全量与 `check:py` 在本机通过；宿主侧装配与设置卡未在本机真实 profile 中另验。
+
 ## 0.3.1
 
 ### rc.3 宿主线、弃用 API 清理与工具链同步

@@ -11,4 +11,5 @@ export const ROW_CSS = `
 .dsh-scrapling-icon{--dsh-scrapling-brand-accent:#B3FB2A;position:relative;display:inline-block;flex:none}
 .dsh-scrapling-iconLayer{position:absolute;inset:0;background-color:currentColor;-webkit-mask-size:100% 100%;mask-size:100% 100%;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-image:url(${SCRAPLING_LOGO_BODY_URI});mask-image:url(${SCRAPLING_LOGO_BODY_URI})}
 .dsh-scrapling-iconAccent{position:absolute;inset:0;background-color:var(--dsh-scrapling-brand-accent);-webkit-mask-size:100% 100%;mask-size:100% 100%;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-image:url(${SCRAPLING_LOGO_ACCENT_URI});mask-image:url(${SCRAPLING_LOGO_ACCENT_URI})}
+.dsh-scrapling-heroNote{font-size:.42em;font-weight:400;letter-spacing:0;opacity:.62;white-space:nowrap;margin-left:.6em}
 `;

@@ -131,6 +131,7 @@ describe("client.js 的 ModuleLoader 外壳", () => {
       "ROW_TOOLS",
       "apply",
       "buildRow",
+      "heroReadinessText",
       "inject",
       "readArgs",
       "resultMetaOf",

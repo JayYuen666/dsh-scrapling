@@ -433,7 +433,7 @@ def _parse_pdf_isolated(
             raise _error(code, f"PDF parser exited with code {process.exitcode}")
         if payload.get("ok") is not True:
             raise _error(str(payload.get("code") or "FETCH_FAILED"), str(payload.get("message") or "PDF parse failed"))
-        return payload
+        return cast(PdfParseResult, payload)
     finally:
         if process.is_alive():
             process.kill()

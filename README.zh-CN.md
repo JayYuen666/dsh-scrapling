@@ -11,7 +11,7 @@
   <a href="https://www.npmjs.com/package/@jayyuen66/dsh-scrapling"><img src="https://img.shields.io/npm/d18m/@jayyuen66/dsh-scrapling?style=flat-square" alt="npm downloads (total)" /></a>
   <a href="https://github.com/JayYuen666/dsh-scrapling/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/JayYuen666/dsh-scrapling/ci.yml?branch=main&style=flat-square&label=ci" alt="ci" /></a>
   <img src="https://img.shields.io/badge/license-MIT-4c1?style=flat-square" alt="MIT" />
-  <img src="https://img.shields.io/badge/node-%3E%3D24.22.3-4c1?style=flat-square&logo=nodedotjs&logoColor=white" alt="node" />
+  <img src="https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-4c1?style=flat-square&logo=nodedotjs&logoColor=white" alt="node" />
   <img src="https://img.shields.io/badge/dsh-%5E0.3.0--rc.3-658EFF?style=flat-square" alt="dsh" />
   <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/powered_by_dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white" alt="powered by dsh" /></a>
 </p>
@@ -53,8 +53,8 @@ dsh plugin --profile web add @jayyuen66/dsh-scrapling
 
 卸载用 `dsh plugin --profile web remove @jayyuen66/dsh-scrapling`。包在公共 npm registry 上，安装不需要凭据，也不需要 scoped-registry 配置。
 
-- **需要 Node.js `>=24.22.3`。** 这条声明的是本包统一的发布下限，不是 Node 22.18 的类型剥离线；宿主能否启动仍由宿主自己的 `engines.node` 决定。
-- **需要宿主 `dsh` 在 `0.3.0-rc.3` 这条线上。** 宿主真正读的是 `engines.dsh`（`^0.3.0-rc.3`），且它单独决定；窗口外的宿主会被拒，需要显式风险授权 `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`。支持窗口是滚动的，这一句里的版本号不是长期承诺。
+- **需要 Node.js `^24.22.3 || >=26.13.1`。** 这条声明的范围与宿主 Node 支持范围一致（24.x 线为 24.22.3 及以上，或 26.13.1 及以上），不是 Node 22.18 的类型剥离线；宿主能否启动仍由宿主自己的 `engines.node` 决定。
+- **需要宿主 `dsh` 在 `0.4.0-alpha.1` 这条线上。** 宿主真正读的是 `engines.dsh`（`^0.4.0-alpha.1`），且它单独决定；窗口外的宿主会被拒，需要显式风险授权 `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`。支持窗口是滚动的，这一句里的版本号不是长期承诺。
 - **需要 Python 3.14+ 且装了 Scrapling**——由 `pythonBin` 指定，或按固定链找到（macOS arm64 的托管 venv → 源码检出的仓内 `_env/.venv` → `PATH` 上的 `python3`/`python`）。选中的是哪一支，装载时会打进日志；缺 Scrapling 时报错里带着可照抄的安装行：
 
 ```sh
@@ -65,12 +65,12 @@ python -m patchright install chromium
 - **为什么是 `rag` 不是 `fetchers`：** `rag` 是 `fetchers` 加 `markdownify`，而默认抽取形态就是 `markdown`——只装 `fetchers` 时第一次抓取会在 Markdown 转换处抛 `ModuleNotFoundError`。
 - **版本范围：** 对照 Scrapling **0.5.4** 开发并验证，途经的接口不是稳定 API 面（`Selector`、`Spider`、`SessionManager` 与转换器的去噪辅助）。上界钉在 `0.6` 以下。
 - **不用安装器，浏览器引擎就归你管。** 可选 CLI 能装好 macOS arm64 的经验证组合；插件装载时什么都不下载。没有浏览器时它只是不注册依赖浏览器的工具。
-- **`dependencies` 下没有任何 `@deepseek-ai/*`。** 消费 profile 以 `nodeLinker: hoisted` 加 `autoInstallPeers: false` 安装，宿主包在那里会物化成真正的第二份副本，模块级状态与运行中的宿主分家。产物运行期要用的宿主包一律是必需 peer 并保持外部化；`test/publish-manifest.test.ts` 断言没有宿主包正文被打进产物。
+- **`dependencies` 下没有任何 `@deepseek-ai/*`。** 消费 profile 以 `nodeLinker: hoisted` 加 `autoInstallPeers: false` 安装，宿主包在那里会物化成真正的第二份副本，模块级状态与运行中的宿主分家。产物运行期要用的宿主包一律是必需 peer 并保持外部化；`test/publish-manifest.test.ts` 断言没有宿主包正文被打进产物。若某个已加载的运行期包把另一枚宿主包声明为 peer（例如 `dsh-llm` 是 `dsh-auxiliary-model` 的 peer），该传递 peer 同样保留；仅用于类型、测试、本地 CLI 或装配校验的宿主包继续精确钉在 `devDependencies`。
 - **产物是 ESM-only 且不入库**——`prepack` 重建，发出去的字节永远是当前源码的产物。
 
 ### shared 的版本下限
 
-本包声明 `^0.3.6`。profile 用 pnpm `overrides` 钉得更低时，会装到一份缺少运行期所导入名字的副本，宿主启动时报 `N entries did not activate` 加 `does not provide an export named ...`——装得上、永不加载，而单仓 CI 看不见这一类。
+本包声明 `^0.3.8`。本版从 `./client` 导入 `remoteServiceKey`，该导出自 shared `0.3.8` 起提供；shared `0.3.8` 已发布，伞根 catalog 现为 `^0.3.8`。profile 用 pnpm `overrides` 钉得更低时，会装到一份缺少运行期所导入名字的副本，宿主启动时报 `N entries did not activate` 加 `does not provide an export named ...`——装得上、永不加载，而单仓 CI 看不见这一类。
 
 bundle 顺序也会决定这件事：多个 bundle 插入同名 `dsh-plugin-shared` 行时，由 `dsh.profile.bundles` 里最靠前且声明该依赖的 bundle 决定加载哪份。请让最终拿到的那份不低于本包声明的版本；混装新旧插件时先统一升级。本版起的客户端样式表（`meta.stylesheets`）、`ProgressBar` 与保存回路的 `useInvalidFields.clear({ guard })` 需要 `0.3.4` 或更晚，`scripts/gates.mjs` 用的 `./tool/gates` 也不在 `0.3.3` 里。
 
@@ -84,7 +84,7 @@ dsh-scrapling setup --feature browser --apply
 dsh-scrapling setup --status
 ```
 
-- `core` 装托管 Python 3.14.10、Scrapling 0.5.4 与钉版 wheel；`browser` 加完整 Chromium 构建。`search`、`media`、`documents`、`mcp` 与 `adaptive-redis` 都长在 `core` 的 venv 上：`documents` 加钉版 pypdf 7.2.0，`mcp` 带 `official-mcp` 模式要用的官方 `scrapling-mcp`，`adaptive-redis` 带 `redis` 客户端。设置卡把每个包报成 `ready` / `missing` / `corrupt` / `installing`，并能以后台作业发起同样的安装 / 修复 / 取消。
+- `core` 装托管 Python 3.14.11、Scrapling 0.5.4 与钉版 wheel；`browser` 加完整 Chromium 构建。`search`、`media`、`documents`、`mcp` 与 `adaptive-redis` 都长在 `core` 的 venv 上：`documents` 加钉版 pypdf 7.4.2，`mcp` 带 `official-mcp` 模式要用的官方 `scrapling-mcp`，`adaptive-redis` 带 `redis` 客户端。设置卡把每个包报成 `ready` / `missing` / `corrupt` / `installing`，并能以后台作业发起同样的安装 / 修复 / 取消。
 - `--feature` 默认是干跑；`--apply` 才落笔。`--repair` 原地重装、不动用户数据；`--uninstall <pack> [--purge]` 移除运行时文件。
 - **从旧版插件升级后先修复 `core` 包**（`dsh-scrapling setup --feature core --repair --apply`）：已有 venv 会保留建它时的 Scrapling 版本，而包状态只检查解释器在不在。
 - `--offline <dir>` 全程离线安装（Python 归档 + 带哈希钉版的 `wheels/` 目录）；缺资产报 `INSTALL_OFFLINE_ASSETS`，不会悄悄上线。`setup --status --profile <dir>` 读该 profile 的 `pythonBin` / `dataDir` 并按那个目录报包状态。
@@ -107,7 +107,8 @@ dsh-scrapling setup --status
 ## 在 dsh 里启用
 
 - `dsh.bundle.patch` 指向 `cordis.patch.yml`，后者带一条 `- id: dsh-plugin-shared` 供应行（必须保持开启；停用它设置卡就失去共享组件供应）与 **裸包名** 的 `- id: scrapling` 条目。卡片组件来自 shared 客户端行，按 `@jayyuen66/dsh-plugin-shared/client` 外部化；宿主模块表提供 `react`、`zod` 与这条 shared 行。
-- 客户端半注册两个面：设置卡（以 bundle 包名为键）与每个工具一条的结果行（`tool.call.toolview`，用官方 tool-call 视图 props 画）。
+- 同一份 patch 还带 `- id: auxiliary-model-scrapling-answer`（`@deepseek-ai/dsh-auxiliary-model/slot`），注册 `scrapling-answer` 辅助模型任务的实时偏好行。
+- 客户端半注册设置卡（以 bundle 包名为键）、设置页左侧分区、`conversation.session.panel.section` 运行环境摘要与每个工具一条的结果行（`tool.call.toolview`，用官方 tool-call 视图 props 画）；宿主渲染该槽时，首页空会话头条（`conversation.hero.headline`）的默认标题后还会追加一段运行环境就绪注记。读不到运行环境状态时不追加注记。
 - 设置命名空间是条目 id `scrapling`；优先级为设置卡值 > 注册行 `config:` > schema 默认。把字段改回默认值保存的是**清除覆盖**，不是写同值。
 - 多数卡上取值每次调用现读，保存后**下一次工具调用**就生效。装配期读的那一批要重启：十六个工具开关、`provideWebFetch` / `provideWebSearch`、`pythonBin`、`failFastOnMissingPython`、`dataDir`、超时两位，以及闸门与 sidecar 进程环境那几项。
 - 关掉某个工具，它的指引也一并消失，分两层：**常驻段只有一段摘要**，作为 `guidance` 挂在每条工具定义上；逐工具那十六句注册成虚拟 skill `scrapling`。宿主只在「查看方作用域还能解析到至少一条定义」时渲染该段——原生声明、PTC 程序绑定、`restrict()` 与同名遮蔽一并覆盖。`mcp` 与 `official-mcp` 两档工具来自 MCP，插件自己把同一段摘要注册成普通段。
@@ -140,7 +141,9 @@ dsh-scrapling setup --status
 
 - **配额。** 最多 8 个打开的会话（其中浏览器会话 3 个）、2 只爬虫在飞、逐页正文按 `*MaxOutputChars` 截顶、协议帧 8 MB、排队帧 16 条。到顶报的是具体错误码（`SESSION_LIMIT` / `CRAWL_BUSY` / `BAD_FRAME`），模型可以据此退避。
 - **`scrapling_crawl` 立即返回作业 id。** `job_list` 看进度、`job_output` 读输出、`job_kill` 叫停；profile 没有作业注册表时它根本不注册。爬虫有墙钟上限（`crawlMaxRuntimeSeconds`）且绝不离开起始域。
-- **`scrapling_answer` 先抓页面，再把正文与问题交给模型**，返回结论而不是整页。默认跟随当前会话已在用的模型；要分开路由就钉 `answerProvider` / `answerModel`。宿主提供模型目录且目录非空而不含所钉路由时，调用当场被拒并报 `ANSWER_MODEL_UNKNOWN` 点名 provider/model；目录为空、取不到或抛错都不拦请求。页面正文是**不可信输入**——提示词把它明确框成数据，但那道防线在提示词层：降低风险，不是消除。
+- **`scrapling_crawl` 的输入项跟随模式。** `sitemap` 模式下 `sitemapAlternateLinks: true` 还会输出站点地图条目里的 `<link href>` 备用链接。`feed` 模式下，`feedNamespaces` 在 `itertag` 使用前缀时把 XML 前缀映射到命名空间 URI；CSV feed 传非空映射会被拒绝，未定义的前缀报 `BAD_ARGS`。
+- **`scrapling_links` 可先改写候选链接再过滤。** `process` 是最多 32 步的有序数组；每步为 `{ pattern, replacement }` 或 `{ pattern, drop: true }`，正则最多 2048 个字符。步骤在 URL 解析后、allow/deny/扩展名过滤前执行；被丢弃或改写为空的 URL 会消失。下一页候选按同一改写后的形式匹配。形状或正则非法时报 `BAD_ARGS`。
+- **`scrapling_answer` 先抓页面，再把正文与问题交给模型**，返回结论而不是整页。任务 `scrapling-answer`（显示名「网页问答」）注册进宿主的辅助模型服务；每次调用都解析该任务的偏好：跟随主模型（默认）、共享辅助模型或固定路由。任务跟随主模型时，默认使用当前会话已在用的模型；要分开路由就钉 `answerProvider` / `answerModel`。宿主提供模型目录且目录非空而不含最终解析出的路由时，调用当场被拒并报 `ANSWER_MODEL_UNKNOWN` 点名 provider/model；目录为空、取不到或抛错都不拦请求。页面正文是**不可信输入**——提示词把它明确框成数据，但那道防线在提示词层：降低风险，不是消除。
 
 ### 抽取与预算契约
 
@@ -200,10 +203,10 @@ dsh-scrapling setup --status
 
 - **`mcp` 模式**的 server 跑在插件自己的宿主进程里、调同一个 sidecar——URL 闸门、会话、作业与 adaptive 存储与原生工具同一套。端点 `http://127.0.0.1:<mcpPort>/mcp`（默认 `39217`），只绑回环；声明体积超 1 MiB 得 `413`，其余路径 `404`。鉴权：设 `DSH_SCRAPLING_MCP_TOKEN` 后每个请求必须带 `Authorization: Bearer <token>`；token 只从环境读。工具就是原生注册的那批 `ToolDefinition`；`scrapling_answer` 不外供（外部客户端没有会话模型），`search` 工具只存在于这个面上。MCP 裸名去掉 `scrapling_` 前缀（`mcp__scrapling__fetch`，依此类推）。
 - **宿主有 `mcpManager` 时**（`web-app` 与 `sdk-app` 组合包挂载）插件装载即注册 server：不需要装 `dsh-mcp-client`、也不需要 profile 条目。升级后仍留着手工条目的，改用动态注册时要把它删掉——否则 manager 拒收重名的 server。
-- **手工接入（CLI/headless）** 需要 `@deepseek-ai/dsh-mcp-client` 钉与宿主逐字同版的构建（默认 `0.3.0-rc.3`；被豁免的旧宿主用 `0.3.0-rc.2` / `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1`，`next` 跟 beta 线）：
+- **手工接入（CLI/headless）** 需要 `@deepseek-ai/dsh-mcp-client` 钉与宿主逐字同版的构建（默认 `0.4.0-alpha.1`；被豁免的旧宿主用 `0.3.0-rc.5` / `0.3.0-rc.4` / `0.3.0-rc.2` / `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1`，`alpha` 跟这一条线）：
 
 ```bash
-dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.3.0-rc.3
+dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.4.0-alpha.1
 ```
 
 ```yaml
@@ -267,7 +270,7 @@ dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.3.0-rc.3
 一次抓取从哪儿出去，按这个顺序取第一个命中的：
 
 1. `proxyBypass` 或环境里的 `NO_PROXY` 命中这台主机 -> 直连。
-2. 设置卡上的 `proxyList` 非空 -> 至少两项时静态抓取、爬虫与一次性浏览器抓取逐请求轮换，任一项还会用于流式下载按跳取代理；浏览器会话、登录态存取与附件回退会话固定用第一项。
+2. 设置卡上的 `proxyList` 非空 -> 至少两项时静态抓取、爬虫与一次性浏览器抓取逐请求轮换，任一项还会用于流式下载按跳取代理；浏览器会话、登录态存取与附件回退会话固定用第一项。`proxyRotationStrategy` 选择 `cyclic`（默认，按列表顺序）或 `random`（均匀独立抽取，可重复命中）。
 3. 设置卡上的 `proxyUrl` 非空 -> 用它。
 4. 环境里的 `http_proxy` / `https_proxy` / `all_proxy` -> 用对应槽位。
 5. 操作系统的代理设置（macOS `scutil --proxy`、Windows Internet Settings）-> 用它。

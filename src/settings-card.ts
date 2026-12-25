@@ -910,13 +910,12 @@ export async function commitDraft(args: {
   readonly form: FormSource;
   readonly draft: Draft;
   readonly ops: readonly PathOp[];
-  readonly state: FormState;
   readonly t: Translate;
   readonly setDraft: (update: (previous: Draft) => Draft) => void;
   readonly setFailure: (value: string) => void;
   readonly setSaving: (value: boolean) => void;
 }): Promise<void> {
-  const { form, draft, ops, state, t, setDraft, setFailure, setSaving } = args;
+  const { form, draft, ops, t, setDraft, setFailure, setSaving } = args;
   setSaving(true);
   setFailure("");
   try {
@@ -927,8 +926,13 @@ export async function commitDraft(args: {
       // 只摘掉这次真正发出去的字段，并重置已失效的围栏（见 draftAfterWrite 的注释）。
       setDraft((previous) => draftAfterWrite(previous, ops));
     } else {
+      // 宿主在返回 false 前已经 await recover() 重读快照；不能用点击那一刻闭包里的
+      // state 判围栏，并发写会让闭包的 revision 过时，把冲突误报成 rejected。
+      const latest = form.getSnapshot();
       setFailure(
-        draft.baseRevision !== undefined && draft.baseRevision !== state.revision
+        draft.baseRevision !== undefined &&
+          latest.revision !== undefined &&
+          draft.baseRevision !== latest.revision
           ? t("stale")
           : t("rejected"),
       );
@@ -973,7 +977,7 @@ export function SettingsCard(props: CardProps): ReactNode {
     if (draft.invalid.length > 0 || ops.length === 0) {
       return;
     }
-    await commitDraft({ form, draft, ops, state, t, setDraft, setFailure, setSaving });
+    await commitDraft({ form, draft, ops, t, setDraft, setFailure, setSaving });
   };
   const onFieldChange = (field: FieldSpec, raw: string): void => {
     setFailure("");

@@ -11,7 +11,7 @@
   <a href="https://www.npmjs.com/package/@jayyuen66/dsh-scrapling"><img src="https://img.shields.io/npm/d18m/@jayyuen66/dsh-scrapling?style=flat-square" alt="npm downloads (total)" /></a>
   <a href="https://github.com/JayYuen666/dsh-scrapling/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/JayYuen666/dsh-scrapling/ci.yml?branch=main&style=flat-square&label=ci" alt="ci" /></a>
   <img src="https://img.shields.io/badge/license-MIT-4c1?style=flat-square" alt="MIT" />
-  <img src="https://img.shields.io/badge/node-%3E%3D24.22.3-4c1?style=flat-square&logo=nodedotjs&logoColor=white" alt="node" />
+  <img src="https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-4c1?style=flat-square&logo=nodedotjs&logoColor=white" alt="node" />
   <img src="https://img.shields.io/badge/dsh-%5E0.3.0--rc.3-658EFF?style=flat-square" alt="dsh" />
   <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/powered_by_dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white" alt="powered by dsh" /></a>
 </p>
@@ -53,8 +53,8 @@ dsh plugin --profile web add @jayyuen66/dsh-scrapling
 
 Remove with `dsh plugin --profile web remove @jayyuen66/dsh-scrapling`. The package is on the public npm registry, so installation needs no credentials and no scoped-registry line.
 
-- **Requires Node.js `>=24.22.3`.** The declared range is this package's uniform floor, not the Node 22.18 type-stripping line; a runtime below it is outside the support window. The host's own range still governs whether the host starts.
-- **Requires host `dsh` at the `0.3.0-rc.3` line or later.** The requirement the host actually reads is `engines.dsh` (`^0.3.0-rc.3`), and it decides alone; a host outside that window is refused and needs the explicit risk grant `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`. The support window rolls, so the version number in this bullet is not a standing promise.
+- **Requires Node.js `^24.22.3 || >=26.13.1`.** The declared range matches the host's Node support range (24.22.3 or newer in the 24.x line, or 26.13.1 or newer), not the Node 22.18 type-stripping line; a runtime outside it is outside the support window. The host's own range still governs whether the host starts.
+- **Requires host `dsh` at the `0.4.0-alpha.1` line or later.** The requirement the host actually reads is `engines.dsh` (`^0.4.0-alpha.1`), and it decides alone; a host outside that window is refused and needs the explicit risk grant `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`. The support window rolls, so the version number in this bullet is not a standing promise.
 - **Requires Python 3.14+ with Scrapling installed** — named by `pythonBin`, or found by the fixed chain (managed venv on macOS arm64 → repository `_env/.venv` in a source checkout → `python3`/`python` on `PATH`). Whichever one is chosen is logged at load time, and a missing Scrapling reports an error carrying the install line to copy:
 
 ```sh
@@ -65,12 +65,12 @@ python -m patchright install chromium
 - **Why `rag` and not `fetchers`:** `rag` is `fetchers` plus `markdownify`, and the default `extractionType` is `markdown` — with plain `fetchers` the first fetch raises `ModuleNotFoundError` at the Markdown conversion.
 - **Version range:** developed and verified against Scrapling **0.5.4**, through interfaces that are not stable API surface (`Selector`, `Spider`, `SessionManager`, and the converter's noise-stripping helpers). The upper bound is pinned below `0.6`.
 - **Without the installer, the browser engine is yours.** The optional CLI can install the verified macOS arm64 set; the plugin itself downloads nothing at load time. Without a browser it simply does not register the browser-dependent tools.
-- **No `@deepseek-ai/*` under `dependencies`.** Consumer profiles install with `nodeLinker: hoisted` and `autoInstallPeers: false`, so a host package there becomes a real second copy whose module-level state splits from the running host's. The host packages the artifact imports for value are required peers and stay externalized; `test/publish-manifest.test.ts` asserts that no host package body is inlined.
+- **No `@deepseek-ai/*` under `dependencies`.** Consumer profiles install with `nodeLinker: hoisted` and `autoInstallPeers: false`, so a host package there becomes a real second copy whose module-level state splits from the running host's. The host packages the artifact imports for value are required peers and stay externalized; `test/publish-manifest.test.ts` asserts that no host package body is inlined. A peer is also kept when a loaded runtime package declares it (for example `@deepseek-ai/dsh-llm` is a peer of `@deepseek-ai/dsh-auxiliary-model`); packages used only for types, tests, the local CLI or assembly checks stay pinned in `devDependencies`.
 - **The artifact is ESM-only and never committed** — `prepack` rebuilds it, so what ships is always what the current source produces.
 
 ### Shared version floor
 
-This package declares `^0.3.6`. A lower `overrides` pin installs a copy without the names the sources import, and the host reports `N entries did not activate` with `does not provide an export named ...` at boot — the package installs fine and never loads, and single-repository CI cannot see it.
+This package declares `^0.3.8`. This release imports `remoteServiceKey` from `./client`, first exported in shared `0.3.8`; shared `0.3.8` is published and the umbrella catalog carries `^0.3.8`. A lower `overrides` pin installs a copy without the names the sources import, and the host reports `N entries did not activate` with `does not provide an export named ...` at boot — the package installs fine and never loads, and single-repository CI cannot see it.
 
 Bundle order decides it too: when several bundles insert the same `dsh-plugin-shared` row, the first bundle in `dsh.profile.bundles` that declares the dependency decides which copy loads. Keep that copy at or above the declared version, and upgrade mixed old/new plugin sets together. From this release on, the client stylesheets (`meta.stylesheets`), `ProgressBar` and the save-path `useInvalidFields.clear({ guard })` need `0.3.4` or later, and `./tool/gates` used by `scripts/gates.mjs` is not in `0.3.3`.
 
@@ -84,7 +84,7 @@ dsh-scrapling setup --feature browser --apply
 dsh-scrapling setup --status
 ```
 
-- `core` installs managed Python 3.14.10, Scrapling 0.5.4 and its pinned wheels; `browser` adds the full Chromium build. `search`, `media`, `documents`, `mcp` and `adaptive-redis` ride on `core`'s venv: `documents` adds pinned pypdf 7.2.0, `mcp` brings the official `scrapling-mcp` server that `official-mcp` mode needs, and `adaptive-redis` brings the `redis` client. The settings card reports each pack as `ready`, `missing`, `corrupt` or `installing` and can start the same install / repair / cancel actions as a background job.
+- `core` installs managed Python 3.14.11, Scrapling 0.5.4 and its pinned wheels; `browser` adds the full Chromium build. `search`, `media`, `documents`, `mcp` and `adaptive-redis` ride on `core`'s venv: `documents` adds pinned pypdf 7.4.2, `mcp` brings the official `scrapling-mcp` server that `official-mcp` mode needs, and `adaptive-redis` brings the `redis` client. The settings card reports each pack as `ready`, `missing`, `corrupt` or `installing` and can start the same install / repair / cancel actions as a background job.
 - `--feature` is a dry run by default; `--apply` writes. `--repair` re-installs without touching user data, and `--uninstall <pack> [--purge]` removes runtime files.
 - **After upgrading this plugin from an older release, repair the `core` pack** (`dsh-scrapling setup --feature core --repair --apply`): an existing venv keeps the Scrapling version it was built with, and the pack status only checks that the interpreter exists.
 - `--offline <dir>` installs with no network at all (Python archive + a hash-locked `wheels/` directory); a missing asset fails as `INSTALL_OFFLINE_ASSETS` instead of silently going online. `setup --status --profile <dir>` reads that profile's `pythonBin` / `dataDir` and reports the packs for that directory.
@@ -107,7 +107,8 @@ dsh-scrapling setup --status
 ## Enabling it in dsh
 
 - `dsh.bundle.patch` points at `cordis.patch.yml`, which carries a `- id: dsh-plugin-shared` supplier row (keep it enabled; disabling it removes the cards' shared component supply) plus the `- id: scrapling` entry with the **bare package name**. The card components come from the shared client row, externalized as `@jayyuen66/dsh-plugin-shared/client`; the host module table provides `react`, `zod` and that shared row.
-- The client half registers two surfaces: the settings card (keyed by the bundle package name) and one result row per tool on `tool.call.toolview`, drawn with the official tool-call view props.
+- The same patch carries `- id: auxiliary-model-scrapling-answer` (`@deepseek-ai/dsh-auxiliary-model/slot`), which registers the live preference row for the `scrapling-answer` auxiliary-model task.
+- The client half registers the settings card (keyed by the bundle package name), the sidebar settings section, a `conversation.session.panel.section` runtime summary, one result row per tool on `tool.call.toolview` (drawn with the official tool-call view props), and — when the host renders the slot — a runtime-readiness note appended to the `conversation.hero.headline` default headline. The hero note is omitted when runtime status cannot be read.
 - The settings namespace is the entry id `scrapling`; precedence is settings-card value > registration-line `config:` > schema default. Setting a field back to its default saves a **clear-override**, not a write of the same value.
 - Most card values are read per call, so a saved change reaches the **next tool call**. The assembly-time set needs a restart: the sixteen tool switches, `provideWebFetch` / `provideWebSearch`, `pythonBin`, `failFastOnMissingPython`, `dataDir`, the timeout pair, and the URL-gate / sidecar-environment values.
 - Disabling a tool also removes its guidance, in two layers: the **resident section is a single summary** carried as `guidance` on every tool definition, while the sixteen per-tool lines are registered as a virtual skill `scrapling`. The host renders the section only while the viewing scope still resolves at least one of those definitions — which covers native declarations, PTC program bindings, `restrict()` and shadowing alike. In `mcp` and `official-mcp` the plugin registers the same summary as a plain section itself.
@@ -140,7 +141,9 @@ Twenty tools, behind sixteen settings switches (the nine session tools share fiv
 
 - **Quotas.** At most 8 open sessions (3 of them browser sessions), 2 crawls in flight, per-page bodies clipped by `*MaxOutputChars`, 8 MB per protocol frame, 16 queued frames. A ceiling answers with a specific code (`SESSION_LIMIT` / `CRAWL_BUSY` / `BAD_FRAME`) the model can back off from.
 - **`scrapling_crawl` returns a job id immediately.** Watch it with `job_list`, read it with `job_output`, stop it with `job_kill`; a profile without a jobs registry simply does not register it. The crawl has a wall-clock ceiling (`crawlMaxRuntimeSeconds`) and never leaves the start domain.
-- **`scrapling_answer` fetches the page first, then hands the text plus your question to a model.** It follows the model the current session is already using by default; pin `answerProvider` / `answerModel` to route page-reading elsewhere. When the host exposes a model catalog and that catalog is non-empty without your pinned route, the call is refused up front with `ANSWER_MODEL_UNKNOWN` naming the provider and model; an empty, unreachable or throwing catalog never blocks a request. Page text is **untrusted input** — the prompt frames it explicitly as data, but that defence is prompt-level: it lowers the risk, it does not remove it.
+- **`scrapling_crawl` inputs follow the mode.** In `sitemap` mode, `sitemapAlternateLinks: true` also emits sitemap entries' `<link href>` alternates. In `feed` mode, `feedNamespaces` maps an XML prefix to its namespace URI when `itertag` uses that prefix; a non-empty map is rejected on CSV feeds, and an undefined prefix is `BAD_ARGS`.
+- **`scrapling_links` can rewrite candidates before filtering.** `process` is an ordered array of at most 32 steps; each step is `{ pattern, replacement }` or `{ pattern, drop: true }` and patterns are capped at 2048 characters. Steps run after URL resolution and before allow/deny/extension filters; a dropped or emptied URL is omitted. Next-page candidates are matched against the same rewritten form. Invalid shapes or regular expressions are `BAD_ARGS`.
+- **`scrapling_answer` fetches the page first, then hands the text plus your question to a model.** The task `scrapling-answer` (labelled "Page answers") is registered with the host's auxiliary-model service; its preference — follow primary (default), the shared auxiliary model, or a fixed route — is resolved on every call. When the task follows primary, the model is the one the current session is already using by default; pin `answerProvider` / `answerModel` to route page-reading elsewhere. When the host exposes a model catalog and that catalog is non-empty without the resolved route, the call is refused up front with `ANSWER_MODEL_UNKNOWN` naming the provider and model; an empty, unreachable or throwing catalog never blocks a request. Page text is **untrusted input** — the prompt frames it explicitly as data, but that defence is prompt-level: it lowers the risk, it does not remove it.
 
 ### Extraction and budget contract
 
@@ -200,10 +203,10 @@ Search is split in two: **discovery** uses `searchBackend` (Tavily, Bing HTML, B
 
 - **`mcp` mode** runs the server inside the plugin's own host process and calls the same sidecar — the URL guard, sessions, jobs and adaptive storage are the same ones the native tools use. Endpoint `http://127.0.0.1:<mcpPort>/mcp` (default `39217`), loopback only; a declared body over 1 MiB gets `413`, any other path gets `404`. Auth: set `DSH_SCRAPLING_MCP_TOKEN` and every request must carry `Authorization: Bearer <token>`; the token is only ever read from the environment. Tools are the same `ToolDefinition` objects native registers; `scrapling_answer` is not served (an external client has no session model), and a `search` tool exists only on this surface. MCP raw names drop the `scrapling_` prefix (`mcp__scrapling__fetch`, …).
 - **On a host exposing `mcpManager`** (mounted by the `web-app` and `sdk-app` bundles) the plugin registers its server at load: no `dsh-mcp-client` install and no profile entry needed. If an upgraded profile still carries a manual entry, remove it when relying on dynamic registration — otherwise the manager refuses the duplicate server name.
-- **Manual hookup (CLI/headless)** needs `@deepseek-ai/dsh-mcp-client` pinned to the host's exact build (`0.3.0-rc.3` by default; `0.3.0-rc.2` / `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1` for exempted old hosts, `next` tracks the beta line):
+- **Manual hookup (CLI/headless)** needs `@deepseek-ai/dsh-mcp-client` pinned to the host's exact build (`0.4.0-alpha.1` by default; `0.3.0-rc.5` / `0.3.0-rc.4` / `0.3.0-rc.2` / `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1` for exempted old hosts, `alpha` tracks this line):
 
 ```bash
-dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.3.0-rc.3
+dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.4.0-alpha.1
 ```
 
 ```yaml
@@ -267,7 +270,7 @@ The per-read output cap is a card field: `documentMaxOutputChars` (UTF-8 bytes, 
 Where a fetch goes out, resolved in this order — **first hit wins**:
 
 1. `proxyBypass` or the environment's `NO_PROXY` matches this host -> direct.
-2. `proxyList` on the settings card is non-empty -> with two or more entries, static fetches, crawls and one-off browser fetches rotate per request, and streamed downloads pick one per hop; browser sessions, saved login state and the attachment fallback session use the first entry as a fixed proxy.
+2. `proxyList` on the settings card is non-empty -> with two or more entries, static fetches, crawls and one-off browser fetches rotate per request, and streamed downloads pick one per hop; browser sessions, saved login state and the attachment fallback session use the first entry as a fixed proxy. `proxyRotationStrategy` selects `cyclic` (default, list order) or `random` (a uniform independent draw that may repeat).
 3. `proxyUrl` on the settings card is non-empty -> use it.
 4. `http_proxy` / `https_proxy` / `all_proxy` in the environment -> use the matching slot.
 5. The operating system's proxy settings (macOS `scutil --proxy`, Windows Internet Settings) -> use them.

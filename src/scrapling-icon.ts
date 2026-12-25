@@ -12,7 +12,7 @@
 //
 // **同步义务**：这两张 base64 遮罩与本仓的 icon.svg 是同一份官方美术资源的两份拷贝，而
 // 没有任何 gate 把它们的字节绑在一起（eol-gate.mjs 只校验 icon.svg 的换行符，
-// SCRAPLING_LOGO_BODY_URI 只有 src/client-entry.ts 一个消费点）。上游图形更新时两处会
+// SCRAPLING_LOGO_BODY_URI 只有 src/client-styles.ts 一个消费点）。上游图形更新时两处会
 // 静默分叉 —— 换图必须同时重新生成这里的遮罩。
 //
 // 为什么拆成数组再 join：data URI 里不能有换行，而单行 7 KB 的字面量会让 diff 变成一堵墙。

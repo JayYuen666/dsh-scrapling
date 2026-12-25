@@ -166,12 +166,12 @@ const ASSET_URL = "https://example.invalid/asset";
 const ARCHIVE_NAME = "python.tar.gz";
 const NEW_PYTHON = "new-python\n";
 const DOCUMENTS_REQUIREMENTS_FILE = "documents-requirements.txt";
-const DOCUMENTS_MARKER = "pypdf-7.2.0.dist-info";
+const DOCUMENTS_MARKER = "pypdf-7.4.2.dist-info";
 const RUNTIME_REQUIREMENTS = "runtime-requirements.txt";
 const PYTHON_VERSION_DIR = "python3.14";
 const DOCUMENTS_SITE = path.join("lib", PYTHON_VERSION_DIR, "site-packages");
 const DOCUMENTS_REQUIREMENTS =
-  "pypdf==7.2.0 --hash=sha256:5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1\n";
+  "pypdf==7.4.2 --hash=sha256:50c057d2928b337757944aff50d9da4f72666381f9f94f3684f490f1380bd3f7\n";
 const INSTALL_LOCK = "install.lock";
 const REPLACEMENT_JOURNAL = ".replacement.json";
 const OLD_PYTHON = "old-python\n";
@@ -552,6 +552,43 @@ describe("createCurlDownloader", () => {
     expect(Buffer.from(readFileSync(destination)).equals(Buffer.from(bytes))).toBe(true);
   });
 
+  it("curl 不在时 fetch 连接 20s 拿不到响应头报 INSTALL_NETWORK", async () => {
+    vi.useFakeTimers();
+    try {
+      const waiting = Promise.withResolvers<Response>();
+      vi.stubGlobal("fetch", (_url: string, init?: RequestInit) => {
+        init?.signal?.addEventListener("abort", () => {
+          const reason: unknown = init.signal?.reason;
+          waiting.reject(reason instanceof Error ? reason : new Error("aborted"));
+        });
+        return waiting.promise;
+      });
+      const destination = path.join(tempDir(), "asset.bin");
+      const pending = (async (): Promise<unknown> => {
+        try {
+          await createCurlDownloader(missingCurlRun)(ASSET_URL, destination, 1024);
+          return null;
+        } catch (error_: unknown) {
+          return error_;
+        }
+      })();
+      await vi.advanceTimersByTimeAsync(19_999);
+
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      await vi.advanceTimersByTimeAsync(1);
+      const error = await pending;
+
+      expect(error).toBeInstanceOf(InstallError);
+      expect((error as InstallError).code).toBe("INSTALL_NETWORK");
+      expect((error as Error).message).toContain("20s");
+      expect(existsSync(destination)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("curl 不在且 fetch 非 2xx 时报 INSTALL_NETWORK", async () => {
     const destination = path.join(tempDir(), "asset.bin");
     vi.stubGlobal("fetch", async () => new Response("", { status: 503 }));
@@ -781,7 +818,7 @@ describe("installPython", () => {
     });
     const result = await installPython(asset, dataDir, io);
 
-    // 契约是「清单里的版本被原样带进结果」，不是「版本等于某个数」：写死 3.14.10 时清单升级
+    // 契约是「清单里的版本被原样带进结果」，不是「版本等于某个数」：把旧清单版本写死时清单升级
     // 会以「安装器坏了」的形态红。形状再单独钉一次，防止两边同时空掉还判过。
     expect(result).toMatchObject({ version: asset.pythonVersion });
     expect(result.version).toMatch(/^\d+\.\d+\.\d+$/u);

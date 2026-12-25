@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import inspect
 import ipaddress
+import secrets
 import socket as socket  # 显式重导出：测试要注入 guard.socket.getaddrinfo
 import threading
 import time
@@ -64,6 +65,11 @@ PROXY_BYPASS_ENV = "DSH_SCRAPLING_PROXY_BYPASS"
 # 代理变量与系统代理。
 PROXY_LIST_ENV = "DSH_SCRAPLING_PROXY_LIST"
 
+# 代理轮换策略：cyclic 依次轮换（上游默认），random 每次请求随机选一个。取值只由 Host
+# 的部署设置经环境变量送入，不进入任何工具 schema；未知值回退 cyclic。
+PROXY_ROTATION_STRATEGY_ENV = "DSH_SCRAPLING_PROXY_ROTATION_STRATEGY"
+PROXY_ROTATION_STRATEGY = "cyclic"
+
 # 是否把 POST/PUT/DELETE 这类**写方法**开放给模型。默认不设 ⇒ 关 ⇒ 最严。
 #
 # 与放行清单那一族是不同的安全问题：闸门管的是请求**去哪里**，而写方法管的是它到了之后
@@ -102,10 +108,12 @@ PROXY_URL = ""
 PROXY_LIST: tuple[str, ...] = ()
 _PROXY_ROTATOR_LOCK = threading.Lock()
 _PROXY_ROTATOR: Any = None
+_PROXY_ROTATOR_STRATEGY = ""
 # 浏览器引擎不认 socks5h，也不接受本包给 curl 的原始 URL 形态；这一份轮换器存
 # ``split_proxy`` 折好的 Playwright 字典，与 curl 用的原始字符串轮换器分开维护。
 _BROWSER_PROXY_ROTATOR: Any = None
 _BROWSER_PROXY_ROTATOR_SOURCE: tuple[str, ...] = ()
+_BROWSER_PROXY_ROTATOR_STRATEGY = ""
 
 # 不走代理的主机名（逗号分隔，对应 NO_PROXY）。命中时该请求直连。
 PROXY_BYPASS = ""
@@ -226,6 +234,7 @@ def configure_from_env() -> None:
 
     global SYNTHETIC_NETWORKS, PROXY_URL, PROXY_BYPASS, ALLOW_WRITE_METHODS, _BYPASS_ENTRIES  # noqa: PLW0603 —— 启动时定一次
     global PROXY_LIST, _PROXY_ROTATOR, _BROWSER_PROXY_ROTATOR, _BROWSER_PROXY_ROTATOR_SOURCE  # noqa: PLW0603 —— 同上
+    global PROXY_ROTATION_STRATEGY  # noqa: PLW0603 —— 同上
     global ALLOW_BROWSER_ACTIONS, ALLOW_FILE_DOWNLOADS  # noqa: PLW0603
     global _ENV_PROXIES, _ENV_BYPASS, _SYSTEM_PROXIES, _PAC_NOTICE  # 同上
     networks: list[ipaddress.IPv4Network] = []
@@ -258,6 +267,10 @@ def configure_from_env() -> None:
             continue
         parsed_list.append(text)
     PROXY_LIST = tuple(parsed_list)
+    raw_strategy = os.environ.get(PROXY_ROTATION_STRATEGY_ENV, "").strip().lower()
+    if raw_strategy and raw_strategy not in ("cyclic", "random"):
+        _log(f"ignoring unknown {PROXY_ROTATION_STRATEGY_ENV}: {raw_strategy!r} (expected cyclic or random)")
+    PROXY_ROTATION_STRATEGY = raw_strategy if raw_strategy in ("cyclic", "random") else "cyclic"
     _PROXY_ROTATOR = None
     _BROWSER_PROXY_ROTATOR = None
     _BROWSER_PROXY_ROTATOR_SOURCE = ()
@@ -601,6 +614,21 @@ def rotation_enabled() -> bool:
     return len(PROXY_LIST) >= 2
 
 
+def _random_rotation(proxies: list[Any], current_index: int) -> tuple[Any, int]:
+    """随机选一个代理；返回值满足上游 ``ProxyRotator`` 的 strategy 签名。"""
+    index = secrets.randbelow(len(proxies))
+    return proxies[index], (current_index + 1) % len(proxies)
+
+
+def _rotation_strategy() -> Any:
+    """当前部署配置对应的轮换策略 callable。"""
+    from scrapling.engines.toolbelt.proxy_rotation import cyclic_rotation
+
+    if PROXY_ROTATION_STRATEGY == "random":
+        return _random_rotation
+    return cyclic_rotation
+
+
 def proxy_rotator() -> Any:
     """当前部署供 curl 路径使用的共享 ``ProxyRotator``；列表不足两项时返回 None。
 
@@ -610,14 +638,19 @@ def proxy_rotator() -> Any:
 
     :returns: 共享轮换器，或 None
     """
-    global _PROXY_ROTATOR  # noqa: PLW0603 —— 进程级缓存
+    global _PROXY_ROTATOR, _PROXY_ROTATOR_STRATEGY  # noqa: PLW0603 —— 进程级缓存
     if len(PROXY_LIST) < 2:
         return None
     with _PROXY_ROTATOR_LOCK:
-        if _PROXY_ROTATOR is None or tuple(_PROXY_ROTATOR.proxies) != PROXY_LIST:
+        if (
+            _PROXY_ROTATOR is None
+            or tuple(_PROXY_ROTATOR.proxies) != PROXY_LIST
+            or _PROXY_ROTATOR_STRATEGY != PROXY_ROTATION_STRATEGY
+        ):
             from scrapling.engines.toolbelt.proxy_rotation import ProxyRotator
 
-            _PROXY_ROTATOR = ProxyRotator(list(PROXY_LIST))
+            _PROXY_ROTATOR = ProxyRotator(list(PROXY_LIST), strategy=_rotation_strategy())
+            _PROXY_ROTATOR_STRATEGY = PROXY_ROTATION_STRATEGY
         return _PROXY_ROTATOR
 
 
@@ -631,11 +664,15 @@ def browser_proxy_rotator() -> Any:
 
     :returns: 浏览器形态的共享轮换器，或 None
     """
-    global _BROWSER_PROXY_ROTATOR, _BROWSER_PROXY_ROTATOR_SOURCE  # noqa: PLW0603 —— 进程级缓存
+    global _BROWSER_PROXY_ROTATOR, _BROWSER_PROXY_ROTATOR_SOURCE, _BROWSER_PROXY_ROTATOR_STRATEGY  # noqa: PLW0603 —— 进程级缓存
     if len(PROXY_LIST) < 2:
         return None
     with _PROXY_ROTATOR_LOCK:
-        if _BROWSER_PROXY_ROTATOR is None or _BROWSER_PROXY_ROTATOR_SOURCE != PROXY_LIST:
+        if (
+            _BROWSER_PROXY_ROTATOR is None
+            or _BROWSER_PROXY_ROTATOR_SOURCE != PROXY_LIST
+            or _BROWSER_PROXY_ROTATOR_STRATEGY != PROXY_ROTATION_STRATEGY
+        ):
             entries: list[str | dict[str, str]] = []
             for raw in PROXY_LIST:
                 entry = split_proxy(raw)
@@ -645,8 +682,9 @@ def browser_proxy_rotator() -> Any:
                 return None
             from scrapling.engines.toolbelt.proxy_rotation import ProxyRotator
 
-            _BROWSER_PROXY_ROTATOR = ProxyRotator(entries)
+            _BROWSER_PROXY_ROTATOR = ProxyRotator(entries, strategy=_rotation_strategy())
             _BROWSER_PROXY_ROTATOR_SOURCE = PROXY_LIST
+            _BROWSER_PROXY_ROTATOR_STRATEGY = PROXY_ROTATION_STRATEGY
         return _BROWSER_PROXY_ROTATOR
 
 

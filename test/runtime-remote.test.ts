@@ -17,7 +17,11 @@ import type {
 } from "@deepseek-ai/dsh-jobs";
 import { remoteMethods } from "@deepseek-ai/dsh-typert-protocol";
 import { InstallError } from "../lib/installer.ts";
-import { installRuntimeRemote, ScraplingRuntimeService } from "../lib/runtime-remote.ts";
+import {
+  installRuntimeRemote,
+  ScraplingRuntimeService,
+  structuredPackOf,
+} from "../lib/runtime-remote.ts";
 import type { RuntimeJobs, RuntimeRemoteDeps } from "../lib/runtime-remote.ts";
 import { RUNTIME_PACKS, RUNTIME_REMOTE_NAMESPACE } from "../lib/runtime-shape.ts";
 import { RUNTIME_DESCRIPTORS, createRuntimeReader } from "../src/runtime-reader.ts";
@@ -125,6 +129,7 @@ function fakeJobs(
   const hooks = new Map<string, JobHooks>();
   const specs: JobSpec[] = [];
   const views = new Map<string, JobView["status"]>();
+  const labels = new Map<string, string>();
   const outputs = new Map<string, string>();
   const progress = new Map<string, string[]>();
   const kills: string[] = [];
@@ -170,6 +175,7 @@ function fakeJobs(
       const id = `scrapling-runtime-${String(sequence)}`;
       sequence += 1;
       specs.push(spec);
+      labels.set(id, spec.label);
       const handle = handleOf(id);
       const createdHooks = spec.run(handle);
       hooks.set(id, createdHooks);
@@ -188,7 +194,7 @@ function fakeJobs(
         : Array.from(views.keys(), (id) => ({
             id: id as never,
             kind: JOB_KIND,
-            label: "runtime",
+            label: labels.get(id) ?? "runtime",
             status: views.get(id) ?? "running",
             startedAt: 0,
             output: { total: 0, earliest: 0 },
@@ -206,7 +212,7 @@ function fakeJobs(
       return {
         id,
         kind: JOB_KIND,
-        label: "runtime",
+        label: labels.get(String(id)) ?? "runtime",
         status,
         startedAt: 0,
         // `total` 是下一块的起始偏移：服务侧拿它算尾窗起点，写死 0 会让「只读尾部」
@@ -302,6 +308,40 @@ function serviceOf(ctx: Context): ScraplingRuntimeService {
     throw new TypeError("runtime service was not registered");
   }
   return service;
+}
+
+const INSTALL_CORE_LABEL = "install core";
+const INSTALL_MEDIA_LABEL = "install media";
+const INSTALL_BROWSER_LABEL = "install browser";
+
+/** 构造一条作业视图；结构化元数据通过额外字段注入（钉版宿主类型里还没有这些键）。 */
+function runtimeView(
+  overrides: Record<string, unknown> & {
+    readonly id: string;
+    readonly status: JobView["status"];
+  },
+): JobView {
+  // type-escape: 钉版 JobView 没有 pack/meta 等前向兼容字段，测试需注入额外元数据
+  return {
+    kind: JOB_KIND,
+    label: INSTALL_CORE_LABEL,
+    startedAt: 1,
+    output: { total: 0, earliest: 0 },
+    ...overrides,
+  } as unknown as JobView;
+}
+
+/** 让 list/get 返回给定静态视图，其余作业方法仍用 fakeJobs 的实现。 */
+function staticJobsOf(jobs: FakeJobs, views: readonly JobView[]): RuntimeJobs {
+  const real = jobs.registry;
+  if (real === undefined) {
+    throw new Error("fake jobs backend is missing");
+  }
+  return {
+    ...real,
+    list: () => [...views],
+    get: (id) => views.find((view) => String(view.id) === String(id)) ?? real.get(id),
+  };
 }
 
 describe("官方 Typert Remote：runtime 服务", () => {
@@ -514,7 +554,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     expect(done.packs.core).toBe("ready");
     expect(done.job?.status).toBe("completed");
     expect(jobs.specs[0]?.kind).toBe("scrapling-runtime");
-    expect(jobs.specs[0]?.label).toBe("install core");
+    expect(jobs.specs[0]?.label).toBe(INSTALL_CORE_LABEL);
   });
 
   it("browser 包在 core 之后装浏览器", async () => {
@@ -570,7 +610,7 @@ describe("官方 Typert Remote：runtime 服务", () => {
     const second = service.installPack({ pack: BROWSER });
 
     expect(second.ok).toBe(true);
-    expect(jobs.specs[1]?.label).toBe("install browser");
+    expect(jobs.specs[1]?.label).toBe(INSTALL_BROWSER_LABEL);
 
     if (!second.ok) {
       throw new Error(INSTALL_REFUSED);
@@ -1045,12 +1085,259 @@ describe("官方 Typert Remote：runtime 服务", () => {
     if (!started.ok) {
       throw new Error(INSTALL_REFUSED);
     }
-    jobs.outputs.set(started.jobId, `${"-".repeat(9000)}TAIL`);
+    jobs.outputs.set(started.jobId, `${"-".repeat(20_000)}TAIL`);
     const status = await service.status();
 
     expect(status.job?.output.endsWith("TAIL")).toBe(true);
-    // 9004 个字符（9000 个横线 + TAIL）、尾窗 4000 ⇒ 起点是 5004。
-    expect(seen).toStrictEqual([5004]);
+    // 20004 个 ASCII 字符、尾窗按 UTF-8 字节回退 4×4000 ⇒ 起点是 4004。
+    expect(seen).toStrictEqual([4004]);
+  });
+
+  it("重载后的新实例按 kind 恢复上一次仍在跑的安装作业，并可取消", async () => {
+    const dataDir = tempDir();
+    const jobs = fakeJobs();
+    const gate = Promise.withResolvers<undefined>();
+    const release = gate.resolve;
+    const deps = {
+      ...depsOf(dataDir, jobs),
+      installPackFn: async (): Promise<void> => {
+        await gate.promise;
+      },
+    };
+    const first = new Context();
+    installRuntimeRemote(first, deps);
+    const started = serviceOf(first).installPack({ pack: CORE });
+    if (!started.ok) {
+      throw new Error(INSTALL_REFUSED);
+    }
+    await Promise.resolve();
+
+    const reloaded = new Context();
+    installRuntimeRemote(reloaded, deps);
+    const service = serviceOf(reloaded);
+    const status = await service.status();
+
+    expect(status.job?.id).toBe(started.jobId);
+    expect(status.job?.pack).toBe(CORE);
+    expect(status.job?.status).toBe("running");
+    expect(service.cancelJob({ jobId: started.jobId }).ok).toBe(true);
+
+    release(undefined);
+    await Promise.resolve();
+  });
+
+  it("注册表 list 抛错时 status 的作业视图读成空，不让整张卡失败", async () => {
+    const jobs = fakeJobs({ listThrows: true });
+    const ctx = new Context();
+    installRuntimeRemote(ctx, depsOf(tempDir(), jobs));
+
+    const status = await serviceOf(ctx).status();
+
+    expect(status.ok).toBe(true);
+    expect(status.job).toBeNull();
+  });
+
+  it("恢复跟踪时跳过其他 kind 的作业，并优先最近开始的一条", async () => {
+    const jobs = fakeJobs();
+    const real = jobs.registry;
+    if (real === undefined) {
+      throw new Error("作业后端没到位");
+    }
+    const ctx = new Context();
+    installRuntimeRemote(ctx, {
+      ...depsOf(tempDir(), jobs),
+      jobsOf: () => ({
+        ...real,
+        list: () => [
+          {
+            id: "other-1" as never,
+            kind: "other-kind",
+            label: "other",
+            status: "running",
+            startedAt: 10,
+            output: { total: 0, earliest: 0 },
+          },
+          {
+            id: "scrapling-runtime-foreign-old" as never,
+            kind: JOB_KIND,
+            label: INSTALL_BROWSER_LABEL,
+            status: "running",
+            startedAt: 15,
+            output: { total: 0, earliest: 0 },
+          },
+          {
+            id: "scrapling-runtime-foreign" as never,
+            kind: JOB_KIND,
+            label: INSTALL_CORE_LABEL,
+            status: "running",
+            startedAt: 20,
+            output: { total: 0, earliest: 0 },
+          },
+          {
+            id: "scrapling-runtime-foreign-tiny" as never,
+            kind: JOB_KIND,
+            label: INSTALL_MEDIA_LABEL,
+            status: "running",
+            startedAt: 12,
+            output: { total: 0, earliest: 0 },
+          },
+        ],
+      }),
+    });
+
+    // 假注册表的 get 对未知 id 回 running，所以恢复出来的就是这条最近开始、label 合法的记录。
+    const status = await serviceOf(ctx).status();
+
+    expect(status.job?.id).toBe("scrapling-runtime-foreign");
+    expect(status.job?.pack).toBe(CORE);
+  });
+
+  it.each([
+    ["直接 pack", { pack: BROWSER }],
+    ["meta.pack", { meta: { pack: BROWSER } }],
+    ["metadata.pack", { metadata: { pack: BROWSER } }],
+    ["operation.pack", { operation: { pack: BROWSER } }],
+    ["meta.operation.pack", { meta: { operation: { pack: BROWSER } } }],
+  ] as const)("结构化元数据（%s）优先于 label 解析能力包", async (_label, extra) => {
+    const jobs = fakeJobs();
+    // label 故意给一个不在清单里的尾段：结构化字段存在时不应回退到它。
+    const view = runtimeView({
+      id: "scrapling-runtime-structured",
+      status: "running",
+      label: "install unknown-pack",
+      ...extra,
+    });
+    const ctx = new Context();
+    installRuntimeRemote(
+      ctx,
+      depsOf(tempDir(), jobs, { jobsOf: () => staticJobsOf(jobs, [view]) }),
+    );
+
+    const status = await serviceOf(ctx).status();
+
+    expect(status.job).toMatchObject({
+      id: "scrapling-runtime-structured",
+      pack: BROWSER,
+      status: "running",
+    });
+  });
+
+  it("结构化 pack 不合法时回退 label；两边都拿不到合法包时不跟踪", async () => {
+    const jobs = fakeJobs();
+    const fallbackView = runtimeView({
+      id: "scrapling-runtime-fallback",
+      status: "running",
+      label: INSTALL_MEDIA_LABEL,
+      pack: "not-a-pack",
+    });
+    const ctx = new Context();
+    installRuntimeRemote(
+      ctx,
+      depsOf(tempDir(), jobs, { jobsOf: () => staticJobsOf(jobs, [fallbackView]) }),
+    );
+
+    const mediaStatus = await serviceOf(ctx).status();
+
+    expect(mediaStatus.job).toMatchObject({ pack: "media" });
+
+    const noPackJobs = fakeJobs();
+    const unparseable = runtimeView({
+      id: "scrapling-runtime-no-pack",
+      status: "running",
+      label: "repair unknown-pack",
+    });
+    const secondCtx = new Context();
+    installRuntimeRemote(
+      secondCtx,
+      depsOf(tempDir(), noPackJobs, {
+        jobsOf: () => staticJobsOf(noPackJobs, [unparseable]),
+      }),
+    );
+
+    const noPackStatus = await serviceOf(secondCtx).status();
+
+    expect(noPackStatus.job).toBeNull();
+  });
+
+  it("其他 kind 的作业即使带结构化 pack 也不会被恢复", async () => {
+    const jobs = fakeJobs();
+    const foreign = runtimeView({
+      id: "other-job",
+      kind: "some-other-kind",
+      status: "running",
+      label: INSTALL_CORE_LABEL,
+      meta: { pack: CORE },
+    });
+    const ctx = new Context();
+    installRuntimeRemote(
+      ctx,
+      depsOf(tempDir(), jobs, { jobsOf: () => staticJobsOf(jobs, [foreign]) }),
+    );
+
+    const foreignStatus = await serviceOf(ctx).status();
+
+    expect(foreignStatus.job).toBeNull();
+  });
+
+  it("重载后终态结构化作业显示完成且不挡新安装，运行中的结构化作业仍挡安装", async () => {
+    const dataDir = tempDir();
+
+    const doneJobs = fakeJobs();
+    const doneView = runtimeView({
+      id: "scrapling-runtime-done",
+      status: "completed",
+      label: INSTALL_CORE_LABEL,
+      finishedAt: 100,
+      meta: { pack: CORE, operation: "install" },
+    });
+    const doneCtx = new Context();
+    installRuntimeRemote(
+      doneCtx,
+      depsOf(dataDir, doneJobs, { jobsOf: () => staticJobsOf(doneJobs, [doneView]) }),
+    );
+    const doneService = serviceOf(doneCtx);
+
+    const doneStatus = await doneService.status();
+
+    expect(doneStatus.job).toMatchObject({
+      id: "scrapling-runtime-done",
+      pack: CORE,
+      status: "completed",
+    });
+
+    const next = doneService.installPack({ pack: BROWSER });
+
+    expect(next.ok).toBe(true);
+
+    if (next.ok) {
+      await doneJobs.hooks.get(next.jobId)?.done;
+    }
+
+    const liveJobs = fakeJobs();
+    const liveView = runtimeView({
+      id: "scrapling-runtime-live",
+      status: "running",
+      label: INSTALL_CORE_LABEL,
+      meta: { pack: CORE, operation: "install" },
+    });
+    const liveCtx = new Context();
+    installRuntimeRemote(
+      liveCtx,
+      depsOf(tempDir(), liveJobs, { jobsOf: () => staticJobsOf(liveJobs, [liveView]) }),
+    );
+    const liveService = serviceOf(liveCtx);
+
+    const liveStatus = await liveService.status();
+
+    expect(liveStatus.job).toMatchObject({
+      id: "scrapling-runtime-live",
+      pack: CORE,
+      status: "running",
+    });
+    expect(liveService.installPack({ pack: BROWSER })).toMatchObject({
+      ok: false,
+      status: 409,
+    });
   });
 
   it("pack 清单覆盖计划里的七个包", () => {
@@ -1089,7 +1376,8 @@ function namespaceStub(overrides: Record<string, unknown> = {}): Record<string, 
 describe("客户端读取器", () => {
   afterEach(cleanup);
 
-  const SERVICE_KEY = `remote.${RUNTIME_REMOTE_NAMESPACE}`;
+  // 线上 Cordis 服务键独立写死成字面量，不从命名空间常量或 shared helper 派生。
+  const SERVICE_KEY = "remote:scraplingRuntime";
 
   function hostOf(options: { remote?: unknown; namespace?: unknown; mounts?: unknown[] }): {
     host: RemoteHost;
@@ -1364,5 +1652,36 @@ describe("客户端读取器", () => {
     }
 
     await expect(reader.status()).rejects.toThrow(/malformed envelope: \{\}/u);
+  });
+});
+
+describe("structuredPackOf 的结构化字段解析", () => {
+  it.each([null, undefined, INSTALL_BROWSER_LABEL, 42, true])(
+    "非对象视图 %p 解析为 null",
+    (view) => {
+      expect(structuredPackOf(view)).toBeNull();
+    },
+  );
+
+  it("operation 是对象但没有合法 pack 时不猜测，返回 null 由调用方回退 label", () => {
+    expect(
+      structuredPackOf({
+        label: INSTALL_MEDIA_LABEL,
+        operation: { kind: "install" },
+      }),
+    ).toBeNull();
+  });
+
+  it("meta/metadata 是对象但没有合法 pack 时跳过该容器，最终仍为 null", () => {
+    expect(structuredPackOf({ meta: { note: "not a pack" } })).toBeNull();
+    expect(structuredPackOf({ metadata: { operation: { kind: "install" } } })).toBeNull();
+  });
+
+  it("直接字段与 meta/metadata/operation 嵌套位置都能取到合法包名", () => {
+    expect(structuredPackOf({ pack: BROWSER })).toBe(BROWSER);
+    expect(structuredPackOf({ meta: { pack: CORE } })).toBe(CORE);
+    expect(structuredPackOf({ metadata: { pack: BROWSER } })).toBe(BROWSER);
+    expect(structuredPackOf({ operation: { pack: CORE } })).toBe(CORE);
+    expect(structuredPackOf({ meta: { operation: { pack: BROWSER } } })).toBe(BROWSER);
   });
 });

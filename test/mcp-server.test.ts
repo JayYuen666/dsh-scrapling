@@ -284,11 +284,13 @@ async function readStatus(
   // 再无接收者：这条常驻的吞错监听让「拆响应」不会把 'error' 抛成未捕获异常（实测：
   // vitest 会打一条 Uncaught Exception 并把整次运行判红）。
   request.on("error", swallowSocketError);
+  const timer = { fired: false };
+  const budgetMessage = `端口 ${String(port)} 收下请求后没把响应写完`;
   const guard = setTimeout((): void => {
     // 已经回头部时拆请求只会让响应端收到一句 'aborted'（实测）：那句不带端口，也看不出
     // 是预算到点，判据会退化成「不知道谁把它掐了」。所以按当前走到哪一步来拆。
-    const failure = new Error(`端口 ${String(port)} 收下请求后没把响应写完`);
-    (arrived.response ?? request).destroy(failure);
+    timer.fired = true;
+    (arrived.response ?? request).destroy(new Error(budgetMessage));
   }, budgetMs);
   try {
     const [response] = (await once(request, "response")) as [IncomingMessage];
@@ -296,6 +298,13 @@ async function readStatus(
     response.resume();
     await once(response, "end");
     return response.statusCode ?? 0;
+  } catch (error: unknown) {
+    // Node 26 下销毁响应可能先把底层 socket 的 ECONNRESET 交给等待方，再回传 destroy 的
+    // 自定义错误；预算已到点时统一归因成预算文案，避免错误顺序决定用例结果。
+    if (timer.fired) {
+      throw new Error(budgetMessage, { cause: error });
+    }
+    throw error;
   } finally {
     clearTimeout(guard);
     request.off("error", swallowSocketError);

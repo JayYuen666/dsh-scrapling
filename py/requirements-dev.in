@@ -9,9 +9,9 @@
 # --require-hashes 安装要求闭包里每一项都带哈希）：
 #
 #     uv pip compile py/requirements-dev.in --generate-hashes --universal -o py/requirements-dev.txt
-ruff==0.17.6
-mypy==2.4.1
+ruff==0.17.8
+mypy==2.5.0
 coverage==7.18.0
 bandit==1.9.4
 # PDF 是可选能力包；契约探针与 PDF 用例必须装上，否则 document.read 会在读取参数前退出。
-pypdf==7.2.0
+pypdf==7.4.2

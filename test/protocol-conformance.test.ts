@@ -120,10 +120,13 @@ const BY_NAME: Record<string, unknown> = {
   mode: "content",
   sitemapUrl: SAMPLE_URL,
   sitemapFollow: "sitemap",
+  sitemapAlternateLinks: true,
   feedUrl: SAMPLE_URL,
   feedType: "xml",
   itertag: "item",
+  feedNamespaces: { atom: "http://www.w3.org/2005/Atom" },
   fields: { title: "title" },
+  process: [{ pattern: "a", replacement: "b" }],
 };
 
 /** 一个参数的声明形状（只取本用例关心的几点）。 */
@@ -186,6 +189,7 @@ function flattenKeys(value: unknown, prefix = ""): string[] {
     "form",
     "json",
     "fields",
+    "feedNamespaces",
   ]);
   const out: string[] = [];
   for (const [key, item] of Object.entries(value as Record<string, unknown>)) {

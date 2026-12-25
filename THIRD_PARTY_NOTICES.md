@@ -129,15 +129,15 @@ THE SOFTWARE.
 
 | 依赖 | 版本 | 许可 | 引入方 |
 | --- | --- | --- | --- |
-| `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.3.6） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
+| `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.3.8） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
 | `scrapling` | 0.5.4 | BSD-3-Clause | Python sidecar |
-| `pypdf` | 7.2.0 | BSD-3-Clause | 可选 `documents` 能力包的 PDF 文本读取 |
-| `browserforge` | 1.2.4 | MIT | Scrapling 静态抓取的浏览器头生成 |
+| `pypdf` | 7.4.2 | BSD-3-Clause | 可选 `documents` 能力包的 PDF 文本读取 |
+| `browserforge` | 2.1.0 | MIT | Scrapling 静态抓取的浏览器头生成 |
 | `apify-fingerprint-datapoints` | 0.17.0 | Apache-2.0 | browserforge 的指纹数据 |
-| `playwright` | 1.66.0 | Apache-2.0（Microsoft） | 网络守卫 |
+| `playwright` | 1.66.1 | Apache-2.0（Microsoft） | 网络守卫 |
 | `playwright-blocker` | 1.2.0 | BSD-3-Clause | Scrapling 浏览器引擎的请求拦截（广告与私网判定） |
 | `patchright` | 1.64.4 | Apache-2.0（Microsoft，patch 由 Kaliiiiiiiiii-Vinyzu 提供） | 浏览器渲染与网络守卫 |
-| `@modelcontextprotocol/sdk` | 1.32.2 | MIT | `lib/mcp-server.ts` 的 MCP server 实现 |
+| `@modelcontextprotocol/sdk` | 1.32.3 | MIT | `lib/mcp-server.ts` 的 MCP server 实现 |
 | `ipaddr.js` | 2.5.0 | MIT | Host 侧 URL 策略的地址分类；CLI 单文件产物也内联了它 |
 | `fs-native-extensions` | 1.6.0 | Apache-2.0 | `lib/installer.ts` 的安装锁：OS 级 `flock`/`LockFileEx` 互斥，进程退出自动释放 |
 | `zod` | catalog（伞根 4.6.7） | MIT | Host 侧 `lib/runtime.ts` / `lib/sidecar.ts` 的形状校验走本包 dependencies 里的 zod；设置卡 `src/runtime-reader.ts`、`src/settings-card.ts` 的 strict codec 由宿主 `PLATFORM_MODULES` 提供；CLI 单文件产物内联 |
@@ -153,8 +153,8 @@ THE SOFTWARE.
 `installCapabilityPack` 先判平台，其余平台在任何下载之前抛 `INSTALL_PACK_BLOCKED`；
 `runtime-manifest.json` 也只收录 `darwinArm64` 一份资产，另列出不支持的三种平台。
 
-- **Python 3.14.10**：来自 `astral-sh/python-build-standalone` 的
-  `cpython-3.14.10+20261201-aarch64-apple-darwin-install_only.tar.gz`；URL、体积与 SHA256
+- **Python 3.14.11**：来自 `astral-sh/python-build-standalone` 的
+  `cpython-3.14.11+20261215-aarch64-apple-darwin-install_only.tar.gz`；URL、体积与 SHA256
   钉在 `runtime-manifest.json`，下载后先校验再解压。
 - **完整 Chromium**：由 `patchright install chromium` 从 Playwright 的 CDN 下载；不含
   `--only-shell`，因为 headless shell 的组件不足以跑 `StealthyFetcher`（V2）。
@@ -170,22 +170,26 @@ THE SOFTWARE.
 
 | 包 | 声明范围 |
 | --- | --- |
-| `@deepseek-ai/dsh` | ^0.3.0-rc.3 |
-| `@deepseek-ai/dsh-error` | ^0.3.0-rc.3 |
-| `@deepseek-ai/dsh-llm` | ^0.3.0-rc.3 |
-| `@deepseek-ai/dsh-output-retention` | ^0.3.0-rc.3 |
-| `@deepseek-ai/dsh-tools` | ^0.3.0-rc.3 |
-| `@deepseek-ai/dsh-typert-protocol` | ^0.3.0-rc.3 |
-| `@deepseek-ai/dsh-web` | ^0.3.0-rc.3 |
-| `@deepseek-ai/schemastery` | ^3.20.1 |
+| `@deepseek-ai/dsh` | ^0.4.0-alpha.1 |
+| `@deepseek-ai/dsh-auxiliary-model` | ^0.4.0-alpha.1 |
+| `@deepseek-ai/dsh-error` | ^0.4.0-alpha.1 |
+| `@deepseek-ai/dsh-llm` | ^0.4.0-alpha.1 |
+| `@deepseek-ai/dsh-output-retention` | ^0.4.0-alpha.1 |
+| `@deepseek-ai/dsh-tools` | ^0.4.0-alpha.1 |
+| `@deepseek-ai/dsh-typert-protocol` | ^0.4.0-alpha.1 |
+| `@deepseek-ai/dsh-web` | ^0.4.0-alpha.1 |
+| `@deepseek-ai/schemastery` | ^3.20.2-alpha.3 |
 | `react` | ^19.3.1 |
 | `react-dom` | ^19.3.1 |
 
-产物里 `host.js` 运行期按值 import 的是六枚：`@deepseek-ai/dsh-error`、
-`@deepseek-ai/dsh-output-retention`、`@deepseek-ai/dsh-tools`、
-`@deepseek-ai/dsh-typert-protocol`、`@deepseek-ai/dsh-web` 与 `@deepseek-ai/schemastery`；
-`@deepseek-ai/dsh` 与 `@deepseek-ai/dsh-llm` 只用于类型与装载契约。其余 `@deepseek-ai/*` 是本仓 devDependencies，
-只用于类型检查与客户端构建，产物里没有对它们的运行期 import。
+产物里 `host.js` 运行期按值 import 的是七枚：`@deepseek-ai/dsh-auxiliary-model`、
+`@deepseek-ai/dsh-error`、`@deepseek-ai/dsh-output-retention`、`@deepseek-ai/dsh-tools`、
+`@deepseek-ai/dsh-typert-protocol`、`@deepseek-ai/dsh-web` 与 `@deepseek-ai/schemastery`。
+`@deepseek-ai/dsh` 是宿主版本与装配锚点；`@deepseek-ai/dsh-llm` 虽不在本仓 `host.js` 中按名
+import，但运行期直接依赖 `@deepseek-ai/dsh-auxiliary-model` 把它声明为 peer（其
+`peerDependencies` 钉 `0.4.0-alpha.1`），共享同一个 LLM 运行时，因此保留为 peer。其余
+`@deepseek-ai/*` 只用于类型检查、集成测试、CLI 与装配校验，精确钉在 `devDependencies`，
+本仓发布产物没有对它们的运行期 import。
 
 ## Client externals
 

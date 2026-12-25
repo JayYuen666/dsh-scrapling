@@ -59,7 +59,7 @@ export interface RuntimeManifest {
 const SHA256_HEX = /^[0-9a-f]{64}$/u;
 
 /** pythonVersion 会被当作目录名拼进托管位置（`managedPythonPath`，installer 复用同一位置），
- *  故只收形如 `3.14.10` 的三段数字：`../x` 或带分隔符的值会让 `path.join` 落到 dataDir 之外。 */
+ *  故只收形如 `3.14.11` 的三段数字：`../x` 或带分隔符的值会让 `path.join` 落到 dataDir 之外。 */
 const PYTHON_VERSION = /^\d+\.\d+\.\d+$/u;
 
 const RUNTIME_ASSET_SCHEMA = z.object({
@@ -337,7 +337,7 @@ export function resolveRuntime(options: {
     const venv = managedVenvPythonPath(options.dataDir);
     if (executable(venv)) {
       // venv 的路径不带版本号（`runtime/venv`），所以版本必须问它自己：`pyvenv.cfg` 里
-      // `version = 3.14.10` 那一行就是这份 venv 的真实基座。清单版本只在这份文件读不到时兜底
+      // `version = 3.14.11` 那一行就是这份 venv 的真实基座。清单版本只在这份文件读不到时兜底
       // —— 清单升到 3.15 而机器上留着 3.14 的旧 venv 时，报清单版本会让「状态」页说假话。
       return {
         pythonPath: venv,

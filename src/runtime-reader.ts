@@ -11,7 +11,12 @@ import type {
   RemoteResult,
   TypertCodec,
 } from "@deepseek-ai/dsh-typert-protocol";
-import { isRecord, parseOrThrow, remoteMounterOf } from "@jayyuen66/dsh-plugin-shared/client";
+import {
+  isRecord,
+  parseOrThrow,
+  remoteMounterOf,
+  remoteServiceKey,
+} from "@jayyuen66/dsh-plugin-shared/client";
 import type { RemoteHost } from "@jayyuen66/dsh-plugin-shared/client";
 import { z } from "zod";
 import {
@@ -30,7 +35,7 @@ import type {
   RuntimeStatusResult,
 } from "../lib/runtime-shape.ts";
 
-// RemoteHost / isMounter 由 shared `./client` 收编（七份逐字副本的正主；
+// RemoteHost / isMounter / remoteServiceKey 由 shared `./client` 收编（七份逐字副本的正主；
 // 本仓此前的 field() 访问器与正主的 record[key] 直读行为等价——输入全为 JSON 记录）。
 // 再导出放在 import 块之后：夹在中间会让后续 import 被判「不在文件顶部」。
 
@@ -40,7 +45,8 @@ function field(record: Record<string, unknown>, key: string): unknown {
   return record[key];
 }
 const NAMESPACE = RUNTIME_REMOTE_NAMESPACE;
-const SERVICE_KEY = `remote.${NAMESPACE}`;
+// 线上键统一由 shared remoteServiceKey 构造（`remote:` + 命名空间）。
+const SERVICE_KEY = remoteServiceKey(NAMESPACE);
 
 /** strict codec 的统一出口：失败交给 zod 的 `prettifyError`，读到的是一份带字段路径的说明。 */
 const PACK_MESSAGE = "runtime request requires a known pack";

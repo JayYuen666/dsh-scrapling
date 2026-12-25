@@ -272,7 +272,23 @@ async function downloadWithFetch(
   destination: string,
   maxBytes: number,
 ): Promise<void> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_MAX_TIME_S * 1000) });
+  const connect = new AbortController();
+  const timer = setTimeout(() => {
+    connect.abort(
+      new InstallError(
+        "INSTALL_NETWORK",
+        `${redactUrlSecrets(url)} 连接超过 ${DOWNLOAD_CONNECT_TIMEOUT_S}s 未收到响应头`,
+      ),
+    );
+  }, DOWNLOAD_CONNECT_TIMEOUT_S * 1000);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      signal: AbortSignal.any([connect.signal, AbortSignal.timeout(DOWNLOAD_MAX_TIME_S * 1000)]),
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   if (!response.ok) {
     throw new InstallError(
       "INSTALL_NETWORK",

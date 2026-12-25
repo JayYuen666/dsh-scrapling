@@ -20,6 +20,7 @@ import faulthandler
 import gc
 import hashlib
 import http.server
+import inspect
 import io
 import ipaddress
 import json
@@ -4698,6 +4699,9 @@ def run_media_redirects() -> None:  # noqa: C901 —— 逐分支铺开的重定
     class FakeSession:
         responses: list[FakeResponse] = []
         calls: list[tuple[str, dict[str, Any]]] = []
+        # 真实 curl_cffi 的 Session.request 只在构造期收 curl_options；假 session 沿用同一份签名，
+        # 逐次请求夹带它时会像真实引擎一样抛 TypeError，回归测试才能拦住这类问题。
+        request_signature = inspect.signature(curl_requests.Session.request)
 
         def __init__(self, **kwargs: Any) -> None:
             self.kwargs = kwargs
@@ -4706,6 +4710,7 @@ def run_media_redirects() -> None:  # noqa: C901 —— 逐分支铺开的重定
             FakeSession.calls.append(("init", kwargs))
 
         def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
+            type(self).request_signature.bind(self, method, url, **kwargs)
             FakeSession.calls.append((url, kwargs))
             return FakeSession.responses.pop(0)
 
@@ -6575,6 +6580,66 @@ def run_locate_links() -> None:
         raised = True
     check("links 非法 allow 抛 ValueError", raised)
 
+    processed = extraction.links(
+        {
+            "html": '<a href="/docs/a?ref=1">A</a><a href="/docs/keep?page=2">Next page</a>'
+            '<a href="/docs/drop?page=2">Next page</a>',
+            "baseUrl": "https://e.test/",
+            "findNext": True,
+            "process": [
+                {"pattern": r"\?.*$", "replacement": ""},
+                {"pattern": r"^https://e\.test/docs/", "replacement": "https://cdn.e.test/v/"},
+                {"pattern": r"/drop$", "drop": True},
+            ],
+        }
+    )
+    check(
+        "links process 按顺序改写与丢弃",
+        [item["url"] for item in processed["links"]] == ["https://cdn.e.test/v/a", "https://cdn.e.test/v/keep"],
+        repr(processed),
+    )
+    check(
+        "links process 改写后的过滤候选与主列表对齐",
+        [item["url"] for item in processed["nextCandidates"]] == ["https://cdn.e.test/v/keep"],
+        repr(processed["nextCandidates"]),
+    )
+    emptied = extraction.links(
+        {
+            "html": '<a href="/x">X</a>',
+            "baseUrl": "https://e.test/",
+            "process": [{"pattern": r"^https://e\.test/x$", "replacement": ""}],
+        }
+    )
+    check("links process 替换为空串丢弃", emptied["links"] == [] and emptied["count"] == 0, repr(emptied))
+    unchanged = extraction.links(
+        {
+            "html": '<a href="/x">X</a>',
+            "baseUrl": "https://e.test/",
+            "process": [],
+        }
+    )
+    check("links process 空数组不改写", unchanged["links"] == [{"url": "https://e.test/x"}], repr(unchanged))
+    for label, bad_process in (
+        ("process 非数组被拒", "x"),
+        ("process 步骤过多被拒", [{"pattern": "x", "replacement": "y"}] * 33),
+        ("process 步骤不是对象被拒", [1]),
+        ("process 步骤有未知键被拒", [{"pattern": "x", "replacement": "y", "extra": 1}]),
+        ("process pattern 非字符串被拒", [{"pattern": 5, "replacement": "y"}]),
+        ("process pattern 为空被拒", [{"pattern": "", "replacement": "y"}]),
+        ("process pattern 过长被拒", [{"pattern": "x" * 2049, "replacement": "y"}]),
+        ("process drop 非布尔被拒", [{"pattern": "x", "drop": "yes"}]),
+        ("process replacement 非字符串被拒", [{"pattern": "x", "replacement": 5}]),
+        ("process drop 与 replacement 并存被拒", [{"pattern": "x", "drop": True, "replacement": "y"}]),
+        ("process 既无 replacement 也无 drop 被拒", [{"pattern": "x"}]),
+        ("process 非法正则被拒", [{"pattern": "(", "replacement": "y"}]),
+    ):
+        try:
+            extraction.links({"html": '<a href="/x">X</a>', "baseUrl": "https://e.test/", "process": bad_process})
+        except ValueError:
+            check(label, True)
+        else:
+            check(label, False, repr(bad_process))
+
     check("locate 已注册", "locate" in adapters.METHODS)
     check("links 已注册", "links" in adapters.METHODS)
     # 保留 Selector 导入，证明夹具 HTML 也能被独立解析；不参与产品路径。
@@ -6929,6 +6994,12 @@ def run_template_probe() -> None:
             elif self.path == "/feed.csv":
                 body = ("\ufefftitle,price\nA,1\nB,2\n").encode()
                 content_type = "text/csv"
+            elif self.path == "/feed-ns.xml":
+                body = (
+                    '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">'
+                    "<entry><title>A</title></entry><entry><title>B</title></entry></feed>"
+                ).encode()
+                content_type = "application/xml"
             else:
                 body = b"<html><body>page</body></html>"
                 content_type = "text/html"
@@ -7121,6 +7192,12 @@ def _run_crawl_sitemap(crawl: Any) -> None:
                     f"<url><loc>{base}/c</loc></url></urlset>"
                 ).encode()
                 content_type = "application/xml"
+            elif self.path == "/sm-alt.xml":
+                body = (
+                    '<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                    f'<url><loc>{base}/a</loc><link href="{base}/alt"/></url></urlset>'
+                ).encode()
+                content_type = "application/xml"
             else:
                 body = (
                     f"<html><head><title>PAGE</title></head><body>PAGEBODY<a href='{base}/c'>C</a></body></html>"
@@ -7153,10 +7230,51 @@ def _run_crawl_sitemap(crawl: Any) -> None:
         check("sitemap 有 stats", (status.get("stats") or {}).get("requests_count", 0) >= 2, repr(status.get("stats")))
         check("sitemap 页带 markdown", "PAGEBODY" in (status["pages"][0]["markdown"] if status["pages"] else ""), "")
 
+        alt_off_id = crawl.crawl_run(
+            {
+                "url": base + "/",
+                "mode": "sitemap",
+                "sitemapUrl": base + "/sm-alt.xml",
+                "maxPages": 5,
+            }
+        )["crawlId"]
+        alt_off_status = _await_crawl_done(crawl, alt_off_id, 30)
+        alt_off_urls = sorted(page["url"] for page in alt_off_status["pages"])
+        check("sitemap 默认不收 link 备用地址", alt_off_urls == [base + "/a"], repr(alt_off_urls))
+
+        alt_on_id = crawl.crawl_run(
+            {
+                "url": base + "/",
+                "mode": "sitemap",
+                "sitemapUrl": base + "/sm-alt.xml",
+                "sitemapAlternateLinks": True,
+                "maxPages": 5,
+            }
+        )["crawlId"]
+        alt_on_status = _await_crawl_done(crawl, alt_on_id, 30)
+        alt_on_urls = sorted(page["url"] for page in alt_on_status["pages"])
+        check(
+            "sitemapAlternateLinks 收 link 备用地址",
+            alt_on_urls == [base + "/a", base + "/alt"],
+            repr(alt_on_urls),
+        )
+
         bad = crawl.crawl_run({"url": base + "/", "mode": "sitemap", "sitemapFollow": "("})
         check("未给 sitemapUrl 先报 BAD_ARGS", False, repr(bad))
     except adapters.AdapterError as error:
         check("非法 sitemap 参数报 BAD_ARGS", error.code == "BAD_ARGS", error.code)
+        try:
+            crawl.crawl_run(
+                {
+                    "url": base + "/",
+                    "mode": "sitemap",
+                    "sitemapUrl": base + "/sm-alt.xml",
+                    "sitemapAlternateLinks": "yes",
+                }
+            )
+            check("sitemapAlternateLinks 非布尔被拒", False, "放行")
+        except adapters.AdapterError as invalid:
+            check("sitemapAlternateLinks 非布尔被拒", invalid.code == "BAD_ARGS", invalid.code)
     finally:
         server.shutdown()
 
@@ -7186,6 +7304,12 @@ def _run_crawl_feed(crawl: Any) -> None:
             elif self.path == "/feed.csv":
                 body = ("\ufefftitle,price\nA,1\nB,2\n").encode()
                 content_type = "text/csv"
+            elif self.path == "/feed-ns.xml":
+                body = (
+                    '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">'
+                    "<entry><title>A</title></entry><entry><title>B</title></entry></feed>"
+                ).encode()
+                content_type = "application/xml"
             else:
                 body = b""
                 content_type = "text/plain"
@@ -7229,6 +7353,77 @@ def _run_crawl_feed(crawl: Any) -> None:
         csv_status = _await_crawl_done(crawl, csv_id, 30)
         csv_rows = csv_status.get("rows") or []
         check("csv feed 剥 BOM 后两行", len(csv_rows) == 2 and csv_rows[0].get("title") == "A", repr(csv_rows))
+
+        ns_id = crawl.crawl_run(
+            {
+                "url": base + "/feed-ns.xml",
+                "mode": "feed",
+                "feedType": "xml",
+                "feedUrl": base + "/feed-ns.xml",
+                "itertag": "atom:entry",
+                "feedNamespaces": {"atom": "http://www.w3.org/2005/Atom"},
+                "fields": {"title": "title"},
+                "maxPages": 5,
+            }
+        )["crawlId"]
+        ns_status = _await_crawl_done(crawl, ns_id, 30)
+        ns_rows = ns_status.get("rows") or []
+        check(
+            "xml feed 命名空间 itertag 行",
+            len(ns_rows) == 2 and ns_rows[0].get("title") == "A",
+            repr(ns_rows),
+        )
+
+        check("feedNamespaces 缺省为空元组", crawl._feed_namespaces(None) == ())
+        check("feedNamespaces 空对象合法", crawl._feed_namespaces({}) == ())
+        check(
+            "feedNamespaces 合法映射转成元组",
+            crawl._feed_namespaces({"atom": "urn:atom"}) == (("atom", "urn:atom"),),
+        )
+        for label, bad_namespaces in (
+            ("feedNamespaces 非对象被拒", []),
+            ("feedNamespaces 前缀非字符串被拒", {1: "urn:x"}),
+            ("feedNamespaces 空前缀被拒", {"": "urn:x"}),
+            ("feedNamespaces 前缀含冒号被拒", {"a:b": "urn:x"}),
+            ("feedNamespaces 非字符串 URI 被拒", {"a": 5}),
+            ("feedNamespaces 空 URI 被拒", {"a": ""}),
+        ):
+            try:
+                crawl._feed_namespaces(bad_namespaces)
+            except adapters.AdapterError as invalid:
+                check(label, invalid.code == "BAD_ARGS", invalid.code)
+            else:
+                check(label, False, repr(bad_namespaces))
+        try:
+            crawl._validate_mode_options(
+                "feed",
+                None,
+                None,
+                base + "/feed.csv",
+                "csv",
+                "item",
+                {"title": "title"},
+                None,
+                {"atom": "urn:atom"},
+            )
+            check("CSV feed 拒绝 feedNamespaces", False, "放行")
+        except adapters.AdapterError as invalid:
+            check("CSV feed 拒绝 feedNamespaces", invalid.code == "BAD_ARGS", str(invalid))
+        try:
+            crawl._validate_mode_options(
+                "feed",
+                None,
+                None,
+                base + "/feed-ns.xml",
+                "xml",
+                "atom:entry",
+                {"title": "title"},
+                None,
+                None,
+            )
+            check("带冒号 itertag 缺命名空间被拒", False, "放行")
+        except adapters.AdapterError as invalid:
+            check("带冒号 itertag 缺命名空间被拒", invalid.code == "BAD_ARGS", str(invalid))
 
         try:
             crawl.crawl_run({"url": base + "/feed.xml", "mode": "feed", "feedType": "xml"})
@@ -8748,6 +8943,7 @@ def run_proxy() -> None:
         guard.PROXY_ENV,
         guard.PROXY_BYPASS_ENV,
         guard.PROXY_LIST_ENV,
+        guard.PROXY_ROTATION_STRATEGY_ENV,
     )
     saved = {key: os.environ.get(key) for key in proxy_env_keys}
 
@@ -8836,6 +9032,36 @@ def run_proxy() -> None:
             == {"server": "socks5://a.proxy:1080", "username": "", "password": empty_text},
             repr(browser_list_rotator.get_proxy() if browser_list_rotator is not None else None),
         )
+        load(
+            **{
+                guard.PROXY_LIST_ENV: "http://a.proxy:1,http://b.proxy:2",
+                guard.PROXY_ROTATION_STRATEGY_ENV: "random",
+            }
+        )
+        check("random 轮换策略送入 guard", guard.PROXY_ROTATION_STRATEGY == "random", guard.PROXY_ROTATION_STRATEGY)
+        random_rotator = guard.proxy_rotator()
+        picked = random_rotator.get_proxy() if random_rotator is not None else None
+        check(
+            "random 轮换器从列表里取代理",
+            picked in {"http://a.proxy:1", "http://b.proxy:2"},
+            repr(picked),
+        )
+        check("random 策略选用内置随机函数", guard._rotation_strategy() is guard._random_rotation, "")
+        direct = guard._random_rotation(["only"], 0)
+        check("_random_rotation 返回选中项与下一索引", direct == ("only", 0), repr(direct))
+        random_browser = guard.browser_proxy_rotator()
+        check("random 浏览器轮换器也建出来", random_browser is not None, repr(random_browser))
+        guard.PROXY_ROTATION_STRATEGY = "cyclic"
+        cyclic_again = guard.proxy_rotator()
+        cyclic_browser = guard.browser_proxy_rotator()
+        check("策略变化后 curl 轮换器重建", cyclic_again is not None and cyclic_again is not random_rotator, "")
+        check(
+            "策略变化后浏览器轮换器重建",
+            cyclic_browser is not None and cyclic_browser is not random_browser,
+            "",
+        )
+        load(**{guard.PROXY_ROTATION_STRATEGY_ENV: "bogus"})
+        check("未知轮换策略回退 cyclic", guard.PROXY_ROTATION_STRATEGY == "cyclic", guard.PROXY_ROTATION_STRATEGY)
         load()
 
         load(**{guard.PROXY_ENV: "http://127.0.0.1:7890"})
@@ -12915,6 +13141,116 @@ def run_crawl_static_hardening(check: Callable[..., None]) -> None:
             calls[-1].get("proxy_rotator") is sentinel_rotator and "proxies" not in calls[-1],
             repr(calls[-1]),
         )
+
+    # 绑定到真实 logic 的请求：每条逻辑请求克隆独占会话，钉扎写进新会话的
+    # curl_options，调用方原有 RESOLVE 与共享会话都不受影响，cookie 罐沿用原会话。
+    from scrapling.engines.static import _ASyncSessionLogic
+
+    class _FakeCurlSession:
+        def __init__(self) -> None:
+            self.curl_options: dict[int, Any] = {}
+            self._cookies: Any = None
+
+    class _FreshAsyncLogic(_ASyncSessionLogic):
+        instances: list[Any] = []
+        seen: list[dict[str, Any]] = []
+        cookie_jars: list[Any] = []
+        session: Any = None
+
+        async def __aenter__(self) -> Any:
+            self.session = _FakeCurlSession()
+            object.__setattr__(self, "_async_curl_session", self.session)
+            self._is_alive = True
+            return self
+
+        async def __aexit__(self, *exc: Any) -> None:
+            self._is_alive = False
+
+        async def _make_request(self, method: str, stealth: Any = None, **kwargs: Any) -> Any:
+            type(self).instances.append(self)
+            type(self).seen.append({"method": method, "options": dict(self.session.curl_options), **kwargs})
+            type(self).cookie_jars.append(self.session._cookies)
+            return responses.pop(0)
+
+    owner = _FreshAsyncLogic()
+    shared_curl = _FakeCurlSession()
+    jar = object()
+    shared_curl._cookies = jar
+    shared_curl.curl_options = {CurlOpt.RESOLVE: ["stale.test:443:198.51.100.1"]}
+    object.__setattr__(owner, "_async_curl_session", shared_curl)
+    responses[:] = [_Response(200)]
+    with (
+        patch.object(guard, "url_allowed", return_value=(True, "ok")),
+        patch.object(media, "static_pin_options", return_value=pin),
+    ):
+        fresh_result = asyncio.run(
+            crawl._pinned_async_request(
+                owner._make_request,
+                "GET",
+                None,
+                url="https://a.test/start",
+                curl_options={CurlOpt.RESOLVE: ["caller.test:443:198.51.100.2"], CurlOpt.CONNECTTIMEOUT: 7},
+            )
+        )
+    check("绑定会话的请求走独立会话并成功返回", fresh_result.status == 200, repr(fresh_result))
+    fresh_seen = _FreshAsyncLogic.seen[-1]
+    fresh_instance = _FreshAsyncLogic.instances[-1]
+    check("独立会话请求不带 curl_options 参数", "curl_options" not in fresh_seen, repr(fresh_seen))
+    check(
+        "独立会话钉扎写入新会话的 RESOLVE",
+        fresh_seen["options"].get(CurlOpt.RESOLVE) == ["a.test:443:203.0.113.7"],
+        repr(fresh_seen),
+    )
+    check(
+        "独立会话调用后还原调用方原有 RESOLVE 并保留其它选项",
+        fresh_instance.session.curl_options.get(CurlOpt.RESOLVE) == ["caller.test:443:198.51.100.2"]
+        and fresh_instance.session.curl_options.get(CurlOpt.CONNECTTIMEOUT) == 7,
+        repr(fresh_instance.session.curl_options),
+    )
+    check(
+        "独立会话沿用原会话 cookie 罐",
+        _FreshAsyncLogic.cookie_jars[-1] is jar,
+        repr(_FreshAsyncLogic.cookie_jars[-1]),
+    )
+    check(
+        "共享会话原有 RESOLVE 不被逻辑请求改动",
+        shared_curl.curl_options.get(CurlOpt.RESOLVE) == ["stale.test:443:198.51.100.1"],
+        repr(shared_curl.curl_options),
+    )
+
+    # 共享会话没有 cookie 罐（只有 curl_options）时同样能克隆独立会话。
+    bare_shared = type("_BareCurlSession", (), {"curl_options": {}})()
+    owner_bare = _FreshAsyncLogic()
+    object.__setattr__(owner_bare, "_async_curl_session", bare_shared)
+    responses[:] = [_Response(200)]
+    with (
+        patch.object(guard, "url_allowed", return_value=(True, "ok")),
+        patch.object(media, "static_pin_options", return_value=pin),
+    ):
+        asyncio.run(crawl._pinned_async_request(owner_bare._make_request, "GET", None, url="https://a.test/start"))
+    check("共享会话没有 cookie 罐时独立会话仍可建立", _FreshAsyncLogic.cookie_jars[-1] is None, "")
+
+    # 无绑定替身且无钉扎：调用方 curl_options 只清掉 RESOLVE，其它选项照带；
+    # 连其它选项都没有时整个关键字都不出现。
+    calls.clear()
+    responses[:] = [_Response(200)]
+    with (
+        patch.object(guard, "url_allowed", return_value=(True, "ok")),
+        patch.object(media, "static_pin_options", return_value=None),
+    ):
+        asyncio.run(
+            crawl._pinned_async_request(
+                fake_request, "GET", None, url="https://a.test/start", curl_options={CurlOpt.CONNECTTIMEOUT: 3}
+            )
+        )
+        check(
+            "无钉扎时透传非 RESOLVE 的 curl_options",
+            calls[-1].get("curl_options") == {CurlOpt.CONNECTTIMEOUT: 3},
+            repr(calls[-1]),
+        )
+        responses[:] = [_Response(200)]
+        asyncio.run(crawl._pinned_async_request(fake_request, "GET", None, url="https://a.test/start"))
+        check("无钉扎无其它选项时不带 curl_options", "curl_options" not in calls[-1], repr(calls[-1]))
 
     # 真实 FetcherSession 包装器：__aenter__ 成功时返回带逐跳逻辑的客户端；
     # 底层启动失败时清掉 _client，不能留下半初始化会话。

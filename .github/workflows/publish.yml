@@ -18,7 +18,7 @@ permissions:
 # 与 ci.yml 同一枚取值：门禁 certify 的那棵树与发布装的树要由同一个 pnpm 解出。GitHub Actions 没有
 # 跨文件的 env，抬版本时与 ci.yml 那份一起动。
 env:
-  PNPM_VERSION: 12.25.1
+  PNPM_VERSION: 12.30.1
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -53,7 +53,7 @@ jobs:
           version: ${{ env.PNPM_VERSION }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24.22.3
+          node-version: 26.15.1
           registry-url: https://registry.npmjs.org
           # 与 ci.yml 同一种做法：缓存键取自本仓的 pnpm-lock.yaml，省掉这台发布机上每次冷装
           # 全套依赖的时间。发布链本来就有 install + 完整 check + prepack，缓存命中的是其中

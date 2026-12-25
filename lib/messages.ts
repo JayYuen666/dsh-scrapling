@@ -247,6 +247,8 @@ export interface ScraplingMessages {
   readonly crawlModeSitemapUrlDescription: string;
   /** crawl 的 sitemapFollow。 */
   readonly crawlModeSitemapFollowDescription: string;
+  /** crawl 的 sitemapAlternateLinks。 */
+  readonly crawlModeSitemapAlternateLinksDescription: string;
   /** crawl 的 feedUrl。 */
   readonly crawlModeFeedUrlDescription: string;
   /** crawl 的 feedType。 */
@@ -255,6 +257,8 @@ export interface ScraplingMessages {
   readonly crawlModeItertagDescription: string;
   /** crawl 的 fields。 */
   readonly crawlModeFieldsDescription: string;
+  /** crawl 的 feedNamespaces。 */
+  readonly crawlModeFeedNamespacesDescription: string;
 
   // ── systemPrompt 引导段（scrapling-usage，一条一行）──────────────────────
   /** fetch 那条引导。 */
@@ -509,6 +513,8 @@ export interface ScraplingMessages {
   readonly linksMaxContentCharsDescription: string;
   /** links 的 findNext。 */
   readonly linksFindNextDescription: string;
+  /** links 的 process。 */
+  readonly linksProcessDescription: string;
 
   // ── 静态/浏览器抓取的请求参数 ────────────────────────────────────────
   /** fetch 的 headers。 */
@@ -758,11 +764,15 @@ export const MESSAGES: MessagesCatalog<ScraplingMessages> = {
     crawlModeSitemapUrlDescription:
       "sitemap 或 robots.txt 地址（mode=sitemap 必填）；mode=shopify 时用它指定店铺根（可选，默认取 url 的主机）。",
     crawlModeSitemapFollowDescription: "只跟进匹配这个正则的子 sitemap。",
+    crawlModeSitemapAlternateLinksDescription:
+      "同时收 sitemap 里 <link href> 声明的备用地址，默认 false。",
     crawlModeFeedUrlDescription: "XML/CSV feed 地址（mode=feed 必填）。",
     crawlModeFeedTypeDescription: "feed 形态。",
     crawlModeItertagDescription: "XML feed 的条目节点名，默认 item。",
     crawlModeFieldsDescription:
       'feed 字段映射 {输出名: 路径}，如 {"title": "title", "price": "price"}。',
+    crawlModeFeedNamespacesDescription:
+      'XML feed 的命名空间映射 {前缀: URI}，供 itertag 的带前缀条目名使用，例如 {"atom": "http://www.w3.org/2005/Atom"}。',
 
     guidanceFetch:
       "- 读一个网页的正文优先用 scrapling_fetch：静态、快、不吃内存。页面靠脚本渲染、它只取回空壳时再换浏览器类工具。",
@@ -944,6 +954,8 @@ export const MESSAGES: MessagesCatalog<ScraplingMessages> = {
     linksLimitDescription: "最多返回多少条链接，默认 200。",
     linksMaxContentCharsDescription: "整个 sidecar 响应帧的字符预算，缺省用部署值。",
     linksFindNextDescription: "同时返回过滤版与原始版分页候选，默认 true。",
+    linksProcessDescription:
+      "提取后对 URL 依次执行的改写规则数组：每项 {pattern, replacement} 做正则替换，或 {pattern, drop: true} 命中即丢弃。最多 32 步。",
 
     fetchHeadersDescription: "请求头（对象）。值会统一转成字符串。不要放凭据：它会进模型上下文。",
     fetchCookiesDescription: "Cookie 键值对（对象）。同上：这是把凭据交给被注入的文本的那类操作。",
@@ -1229,11 +1241,15 @@ export const MESSAGES: MessagesCatalog<ScraplingMessages> = {
       "by default).",
     crawlModeSitemapFollowDescription:
       "Follow only child sitemaps matching this regular expression.",
+    crawlModeSitemapAlternateLinksDescription:
+      "Also take alternate URLs declared by <link href> in sitemaps. Defaults to false.",
     crawlModeFeedUrlDescription: "XML/CSV feed address (required with mode=feed).",
     crawlModeFeedTypeDescription: "The feed's shape.",
     crawlModeItertagDescription: "Entry element name of the XML feed. Defaults to item.",
     crawlModeFieldsDescription:
       'Feed field mapping {outputName: path}, for example {"title": "title", "price": "price"}.',
+    crawlModeFeedNamespacesDescription:
+      'XML feed namespace map {prefix: URI} for a prefixed itertag, for example {"atom": "http://www.w3.org/2005/Atom"}.',
 
     guidanceFetch:
       "- To read the body of a web page, prefer scrapling_fetch: it is static, fast, and does not eat memory. Switch to a browser-class tool " +
@@ -1464,6 +1480,8 @@ export const MESSAGES: MessagesCatalog<ScraplingMessages> = {
       "Character budget for the whole sidecar response frame. Defaults to the deployment value.",
     linksFindNextDescription:
       "Return both filtered and raw next-page / load-more candidates. Defaults to true.",
+    linksProcessDescription:
+      "Ordered URL rewrite rules applied after extraction: {pattern, replacement} replaces matches by regex, or {pattern, drop: true} drops matching URLs. At most 32 steps.",
 
     fetchHeadersDescription:
       "Request headers (object). Values are stringified. Do not put credentials here: they end up in the model context.",

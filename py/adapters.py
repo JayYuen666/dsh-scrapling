@@ -34,7 +34,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, NamedTuple, TypeVar
+from typing import Any, Callable, Iterator, NamedTuple, TypeVar
 from urllib.parse import urljoin, urlparse
 
 import document
@@ -53,6 +53,11 @@ try:  # pragma: no cover —— 取决于运行环境是否装了 scrapling
 except ImportError:  # pragma: no cover
     # 两个 ignore 各管一件事：misc 是「不能给类型赋值」，assignment 是「None 不是类」。
     Fetcher = StealthyFetcher = None  # type: ignore[misc,assignment]
+
+# 真实的 Scrapling Fetcher 类（测试会把 adapters.Fetcher 换成替身）。只有它需要
+# 由本包自己进入一个 FetcherSession，才能拿到可挂 RESOLVE 的 curl 会话对象。
+_SCRAPLING_FETCHER = Fetcher
+_SCRAPLING_FETCHER_GET = getattr(Fetcher, "get", None)
 
 SCRAPLING_AVAILABLE = Fetcher is not None
 
@@ -951,6 +956,37 @@ def _static_origin(raw: str) -> tuple[str, str, int]:
     return parsed.scheme.lower(), (parsed.hostname or "").lower(), port
 
 
+@contextlib.contextmanager
+def _pinned_curl_session(curl_session: Any, pin_options: dict[int, list[str]] | None) -> Iterator[None]:
+    """把这一跳的 DNS 钉扎写进 curl 会话级选项，调用结束后恢复。
+
+    curl_cffi 0.17 的 ``Session.request`` / ``AsyncSession.request`` 都不收
+    ``curl_options``（传进去就是 TypeError），RESOLVE 只能放在会话的
+    ``curl_options`` 字典上。写会话级选项有并发副作用，调用方保证互斥：一次性抓取
+    独占一个 FetcherSession，session.fetch 的静态分支在会话锁内串行。
+    """
+    options = getattr(curl_session, "curl_options", None)
+    if pin_options is None:
+        yield
+        return
+    if not isinstance(options, dict):
+        raise AdapterError(
+            "FETCH_FAILED", "DNS pinning requested but the static client exposes no curl session options"
+        )
+    from curl_cffi.const import CurlOpt
+
+    had_resolve = CurlOpt.RESOLVE in options
+    previous = options.get(CurlOpt.RESOLVE)
+    options.update(pin_options)
+    try:
+        yield
+    finally:
+        if had_resolve:
+            options[CurlOpt.RESOLVE] = previous
+        else:
+            options.pop(CurlOpt.RESOLVE, None)
+
+
 def _static_follow(
     method: str,
     url: str,
@@ -974,77 +1010,98 @@ def _static_follow(
     allowed, reason = guard.url_allowed(url)
     if not allowed:
         raise _url_blocked_error(url, reason)
-    current_url = url
-    current_method = method
-    headers = params.get("headers")
-    cookies = params.get("cookies")
-    first_origin = _static_origin(url)
-    history: list[Any] = []
-    for _ in range(10):
-        request_params = dict(params)
-        request_params["follow_redirects"] = False
-        # 代理按**当前这一跳**重新选：初始 URL 命中代理、重定向目标命中 NO_PROXY 时，
-        # 不能继续把目标交给初始那台代理（反之亦然）。轮换模式用共享 proxy_rotator；
-        # 否则 proxies_for 返回 {"all": ""} 表示明确直连，必须显式传给 curl 才能压掉
-        # 环境里的代理。
-        request_params.pop("proxies", None)
-        request_params.pop("proxy_rotator", None)
-        hop_rotator = guard.proxy_rotator_for(current_url)
-        if hop_rotator is not None:
-            request_params["proxy_rotator"] = hop_rotator
-        else:
-            hop_proxies = guard.proxies_for(current_url)
-            if hop_proxies is not None:
-                request_params["proxies"] = hop_proxies
-        # 钉扎只在 guard 刚刚判过的同一批地址上生成：``static_pin_options`` 读的是
-        # ``url_allowed`` 写进同上下文的那一份记录，不再解析第二次。没有记录（例如
-        # 调用方替换了 guard）就不钉，绝不拿旧地址去连。
-        pin_options = media.static_pin_options(current_url)
-        if pin_options is not None:
-            request_params["curl_options"] = pin_options
-        if headers is None:
-            request_params.pop("headers", None)
-        else:
-            request_params["headers"] = headers
-        if cookies is None:
-            request_params.pop("cookies", None)
-        else:
-            request_params["cookies"] = cookies
-        call = getattr(target, current_method.lower())
-        response = call(current_url, **request_params)
-        status = int(getattr(response, "status", getattr(response, "status_code", 0)))
-        location = _header_value(getattr(response, "headers", {}) or {}, "Location")
-        if 300 <= status < 400 and location:
-            next_url = urljoin(current_url, str(location))
-            allowed, reason = guard.url_allowed(next_url)
-            if not allowed:
-                raise _url_blocked_error(next_url, reason)
-            cross_origin = _static_origin(next_url) != first_origin
-            if cross_origin and current_method != "GET" and status in (307, 308):
-                # 307/308 要求原样重发请求体；跨源时那等于把调用方交给本站的正文
-                # 转给另一个站点。严格默认：拒绝这条重定向，不静默降级成 GET。
-                raise AdapterError(
-                    "FETCH_FAILED",
-                    "cross-origin 307/308 redirect would forward the request body; refusing it",
-                )
-            if cross_origin:
-                # 跨源后整份调用方凭据都不再转发；目标自己需要的头由它自己协商。
-                headers = None
-                cookies = None
-            # 重定向目标 URL 自带查询串，不能再把初始 URL 的 params 叠加到每一跳上；
-            # 否则 A?token=… 跳到 B 时，token 会跟着被送到 B。
-            params.pop("params", None)
-            if current_method != "GET" and status in (301, 302, 303):
-                current_method = "GET"
-                for key in ("data", "json", "content", "files", "multipart", "body"):
-                    params.pop(key, None)
-            history.append(response)
-            current_url = next_url
-            continue
-        with contextlib.suppress(AttributeError, TypeError):
-            response.history = history
-        return response
-    raise AdapterError("FETCH_FAILED", "static fetch exceeded 10 redirects")
+    with contextlib.ExitStack() as stack:
+        if (
+            target is _SCRAPLING_FETCHER
+            and target is not None
+            and _SCRAPLING_FETCHER_GET is not None
+            and getattr(target, "get", None) == _SCRAPLING_FETCHER_GET
+        ):
+            # Scrapling 的 Fetcher 类每次调用都临时新建并关闭 curl 会话，没有可挂
+            # RESOLVE 的会话对象；改为进入一个 FetcherSession，同一个 curl 会话在
+            # 整条重定向链上复用，也是逐跳钉扎唯一能落下去的地方（默认配置与
+            # Fetcher 类一致）。类的请求方法被替换（测试桩）时不再走这条，直接
+            # 当作普通客户端调用，替换后的钩子仍会被执行。
+            from scrapling.fetchers import FetcherSession
+
+            target = stack.enter_context(FetcherSession())
+        current_url = url
+        current_method = method
+        headers = params.get("headers")
+        cookies = params.get("cookies")
+        first_origin = _static_origin(url)
+        history: list[Any] = []
+        for _ in range(10):
+            request_params = dict(params)
+            request_params["follow_redirects"] = False
+            # 代理按**当前这一跳**重新选：初始 URL 命中代理、重定向目标命中 NO_PROXY 时，
+            # 不能继续把目标交给初始那台代理（反之亦然）。轮换模式用共享 proxy_rotator；
+            # 否则 proxies_for 返回 {"all": ""} 表示明确直连，必须显式传给 curl 才能压掉
+            # 环境里的代理。
+            request_params.pop("proxies", None)
+            request_params.pop("proxy_rotator", None)
+            hop_rotator = guard.proxy_rotator_for(current_url)
+            if hop_rotator is not None:
+                request_params["proxy_rotator"] = hop_rotator
+            else:
+                hop_proxies = guard.proxies_for(current_url)
+                if hop_proxies is not None:
+                    request_params["proxies"] = hop_proxies
+            # 钉扎只在 guard 刚刚判过的同一批地址上生成：``static_pin_options`` 读的是
+            # ``url_allowed`` 写进同上下文的那一份记录，不再解析第二次。没有记录（例如
+            # 调用方替换了 guard）就不钉，绝不拿旧地址去连。
+            pin_options = media.static_pin_options(current_url)
+            if headers is None:
+                request_params.pop("headers", None)
+            else:
+                request_params["headers"] = headers
+            if cookies is None:
+                request_params.pop("cookies", None)
+            else:
+                request_params["cookies"] = cookies
+            call = getattr(target, current_method.lower())
+            curl_session = getattr(target, "_curl_session", None)
+            if curl_session is None and pin_options is not None:
+                # 没有 curl 会话的替身（测试假客户端）保留请求级 curl_options 约定；
+                # 真实 Fetcher 已经被换成 FetcherSession，会话对象总有 _curl_session。
+                request_params["curl_options"] = pin_options
+                response = call(current_url, **request_params)
+            else:
+                with _pinned_curl_session(curl_session, pin_options):
+                    response = call(current_url, **request_params)
+            status = int(getattr(response, "status", getattr(response, "status_code", 0)))
+            location = _header_value(getattr(response, "headers", {}) or {}, "Location")
+            if 300 <= status < 400 and location:
+                next_url = urljoin(current_url, str(location))
+                allowed, reason = guard.url_allowed(next_url)
+                if not allowed:
+                    raise _url_blocked_error(next_url, reason)
+                cross_origin = _static_origin(next_url) != first_origin
+                if cross_origin and current_method != "GET" and status in (307, 308):
+                    # 307/308 要求原样重发请求体；跨源时那等于把调用方交给本站的正文
+                    # 转给另一个站点。严格默认：拒绝这条重定向，不静默降级成 GET。
+                    raise AdapterError(
+                        "FETCH_FAILED",
+                        "cross-origin 307/308 redirect would forward the request body; refusing it",
+                    )
+                if cross_origin:
+                    # 跨源后整份调用方凭据都不再转发；目标自己需要的头由它自己协商。
+                    headers = None
+                    cookies = None
+                # 重定向目标 URL 自带查询串，不能再把初始 URL 的 params 叠加到每一跳上；
+                # 否则 A?token=… 跳到 B 时，token 会跟着被送到 B。
+                params.pop("params", None)
+                if current_method != "GET" and status in (301, 302, 303):
+                    current_method = "GET"
+                    for key in ("data", "json", "content", "files", "multipart", "body"):
+                        params.pop(key, None)
+                history.append(response)
+                current_url = next_url
+                continue
+            with contextlib.suppress(AttributeError, TypeError):
+                response.history = history
+            return response
+        raise AdapterError("FETCH_FAILED", "static fetch exceeded 10 redirects")
 
 
 def static_request(
@@ -1178,16 +1235,18 @@ FETCH_LEVEL_KEYS = frozenset(
     }
 )
 
-# 只有会话构造才吃的那些键：从 fetch 层传过去必然被静默丢弃，因此要么在这里进会话，
-# 要么就根本别发。
+# 会话构造期要带上的键。它和 `FETCH_LEVEL_KEYS` 不是互斥关系：交集里的五项
+# （blocked_domains / disable_resources / google_search / load_dom / wait_selector_state）
+# 在构造期是会话默认值，在 fetch 层也认、可以逐次覆盖；两张表做交集是预期行为，不是漂移。
 #
-# 这张表是**上游的事实**而不是本包的透传清单：`max_pages` / `retries` / `retry_delay` 上游
-# 确实是构造期参数，但本包一个都不发（各自没有对应的部署设置），所以它们在
-# `_browser_params` 的产物里根本不出现 —— 过滤器对它们是无操作，留着是为了让
-# `py/tests/contract_probe.py` 能拿整张表与上游字段比对，而不是只比对我们用到的那几项。
+# 它也不是上游构造字段的全集。`max_pages` / `retries` / `retry_delay` 上游确实收，但本包一个
+# 都不发；`extra_flags`、`selector_config`、`wait_selector` 等同样不在本包的会话构造路径上。
+# 刻意排除的两项是 `proxy`（会话开场时在 `_make_session` 另按 `default_proxy()` 定一次）与
+# `proxy_rotator`（上游轮换模式每次 fetch 新建 context，会丢掉会话的 cookie 与登录态）。
+# `contract_probe` 只对照 `FETCH_LEVEL_KEYS` 与上游 `_fetch_params`，不拿本表与上游比全集。
 #
-# `record_requests` / `max_recorded_requests` 是 0.5 用会话网络历史替代 `capture_xhr` 之后
-# 新增的两枚：它们**只**在构造期生效，逐次 fetch 传等于没传（这正是那个替代方案的核心）。
+# `record_requests` / `max_recorded_requests` 只在构造期生效，逐次 fetch 传等于没传
+# （这正是 0.5 用会话网络历史替代 `capture_xhr` 那套方案的核心）。
 SESSION_ONLY_KEYS = frozenset(
     {
         "additional_args",
@@ -1376,11 +1435,11 @@ def _browser_params(args: dict[str, Any], url: str, *, level: str = "session") -
 
 
 def _session_browser_params(args: dict[str, Any]) -> dict[str, Any]:
-    """会话构造期的浏览器参数：只收**只有开场才生效**的那些键。
+    """会话构造期的浏览器参数：收 `SESSION_ONLY_KEYS` 与 `timeout`。
 
     会话内每次 fetch 传 ``block_ads`` / ``record_requests`` / ``locale`` / ``timezone_id`` /
-    ``useragent`` / ``headless`` 都会被 ``validate_fetch`` 丢掉，于是设置卡上这些旋钮对会话
-    路径完全不生效 —— 而且不报错。这里把它们挪到唯一生效的位置。
+    ``useragent`` / ``headless`` 会被 ``validate_fetch`` 丢掉，而这些旋钮在设置卡上有入口，
+    会话路径必须把它们放在唯一生效的构造期，否则它们会安静地不生效。
 
     代理不在这张表里：会话的代理在开场时按 ``default_proxy()`` 定一次（中途换代理要新建
     context，等于丢掉 cookie 与登录态，而那正是会话存在的理由），见 :func:`_make_session`。

@@ -520,6 +520,10 @@ describe("经真实 Loader 装载本插件", () => {
         name: "@jayyuen66/dsh-plugin-shared",
       },
       { id: ENTRY_ID, name: PACKAGE_NAME },
+      {
+        id: "auxiliary-model-scrapling-answer",
+        name: "@deepseek-ai/dsh-auxiliary-model/slot",
+      },
     ]);
     // 装载用的就是这一条：create 交回的 id 与补丁里那条同源，链子断了这里红。
     expect(requireLoaded(loaded).id).toBe(ENTRY_ID);

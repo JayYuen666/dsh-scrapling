@@ -11,8 +11,6 @@ import type { ToolDeps } from "./tools.ts";
 
 export type { AttachmentSaver } from "./attachment-saver.ts";
 
-/** 宿主 attachment 服服务的最小类型；截图工具只调这一项。 */
-
 /**
  * 标准 base64 的形态：四位一组，尾部允许一枚或两枚 `=`。
  *
@@ -142,25 +140,26 @@ export function createSessionReadTool(deps: ToolDeps): ToolDefinition {
     timeoutMs: toolTimeoutOf(settings),
     isConcurrencySafe: () => false,
     async execute(args, exec: ToolRunContext) {
+      const { extractionType, mainContentOnly, maxOutputBytes, timeoutMs } = settings;
       const raw = await callSidecar(
         sidecar,
         "session.read",
         {
-          sessionId: args["sessionId"],
-          snapshotType: args["snapshotType"] ?? "text",
-          extractionType: args["extractionType"] ?? settings.extractionType,
-          cssSelector: args["cssSelector"] ?? null,
-          mainContentOnly: args["mainContentOnly"] ?? settings.mainContentOnly,
-          includeMetadata: args["includeMetadata"] === true,
-          maxContentChars: settings.maxOutputBytes,
+          sessionId: args.sessionId,
+          snapshotType: args.snapshotType ?? "text",
+          extractionType: args.extractionType ?? extractionType,
+          cssSelector: args.cssSelector ?? null,
+          mainContentOnly: args.mainContentOnly ?? mainContentOnly,
+          includeMetadata: args.includeMetadata === true,
+          maxContentChars: maxOutputBytes,
         },
-        { signal: exec.signal, timeoutMs: settings.timeoutMs },
+        { signal: exec.signal, timeoutMs },
       );
       if (!isRecord(raw)) {
         throw new SidecarError("SIDECAR_REQUEST_FAILED", "session.read returned a non-object");
       }
       const content = textOf(raw, "content");
-      const capped = capText(content, settings.maxOutputBytes, messages.contentRecoveryHint);
+      const capped = capText(content, maxOutputBytes, messages.contentRecoveryHint);
       const rawNotice = raw["notice"];
       const notice = [typeof rawNotice === "string" ? rawNotice : "", capped.notice]
         .filter((part) => part.length > 0)
@@ -171,12 +170,12 @@ export function createSessionReadTool(deps: ToolDeps): ToolDefinition {
         title: textOf(raw, "title"),
         content: capped.text,
         truncated: boolOf(raw, "truncated") || capped.truncated,
-        snapshotType: args["snapshotType"] === "aria" ? "aria" : "text",
+        snapshotType: args.snapshotType === "aria" ? "aria" : "text",
         notice,
         ...(metadata === undefined ? {} : { metadata }),
       };
     },
-    presentCall: (args) => ({ card: "generic", title: args["sessionId"], kind: "fetch" }),
+    presentCall: (args) => ({ card: "generic", title: args.sessionId, kind: "fetch" }),
   });
 }
 
@@ -219,17 +218,18 @@ export function createSessionActTool(deps: ToolDeps): ToolDefinition {
     timeoutMs: toolTimeoutOf(settings),
     isConcurrencySafe: () => false,
     async execute(args, exec: ToolRunContext) {
+      const { timeoutMs } = settings;
       const raw = await callSidecar(
         sidecar,
         "session.act",
         {
-          sessionId: args["sessionId"],
-          actions: args["actions"],
-          slowly: args["slowly"] === true,
-          maxActions: args["maxActions"] ?? 20,
-          timeoutMs: actionTimeoutMs(args["timeoutMs"], settings.timeoutMs),
+          sessionId: args.sessionId,
+          actions: args.actions,
+          slowly: args.slowly === true,
+          maxActions: args.maxActions ?? 20,
+          timeoutMs: actionTimeoutMs(args.timeoutMs, timeoutMs),
         },
-        { signal: exec.signal, timeoutMs: settings.timeoutMs },
+        { signal: exec.signal, timeoutMs },
       );
       return {
         completed: intOf(raw, "completed"),
@@ -237,7 +237,7 @@ export function createSessionActTool(deps: ToolDeps): ToolDefinition {
         title: textOf(raw, "title"),
       };
     },
-    presentCall: (args) => ({ card: "generic", title: args["sessionId"], kind: "search" }),
+    presentCall: (args) => ({ card: "generic", title: args.sessionId, kind: "search" }),
   });
 }
 
@@ -259,7 +259,7 @@ interface DownloadView {
  * try/catch 塞回参数组装里。
  *
  * @param sidecar - sidecar 客户端
- * @param settings - 部署设置（commit 的超时与 abort 的固定短超时）
+ * @param timeoutMs - commit 的协同超时（abort 用固定短超时）
  * @param raw - Python 的原始回包
  * @param signal - 调用方的取消信号
  * @param view - 字段校验与视图组装；在 commit 之前执行
@@ -267,7 +267,7 @@ interface DownloadView {
  */
 async function finishDownload(
   sidecar: ToolDeps["sidecar"],
-  settings: ToolDeps["settings"],
+  timeoutMs: number,
   raw: unknown,
   signal: AbortSignal | undefined,
   view: () => DownloadView,
@@ -280,9 +280,7 @@ async function finishDownload(
       sidecar,
       "download.commit",
       { token },
-      signal === undefined
-        ? { timeoutMs: settings.timeoutMs }
-        : { signal, timeoutMs: settings.timeoutMs },
+      signal === undefined ? { timeoutMs } : { signal, timeoutMs },
     );
     return value;
   } catch (error) {
@@ -339,35 +337,35 @@ export function createDownloadTool(deps: ToolDeps): ToolDefinition {
       presentationMeta: (_args, value) => ({ url: value.path, statusCode: value.status }),
     },
     timeoutMs: toolTimeoutOf(settings),
-    isConcurrencySafe: (args) => args["useBrowser"] !== true,
+    isConcurrencySafe: (args) => args.useBrowser !== true,
     async execute(args, exec: ToolRunContext) {
+      const { downloadMaxBytes, requestTimeoutSeconds, downloadDir, timeoutMs } = settings;
       // downloadMaxBytes 是部署侧的天花板，maxBytes 是模型可提的参数：后者只能在前者之内。
       // 只压上限，不动非法值（0 / 负数原样透下去，由 Python 侧 _max_bytes 报 BAD_ARGS）——
       // 静默夹成 1 等于把一个明确的参数错误换成一个静默跑起来的下载。NaN / Infinity 到不了
       // 这里：defineTool 的 integer 参数校验在 execute 之前就拒收（JSON 也没有这两个值）。
-      const requested =
-        typeof args["maxBytes"] === "number" ? args["maxBytes"] : settings.downloadMaxBytes;
-      const maxBytes = Math.min(requested, settings.downloadMaxBytes);
+      const requested = typeof args.maxBytes === "number" ? args.maxBytes : downloadMaxBytes;
+      const maxBytes = Math.min(requested, downloadMaxBytes);
       const raw = await callSidecar(
         sidecar,
         "download",
         {
-          url: args["url"],
-          filename: args["filename"] ?? "",
+          url: args.url,
+          filename: args.filename ?? "",
           maxBytes,
-          headers: args["headers"] ?? null,
-          cookies: args["cookies"] ?? null,
-          impersonate: args["impersonate"] ?? "",
-          useBrowser: args["useBrowser"] === true,
-          timeoutSeconds: settings.requestTimeoutSeconds,
+          headers: args.headers ?? null,
+          cookies: args.cookies ?? null,
+          impersonate: args.impersonate ?? "",
+          useBrowser: args.useBrowser === true,
+          timeoutSeconds: requestTimeoutSeconds,
           deployment: {
-            downloadDir: settings.downloadDir,
-            downloadMaxBytes: settings.downloadMaxBytes,
+            downloadDir,
+            downloadMaxBytes,
           },
         },
-        { signal: exec.signal, timeoutMs: settings.timeoutMs },
+        { signal: exec.signal, timeoutMs },
       );
-      return finishDownload(sidecar, settings, raw, exec.signal, () => ({
+      return finishDownload(sidecar, timeoutMs, raw, exec.signal, () => ({
         path: textOf(raw, "path"),
         bytes: intOf(raw, "bytes"),
         sha256: textOf(raw, "sha256"),
@@ -375,7 +373,7 @@ export function createDownloadTool(deps: ToolDeps): ToolDefinition {
         status: intOf(raw, "status"),
       }));
     },
-    presentCall: (args) => ({ card: "generic", title: args["url"], kind: "fetch" }),
+    presentCall: (args) => ({ card: "generic", title: args.url, kind: "fetch" }),
   });
 }
 
@@ -429,6 +427,7 @@ export function createScreenshotTool(deps: ToolDeps): ToolDefinition {
     timeoutMs: toolTimeoutOf(settings),
     isConcurrencySafe: () => false,
     async execute(args, exec: ToolRunContext) {
+      const { timeoutMs, screenshotMaxBytes } = settings;
       if (attachments === undefined) {
         throw new SidecarError("ATTACHMENT_UNAVAILABLE", "no attachment service is mounted");
       }
@@ -436,15 +435,15 @@ export function createScreenshotTool(deps: ToolDeps): ToolDefinition {
         sidecar,
         "screenshot",
         {
-          sessionId: args["sessionId"],
-          imageType: args["imageType"] ?? "png",
-          fullPage: args["fullPage"] === true,
-          quality: args["quality"] ?? null,
-          selector: args["selector"] ?? null,
-          timeoutMs: actionTimeoutMs(args["timeoutMs"], settings.timeoutMs),
-          maxBytes: settings.screenshotMaxBytes,
+          sessionId: args.sessionId,
+          imageType: args.imageType ?? "png",
+          fullPage: args.fullPage === true,
+          quality: args.quality ?? null,
+          selector: args.selector ?? null,
+          timeoutMs: actionTimeoutMs(args.timeoutMs, timeoutMs),
+          maxBytes: screenshotMaxBytes,
         },
-        { signal: exec.signal, timeoutMs: settings.timeoutMs },
+        { signal: exec.signal, timeoutMs },
       );
       const mediaType = textOf(raw, "mediaType");
       if (mediaType !== "image/png" && mediaType !== "image/jpeg") {
@@ -479,6 +478,6 @@ export function createScreenshotTool(deps: ToolDeps): ToolDefinition {
         attachment,
       };
     },
-    presentCall: (args) => ({ card: "generic", title: args["sessionId"], kind: "fetch" }),
+    presentCall: (args) => ({ card: "generic", title: args.sessionId, kind: "fetch" }),
   });
 }

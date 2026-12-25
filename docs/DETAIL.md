@@ -14,7 +14,7 @@
 
 `mcpToolLoading` defaults to `eager`; `on-demand` loads through `mcp__scrapling__load_tools`, and `toolLoading` shares that mode; restart after a change. The rest is in the README deployment table.
 
-![The card in seven groups and fifty-four fields: interpreter and data, tool switches, extraction and output, browser behaviour, timeouts, network and security, page Q&A.](images/settings-card.svg)
+![The card in seven groups and fifty-six fields: interpreter and data, tool switches, extraction and output, browser behaviour, timeouts, network and security, page Q&A.](images/settings-card.svg)
 
 ![Two sources and seven capability packs: core, browser, search, media, documents, mcp, adaptive-redis.](images/runtime-packs.svg)
 

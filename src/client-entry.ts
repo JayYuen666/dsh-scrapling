@@ -28,7 +28,7 @@
 
 import type { Context } from "@deepseek-ai/cordis";
 import type { ToolCallViewProps } from "@deepseek-ai/dsh-client-ui-tool/client";
-import { createElement, useEffect, useState } from "react";
+import { createElement, Fragment, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import {
   Badge,
@@ -64,7 +64,7 @@ const ROW_SESSION_KEY = "row.session";
  *  的名字，两者哪天拆开（比如一个分区放两张卡）时不该互相牵连。 */
 const SECTION_ID = "dsh-scrapling";
 
-/** 分区在导航里的位次：宿主已占 -10/0/10/15/20，本包三仓的分区排 30 起。 */
+/** 分区在导航里的位次：宿主已占 -10/0/10/20/25，本包三仓的分区排 30 起。 */
 const SECTION_ORDER = 30;
 
 export interface RowField {
@@ -405,12 +405,8 @@ function RowView(props: ToolCallViewProps & { readonly t: Translate }): ReactNod
   );
 }
 
-/** 会话侧栏的抓取能力小节：读一次 runtime 状态，只显示包与解释器两项。 */
-function ScraplingPanelSection(props: {
-  readonly t: Translate;
-  readonly runtime: RuntimeReader | undefined;
-}): ReactNode {
-  const { t, runtime } = props;
+/** 读取一次运行环境状态；读取失败或没有远程读面时返回 null。 */
+function useRuntimeStatus(runtime: RuntimeReader | undefined): RuntimeStatusResult | null {
   const [snapshot, setSnapshot] = useState<RuntimeStatusResult | null>(null);
   useEffect(() => {
     let live = true;
@@ -424,7 +420,7 @@ function ScraplingPanelSection(props: {
           setSnapshot(next);
         }
       } catch {
-        // gates-allow: 侧栏小节允许静默缺席：读不到就不画。
+        // gates-allow: 运行环境读取允许静默缺席：各入口保留自己的缺省形态。
       }
     };
     void load();
@@ -432,6 +428,16 @@ function ScraplingPanelSection(props: {
       live = false;
     };
   }, [runtime]);
+  return snapshot;
+}
+
+/** 会话侧栏的抓取能力小节：读一次 runtime 状态，只显示包与解释器两项。 */
+function ScraplingPanelSection(props: {
+  readonly t: Translate;
+  readonly runtime: RuntimeReader | undefined;
+}): ReactNode {
+  const { t, runtime } = props;
+  const snapshot = useRuntimeStatus(runtime);
   if (runtime === undefined || snapshot === null) {
     return null;
   }
@@ -448,6 +454,42 @@ function ScraplingPanelSection(props: {
       value: `${ready}/${RUNTIME_PACKS.length}`,
     }),
     createElement(KpiTile, { label: t("panelPython"), value: python }),
+  );
+}
+
+/**
+ * 首页头条的抓取环境注记。
+ *
+ * 核心能力包是其余能力包的前提：它没有就绪时不再报可用数，避免把 0/7 当成可用的环境。
+ */
+export function heroReadinessText(t: Translate, snapshot: RuntimeStatusResult): string {
+  if (snapshot.packs.core !== "ready") {
+    return t("heroNotReady");
+  }
+  const ready = RUNTIME_PACKS.filter((pack) => snapshot.packs[pack] === "ready").length;
+  return t("heroReady", { ready, total: RUNTIME_PACKS.length });
+}
+
+/**
+ * 首页空会话头条：读取一次运行环境，成功时在宿主默认标题后追加就绪注记。
+ *
+ * 读取失败或没有远程读面时保留宿主传入的默认标题，首页不承担错误呈现。
+ */
+function ScraplingHeroHeadline(props: {
+  readonly t: Translate;
+  readonly runtime: RuntimeReader | undefined;
+  readonly children?: ReactNode;
+}): ReactNode {
+  const { t, runtime, children } = props;
+  const snapshot = useRuntimeStatus(runtime);
+  if (runtime === undefined || snapshot === null) {
+    return children ?? null;
+  }
+  return createElement(
+    Fragment,
+    null,
+    children,
+    createElement("span", { className: "dsh-scrapling-heroNote" }, heroReadinessText(t, snapshot)),
   );
 }
 
@@ -642,6 +684,7 @@ function apply(ctx: ClientFace): void {
 
     let disposeCard: (() => void) | undefined;
     let disposePanel: (() => void) | undefined;
+    let disposeHero: (() => void) | undefined;
     ctx.slots.inject("plugins.bundle.config", () => {
       disposeCard = ctx.slots.register(
         { name: "plugins.bundle.config", key: BUNDLE_PACKAGE_NAME, locale: LOCALE_NS },
@@ -663,6 +706,19 @@ function apply(ctx: ClientFace): void {
         ScraplingPanelSection,
       );
       return disposePanel;
+    });
+
+    // 首页空会话头条：与侧栏小节共用同一份读取器，读不到时保留宿主默认标题。
+    ctx.slots.inject("conversation.hero.headline", () => {
+      disposeHero = ctx.slots.register(
+        {
+          name: "conversation.hero.headline",
+          id: "scrapling-hero-headline",
+          inject: () => ({ t, runtime }),
+        },
+        ScraplingHeroHeadline,
+      );
+      return disposeHero;
     });
 
     // 设置页左侧一级分区。`label` 给的是 thunk 而不是字符串：宿主每次读导航行都重新求值，
@@ -697,6 +753,7 @@ function apply(ctx: ClientFace): void {
     return (): void => {
       disposeCard?.();
       disposePanel?.();
+      disposeHero?.();
       disposeSection?.();
       disposeIcon?.();
     };

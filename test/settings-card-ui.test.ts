@@ -191,7 +191,7 @@ const MANAGED_VIA = "managed-venv";
 const MANAGED_PYTHON = {
   path: "/tmp/runtime/venv/bin/python3",
   via: MANAGED_VIA,
-  version: "3.14.10",
+  version: "3.14.11",
 } satisfies RuntimeStatusResult["python"];
 const CARD_DATA_DIR = "/tmp/dsh-scrapling-card-test";
 
@@ -636,7 +636,7 @@ describe("scrapling 设置卡：渲染结构", () => {
     // 这两个数字**刻意不从 SETTINGS_GROUPS 推导**：上面那个循环的期望值来自同一张表，
     // 表被删空时它照样全绿。独立写死的规模才是「字段表面变了要有人确认」的哨兵，
     // 代价是改表时要同步这两个数（本仓判据要求期望值独立写死，不接受自证）。
-    expect(fields).toBe(55);
+    expect(fields).toBe(56);
     expect(SETTINGS_GROUPS).toHaveLength(7);
   });
 
@@ -1074,13 +1074,22 @@ describe("scrapling 设置卡：保存回路", () => {
     expect(controlOf(card.tree(), "crawlMaxItems").props.value).toBe("250");
   });
 
-  it("草稿围栏与当前快照 revision 不同：commitDraft 报 stale", async () => {
+  it("mutate 被拒后按宿主已重读的快照判 stale", async () => {
     const failures: string[] = [];
+    const before: FormState = { status: "ready", value: {}, revision: 7, writable: true };
+    let current: FormState = before;
+    const form: FormSource = {
+      getSnapshot: () => current,
+      subscribe: () => noop,
+      mutate: async () => {
+        current = { ...before, revision: 8 };
+        return false;
+      },
+    };
     await commitDraft({
-      form: formOf({}, { accept: false }).form,
+      form,
       draft: { values: { crawlMaxItems: 250 }, baseRevision: 7, invalid: [], invalidText: {} },
       ops: [{ op: "set", path: ["crawlMaxItems"], value: 250 }],
-      state: { status: "ready", value: {}, revision: 8, writable: true },
       t,
       setDraft: () => {
         // 不检查草稿更新
@@ -1094,6 +1103,32 @@ describe("scrapling 设置卡：保存回路", () => {
     });
 
     expect(failures.at(-1)).toBe(t("stale"));
+  });
+
+  it("mutate 被拒且最新快照没有 revision 时报 rejected", async () => {
+    const failures: string[] = [];
+    const form: FormSource = {
+      getSnapshot: () => ({ status: "unavailable", writable: false }),
+      subscribe: () => noop,
+      mutate: async () => false,
+    };
+    await commitDraft({
+      form,
+      draft: { values: { crawlMaxItems: 250 }, baseRevision: 7, invalid: [], invalidText: {} },
+      ops: [{ op: "set", path: ["crawlMaxItems"], value: 250 }],
+      t,
+      setDraft: () => {
+        // 不检查草稿更新
+      },
+      setFailure: (value) => {
+        failures.push(value);
+      },
+      setSaving: () => {
+        // 不检查保存态
+      },
+    });
+
+    expect(failures.at(-1)).toBe(t("rejected"));
   });
 
   it("撤销清空草稿，保存重新禁用", () => {

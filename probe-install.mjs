@@ -28,8 +28,9 @@
 // install-matrix 与 zvec gate 都是 contents: read 的只读作业（ci.yml / workflow 有明文）；
 // 临时目录只防误写，不是权限沙箱。
 //
-// 版本下限：Node >= 24.22.3（与 package.json 的 engines.node 同值）、npm >= 9（npm ci 支持
-// --include=dev、锁含 packages 段、file: tarball integrity；CI 的 Node 24.22.3 自带 npm 11）。
+// 版本范围：Node ^24.22.3 || >=26.13.1（与 package.json 的 engines.node 同值：24.x 线为
+// 24.22.3 及以上，或 26.13.1 及以上）、npm >= 9（npm ci 支持 --include=dev、锁含 packages 段、
+// file: tarball integrity；CI 的 Node 26.15.1 自带 npm 11）。
 // 跑在各仓 install-probe / install-matrix（ubuntu）与 zvec gate 的三平台矩阵；POSIX 走 PATH
 // 上的 npm。Windows 上 npm 是 .cmd：优先用继承的 npm_execpath，其次用 process.execPath 跑
 // 随 Node 发布的 npm-cli.js，都找不到才回落到 npm.cmd。
@@ -52,7 +53,9 @@ import { fileURLToPath } from "node:url";
 const PROBE_MARKER = ".probe-install-ok";
 const PACKAGE_JSON = "package.json";
 const PACKAGE_LOCK_JSON = "package-lock.json";
-const MIN_NODE = "24.22.3";
+const NODE_RANGE = "^24.22.3 || >=26.13.1";
+const NODE_24_FLOOR = "24.22.3";
+const NODE_26_FLOOR = "26.13.1";
 const MIN_NPM_MAJOR = 9;
 const RESERVED_NAMES = new Set([
   "__proto__",
@@ -627,12 +630,24 @@ function compareVersions(left, right) {
 
 /**
  * @param {string} version
+ * @returns {boolean}
+ */
+function isSupportedNode(version) {
+  const major = Math.trunc(Number(version.split(".")[0] ?? "0"));
+  if (major === 24) {
+    return compareVersions(version, NODE_24_FLOOR) >= 0;
+  }
+  return major >= 26 && compareVersions(version, NODE_26_FLOOR) >= 0;
+}
+
+/**
+ * @param {string} version
  * @returns {void}
  */
-function assertNodeFloor(version) {
-  if (compareVersions(version, MIN_NODE) < 0) {
+function assertNodeSupported(version) {
+  if (!isSupportedNode(version)) {
     throw new ProbeError(
-      `Node ${version} 低于最低要求 ${MIN_NODE}（本脚本的 MIN_NODE，与 package.json 的 engines.node 同值）`,
+      `Node ${version} 不在支持范围 ${NODE_RANGE}（本脚本的 NODE_RANGE，与 package.json 的 engines.node 同值）`,
       2,
     );
   }
@@ -839,7 +854,7 @@ async function main(argv, options = {}) {
   };
   const { prod, specs } = parseArgs(argv);
   await assertMarker(io);
-  assertNodeFloor(process.versions.node);
+  assertNodeSupported(process.versions.node);
   const manifestPath = path.join(io.cwd, PACKAGE_JSON);
   const manifestText = await readTextIfExists(manifestPath, "探针目录的 package.json", 2, io);
   if (manifestText === null) {
@@ -924,11 +939,12 @@ export {
   assertMarker,
   assertName,
   assertNotWorkspace,
-  assertNodeFloor,
+  assertNodeSupported,
   assertRange,
   checkInstalled,
   checkLockCoverage,
   compareVersions,
+  isSupportedNode,
   main,
   parseArgs,
   splitSpec,

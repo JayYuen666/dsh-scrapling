@@ -672,6 +672,111 @@ describe("createAnswerer", () => {
     await expect(answer(request())).rejects.toMatchObject({ code: "ANSWER_FAILED" });
   });
 
+  it("max-tokens 收尾视为输出截断并保留已收正文", async () => {
+    const { ctx } = fakeCtx([
+      { type: CHUNK_TEXT_DELTA, text: "被截断的答案" },
+      { type: CHUNK_FINISH, reason: { kind: "max-tokens", maxTokens: 64 } },
+    ]);
+    const answer = answererOf(ctx);
+
+    await expect(answer(request())).resolves.toMatchObject({ answer: "被截断的答案" });
+  });
+
+  it("error 收尾带上 reason.failure 的诊断字段", async () => {
+    const { ctx } = fakeCtx([
+      {
+        type: CHUNK_FINISH,
+        reason: {
+          kind: "error",
+          failure: {
+            message: "rate limited",
+            code: "PROVIDER_RATE_LIMIT",
+            status: 429,
+            requestId: "req-1",
+            traceId: "trace-1",
+          },
+        },
+      },
+    ]);
+    const answer = answererOf(ctx);
+
+    const failed = await answer(request()).catch((error: unknown) => error);
+
+    expect(failed).toMatchObject({ code: "ANSWER_FAILED" });
+
+    const { message } = failed as Error;
+
+    expect(message).toMatch(/PROVIDER_RATE_LIMIT/u);
+    expect(message).toMatch(/429/u);
+    expect(message).toMatch(/rate limited/u);
+    expect(message).toMatch(/req-1/u);
+    expect(message).toMatch(/trace-1/u);
+  });
+
+  it("aborted 收尾带 reason.failure 诊断", async () => {
+    const { ctx } = fakeCtx([
+      {
+        type: CHUNK_FINISH,
+        reason: {
+          kind: "aborted",
+          failure: {
+            message: "client gone",
+            code: "TRANSPORT_ABORTED",
+            requestId: "req-2",
+            traceId: "trace-2",
+          },
+        },
+      },
+    ]);
+    const answer = answererOf(ctx);
+
+    await expect(answer(request())).rejects.toMatchObject({ code: "ANSWER_FAILED" });
+    await expect(answer(request())).rejects.toThrow(/TRANSPORT_ABORTED/u);
+    await expect(answer(request())).rejects.toThrow(/req-2/u);
+    await expect(answer(request())).rejects.toThrow(/trace-2/u);
+  });
+
+  it("failure 里的空串诊断字段不拼进失败文案", async () => {
+    const { ctx } = fakeCtx([
+      {
+        type: CHUNK_FINISH,
+        reason: {
+          kind: "error",
+          failure: {
+            message: "",
+            code: "",
+            requestId: "",
+            traceId: "",
+          },
+        },
+      },
+    ]);
+    const answer = answererOf(ctx);
+
+    const failed = await answer(request()).catch((error: unknown) => error);
+
+    expect(failed).toMatchObject({ code: "ANSWER_FAILED" });
+
+    const { message } = failed as Error;
+
+    expect(message).not.toMatch(/code=|requestId=|traceId=/u);
+  });
+
+  it("非 stop 收尾顶层 requestId/traceId 也进失败文案", async () => {
+    const { ctx } = fakeCtx([
+      {
+        type: CHUNK_FINISH,
+        reason: { kind: "length" },
+        requestId: "req-top",
+        traceId: "trace-top",
+      },
+    ]);
+    const answer = answererOf(ctx);
+
+    await expect(answer(request())).rejects.toThrow(/req-top/u);
+    await expect(answer(request())).rejects.toThrow(/trace-top/u);
+  });
+
   it("非 text-delta 的块（reasoning / usage）不混进答案", async () => {
     const { ctx } = fakeCtx([
       { type: "reasoning-delta", text: "先想一下" },
