@@ -129,7 +129,7 @@ THE SOFTWARE.
 
 | 依赖 | 版本 | 许可 | 引入方 |
 | --- | --- | --- | --- |
-| `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.3.8） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
+| `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.3.9） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
 | `scrapling` | 0.5.4 | BSD-3-Clause | Python sidecar |
 | `pypdf` | 7.4.2 | BSD-3-Clause | 可选 `documents` 能力包的 PDF 文本读取 |
 | `browserforge` | 2.1.0 | MIT | Scrapling 静态抓取的浏览器头生成 |
@@ -170,15 +170,15 @@ THE SOFTWARE.
 
 | 包 | 声明范围 |
 | --- | --- |
-| `@deepseek-ai/dsh` | ^0.4.0-alpha.1 |
-| `@deepseek-ai/dsh-auxiliary-model` | ^0.4.0-alpha.1 |
-| `@deepseek-ai/dsh-error` | ^0.4.0-alpha.1 |
-| `@deepseek-ai/dsh-llm` | ^0.4.0-alpha.1 |
-| `@deepseek-ai/dsh-output-retention` | ^0.4.0-alpha.1 |
-| `@deepseek-ai/dsh-tools` | ^0.4.0-alpha.1 |
-| `@deepseek-ai/dsh-typert-protocol` | ^0.4.0-alpha.1 |
-| `@deepseek-ai/dsh-web` | ^0.4.0-alpha.1 |
-| `@deepseek-ai/schemastery` | ^3.20.2-alpha.3 |
+| `@deepseek-ai/dsh` | ^0.4.0-alpha.2 |
+| `@deepseek-ai/dsh-auxiliary-model` | ^0.4.0-alpha.2 |
+| `@deepseek-ai/dsh-error` | ^0.4.0-alpha.2 |
+| `@deepseek-ai/dsh-llm` | ^0.4.0-alpha.2 |
+| `@deepseek-ai/dsh-output-retention` | ^0.4.0-alpha.2 |
+| `@deepseek-ai/dsh-tools` | ^0.4.0-alpha.2 |
+| `@deepseek-ai/dsh-typert-protocol` | ^0.4.0-alpha.2 |
+| `@deepseek-ai/dsh-web` | ^0.4.0-alpha.2 |
+| `@deepseek-ai/schemastery` | ^3.20.2-alpha.4 |
 | `react` | ^19.3.1 |
 | `react-dom` | ^19.3.1 |
 
@@ -187,7 +187,7 @@ THE SOFTWARE.
 `@deepseek-ai/dsh-typert-protocol`、`@deepseek-ai/dsh-web` 与 `@deepseek-ai/schemastery`。
 `@deepseek-ai/dsh` 是宿主版本与装配锚点；`@deepseek-ai/dsh-llm` 虽不在本仓 `host.js` 中按名
 import，但运行期直接依赖 `@deepseek-ai/dsh-auxiliary-model` 把它声明为 peer（其
-`peerDependencies` 钉 `0.4.0-alpha.1`），共享同一个 LLM 运行时，因此保留为 peer。其余
+`peerDependencies` 钉 `0.4.0-alpha.2`），共享同一个 LLM 运行时，因此保留为 peer。其余
 `@deepseek-ai/*` 只用于类型检查、集成测试、CLI 与装配校验，精确钉在 `devDependencies`，
 本仓发布产物没有对它们的运行期 import。
 

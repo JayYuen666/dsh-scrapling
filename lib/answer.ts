@@ -215,10 +215,8 @@ export function profileRoute(service: unknown): AnswerRoute | undefined {
   // 「有没有兜底路由」的可选查询，读不到就是没有。
   let route: AnswerRoute | undefined;
   try {
-    route = routeOf(
-      fieldOf(methodOf(service, "currentSelection"), "provider"),
-      fieldOf(methodOf(service, "currentSelection"), "model"),
-    );
+    const selection = methodOf(service, "currentSelection");
+    route = routeOf(fieldOf(selection, "provider"), fieldOf(selection, "model"));
   } catch {
     // gates-allow: 读属性就抛（getter）、取值或调用抛错，都归到「读不到」这一条出路：装配期异常
     // 穿出去会让整个插件装不上，而它只是个可选查询。

@@ -39,6 +39,7 @@ import {
   planTools,
   providerReadersOf,
   resolveDataDir,
+  runtimeGuardEnvOf,
   sidecarEnvOf,
   snapshotFlags,
   startMcpSurface,
@@ -70,10 +71,25 @@ function mkRef(value: string | number | boolean): Volatile<string | number | boo
   return { get: () => value };
 }
 
+/** 可改值的 volatile 引用：模拟设置卡只换引用、不重跑 apply。 */
+function mutableRef<Value>(initial: Value): { get: () => Value; set: (next: Value) => void } {
+  let current = initial;
+  return {
+    get: () => current,
+    set: (next: Value): void => {
+      current = next;
+    },
+  };
+}
+
+const INVALID_NAT64_IPV4_PREFIX = "1.1.1.1/32";
+
 const BROWSER_MISSING = "browser-missing";
 
 /** 相对路径的浏览器可执行体：验的是「按宿主 cwd 归一成绝对路径」这一条。 */
 const RELATIVE_CHROMIUM = "bin/chromium";
+
+const SESSION_STATE_DIR = "state/login";
 
 /** 全开开关。 */
 const ALL_ON: ToolFlags = {
@@ -642,10 +658,31 @@ describe("sidecar 环境变量", () => {
   });
 
   it("sessionStateDir 按宿主 cwd 归一成上游状态目录", () => {
-    const env = sidecarEnvOf(makeConfig({ sessionStateDir: "state/login" }));
+    const env = sidecarEnvOf(makeConfig({ sessionStateDir: SESSION_STATE_DIR }));
 
     // 上游 0.5.4 起只认这个目录下的裸文件名，所以交过去的必须是绝对路径。
-    expect(env["SCRAPLING_STATE_DIR"]).toBe(path.resolve("state/login"));
+    expect(env["SCRAPLING_STATE_DIR"]).toBe(path.resolve(SESSION_STATE_DIR));
+  });
+
+  it("启动期 env 只含启动项，守卫与代理变量单独由 runtimeGuardEnvOf 提供", () => {
+    const config = makeConfig({
+      browserExecutablePath: RELATIVE_CHROMIUM,
+      sessionStateDir: SESSION_STATE_DIR,
+      allowedHosts: "a.test",
+      proxyUrl: "http://127.0.0.1:8080",
+      allowWriteMethods: true,
+    });
+    const spawnEnv = sidecarEnvOf(config);
+    const guardEnv = runtimeGuardEnvOf(config);
+
+    expect(spawnEnv).toStrictEqual({
+      SCRAPLING_EXECUTABLE_PATH: path.resolve(RELATIVE_CHROMIUM),
+      SCRAPLING_STATE_DIR: path.resolve(SESSION_STATE_DIR),
+    });
+    expect(Object.keys(guardEnv)).toHaveLength(10);
+    expect(guardEnv["DSH_SCRAPLING_ALLOWED_HOSTS"]).toBe("a.test");
+    expect(guardEnv["DSH_SCRAPLING_PROXY"]).toBe("http://127.0.0.1:8080");
+    expect(guardEnv["DSH_SCRAPLING_ALLOW_WRITE_METHODS"]).toBe("1");
   });
 });
 
@@ -2589,16 +2626,52 @@ describe("出站 URL 闸门（Host 侧 SSRF 防线）", () => {
 
   it("nat64Prefixes 配错时报可读错并拒绝加载（而不是抛一条原始异常）", () => {
     // 方向是拒绝加载而不是「忽略这一项」：丢掉的前缀 = 它内嵌的私网 IPv4 被当成公网放行。
-    for (const bad of ["1.1.1.1/32", "not-an-ip/96", "2001:db8::/1"]) {
+    for (const bad of [INVALID_NAT64_IPV4_PREFIX, "not-an-ip/96", "2001:db8::/1"]) {
       expect(() => createUrlGate(makeConfig({ nat64Prefixes: bad }))).toThrow(
         /nat64Prefixes 配置非法/u,
       );
     }
 
     // 文案得指出该改哪个设置项、长什么样，否则部署方只能去翻源码。
-    expect(() => createUrlGate(makeConfig({ nat64Prefixes: "1.1.1.1/32" }))).toThrow(
+    expect(() => createUrlGate(makeConfig({ nat64Prefixes: INVALID_NAT64_IPV4_PREFIX }))).toThrow(
       /<IPv6 前缀>\/<32\|40\|48\|56\|64\|96>/u,
     );
+  });
+
+  it("volatile 放行名单与 NAT64 前缀改值后，闸门按当前设置重建策略", async () => {
+    const allowedHosts = mutableRef("");
+    const nat64Prefixes = mutableRef("");
+    const syntheticDnsRanges = mutableRef("");
+    const config = makeConfig({});
+    config.allowedHosts = allowedHosts;
+    config.nat64Prefixes = nat64Prefixes;
+    config.syntheticDnsRanges = syntheticDnsRanges;
+    const gate = createUrlGate(config);
+
+    await expect(gate(LOOPBACK_URL)).rejects.toMatchObject(blocked);
+
+    allowedHosts.set("127.0.0.1");
+
+    await expect(gate(LOOPBACK_URL)).resolves.toBe(LOOPBACK_URL);
+    await expect(gate(LOOPBACK_URL)).resolves.toBe(LOOPBACK_URL);
+
+    allowedHosts.set("");
+
+    await expect(gate(LOOPBACK_URL)).rejects.toMatchObject(blocked);
+
+    nat64Prefixes.set("2a00:1450::/96");
+
+    await expect(gate("http://[2a00:1450::a00:1]/")).rejects.toMatchObject(blocked);
+
+    nat64Prefixes.set(INVALID_NAT64_IPV4_PREFIX);
+
+    await expect(gate(PUBLIC)).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+
+    nat64Prefixes.set("");
+    syntheticDnsRanges.set("198.18.0.0/16");
+
+    await expect(gate(PUBLIC)).resolves.toBe(PUBLIC);
+    await expect(gate(PUBLIC)).resolves.toBe(PUBLIC);
   });
 
   it("归一后的 URL 与入参不同时以归一串为准（判的和连的必须是同一个地址）", async () => {

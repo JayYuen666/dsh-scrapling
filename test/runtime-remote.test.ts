@@ -416,6 +416,54 @@ describe("官方 Typert Remote：runtime 服务", () => {
     expect(status.python.via).toBe("path");
   });
 
+  it("dataDir 与 pythonBin 读取器在 status 与安装时现取", async () => {
+    const first = tempDir();
+    const second = tempDir();
+    installCoreFiles(first);
+    writeState(first, { core: "ready" });
+    const jobs = fakeJobs();
+    const ctx = new Context();
+    let dataDir = first;
+    let pythonBin = "";
+    const installedDirs: string[] = [];
+    installRuntimeRemote(
+      ctx,
+      depsOf(first, jobs, {
+        dataDir: () => dataDir,
+        pythonBin: () => pythonBin,
+        installPackFn: async (_pack, options) => {
+          installedDirs.push(options.dataDir);
+        },
+      }),
+    );
+    const service = serviceOf(ctx);
+    const before = await service.status();
+
+    expect(before.dataDir).toBe(first);
+    expect(before.packs.core).toBe("ready");
+    expect(before.python.via).toBe("managed-venv");
+
+    dataDir = second;
+    pythonBin = "/opt/py/bin/python3";
+    const after = await service.status();
+
+    expect(after.dataDir).toBe(second);
+    expect(after.packs.core).toBe("missing");
+    expect(after.python.path).toBe("/opt/py/bin/python3");
+    expect(after.python.via).toBe("configured");
+
+    const started = service.installPack({ pack: CORE });
+
+    expect(started.ok).toBe(true);
+
+    if (!started.ok) {
+      return;
+    }
+    await jobs.hooks.get(started.jobId)?.done;
+
+    expect(installedDirs).toStrictEqual([second]);
+  });
+
   it("state 标 ready 但文件不在：core 与 browser 都是 corrupt", async () => {
     const dataDir = tempDir();
     writeState(dataDir, { core: "ready", browser: "ready" });

@@ -548,11 +548,12 @@ def _shutdown_budget(grace_seconds: float) -> tuple[float, float, float]:
     """把宿主宽限切成 drain / crawls / sessions 三段，并留出退出余量。
 
     :param grace_seconds - 宿主愿意等 shutdown 的秒数
-    :returns: 三段各自的超时（秒），总和不超过 ``grace_seconds`` 减余量
+    :returns: 三段各自的超时（秒），总和不超过 ``grace_seconds`` 减余量；宽限小于余量时预算为 0
     """
     grace = min(grace_seconds, MAX_SHUTDOWN_GRACE_SECONDS)
-    reserve = min(SHUTDOWN_RESERVE_CEILING, max(SHUTDOWN_RESERVE_FLOOR, grace * SHUTDOWN_RESERVE_RATIO))
-    budget = max(0.05, grace - reserve)
+    # 余量不能超过宿主给的总宽限，否则小宽限下预算会硬抬到 0.05s 并超出约定。
+    reserve = min(grace, min(SHUTDOWN_RESERVE_CEILING, max(SHUTDOWN_RESERVE_FLOOR, grace * SHUTDOWN_RESERVE_RATIO)))
+    budget = max(0.0, grace - reserve)
     return (
         budget * SHUTDOWN_DRAIN_SHARE,
         budget * SHUTDOWN_CRAWL_SHARE,

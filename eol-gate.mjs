@@ -309,17 +309,24 @@ export function invokedAsScript() {
   if (argvPath === undefined) {
     return false;
   }
-  try {
-    const invoked = realpathSync(path.resolve(argvPath));
-    const self = realpathSync(path.resolve(import.meta.filename));
-    return process.platform === "win32"
-      ? invoked.toLowerCase() === self.toLowerCase()
-      : invoked === self;
-  } catch {
-    return false;
-  }
+  const invoked = realpathSync(path.resolve(argvPath));
+  const self = realpathSync(path.resolve(import.meta.filename));
+  return process.platform === "win32"
+    ? invoked.toLowerCase() === self.toLowerCase()
+    : invoked === self;
 }
 
-if (invokedAsScript()) {
+let asScript;
+try {
+  asScript = invokedAsScript();
+} catch (error) {
+  // gates-allow: 判不出「是不是被当脚本调起」时按**是**处理：多跑一次检查的代价远小于静默放行。
+  process.stderr.write(
+    `[eol-gate] 判不出本次是否被当脚本调起（${String(error)}）；按「是」处理，照常检查。\n`,
+  );
+  asScript = true;
+}
+
+if (asScript) {
   process.exitCode = main();
 }

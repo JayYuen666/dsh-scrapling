@@ -83,22 +83,69 @@ export interface SidecarProxySummary {
   readonly server: string;
 }
 
+/** 静态值或每次现取的读取器：设置卡改动不重跑 apply，热改项必须传读取器。 */
+type LiveValue<Value> = Value | (() => Value);
+
+function readLiveString(value: LiveValue<string>): string {
+  return typeof value === "string" ? value : value();
+}
+
+function readLiveNumber(value: LiveValue<number>): number {
+  return typeof value === "number" ? value : value();
+}
+
+function readLiveEnv(
+  value: LiveValue<Readonly<Record<string, string>>>,
+): Readonly<Record<string, string>> {
+  return typeof value === "function" ? value() : value;
+}
+
+function envFingerprint(env: Readonly<Record<string, string>>): string {
+  return JSON.stringify(
+    Object.keys(env)
+      .toSorted()
+      .map((key) => [key, env[key]]),
+  );
+}
+
+/** 启动键：解释器、工作目录与启动期环境变量任一变化都意味着需要换代。 */
+function launchFingerprint(
+  pythonBin: string,
+  cwd: string,
+  env: Readonly<Record<string, string>>,
+): string {
+  return JSON.stringify([pythonBin, cwd, envFingerprint(env)]);
+}
+
 /** 客户端参数。 */
 export interface SidecarOptions {
-  /** Python 解释器名或绝对路径。 */
-  readonly pythonBin: string;
+  /** Python 解释器名或绝对路径；传读取器时每次拉起现取。 */
+  readonly pythonBin: LiveValue<string>;
   /** bridge.py 的绝对路径。 */
   readonly bridgePath: string;
-  /** 子进程工作目录（放 adaptive 的 SQLite 等数据）。 */
-  readonly cwd: string;
-  /** 握手等待毫秒数。 */
-  readonly handshakeTimeoutMs: number;
-  /** 单次调用默认超时毫秒数。 */
-  readonly requestTimeoutMs: number;
-  /** 终止宽限毫秒数，透传给 ctx.subprocess 的 graceMs。 */
-  readonly graceMs: number;
-  /** 追加给子进程的环境变量；在脱敏之后合并。 */
-  readonly env?: Readonly<Record<string, string>>;
+  /** 子进程工作目录（放 adaptive 的 SQLite 等数据）；传读取器时每次拉起现取。 */
+  readonly cwd: LiveValue<string>;
+  /** 握手等待毫秒数；传读取器时每次启动现取。 */
+  readonly handshakeTimeoutMs: LiveValue<number>;
+  /** 单次调用默认超时毫秒数；传读取器时每次调用现取。 */
+  readonly requestTimeoutMs: LiveValue<number>;
+  /** 终止宽限毫秒数，透传给 ctx.subprocess 的 graceMs；传读取器时每次回收现取。 */
+  readonly graceMs: LiveValue<number>;
+  /**
+   * 启动期追加给子进程的环境变量；在脱敏之后合并。传读取器时每次拉起现取，改值会触发
+   * 换代。只放必须在进程启动时给到的项（例如上游在 import 时求值的状态目录）。
+   */
+  readonly env?: LiveValue<Readonly<Record<string, string>>>;
+  /** 拉起 sidecar 前确保 cwd 存在（dataDir 热改指向新目录时用）。 */
+  readonly prepareCwd?: (dir: string) => Promise<void> | void;
+  /**
+   * 守卫配置（DSH_SCRAPLING_* 环境变量）的读取器。
+   *
+   * 这些设置标了 volatile：宿主改设置卡不会重跑 apply，也不会重启进程。拉起新进程时会并入
+   * 初始环境；之后每次调用前把当前值与进程已同步的值比对，不同就发 `guard.configure` RPC
+   * 热更新 Python 侧守卫与代理配置，不因守卫值变化重建进程。
+   */
+  readonly guardEnv?: () => Readonly<Record<string, string>>;
   /** stderr 与诊断日志的去向；不给就静默丢弃。 */
   readonly log?: (line: string) => void;
   /**
@@ -297,6 +344,10 @@ export class SidecarClient {
   #stopPump: (() => void) | undefined;
   #capabilities: SidecarCapabilities | undefined;
   #starting: Promise<SidecarCapabilities> | undefined;
+  #launchedKey: string | undefined;
+  #guardEnvKey: string | undefined;
+  #relaunching: Promise<void> | undefined;
+  #guardSyncing: Promise<void> | undefined;
   #stopped = false;
   #nextId = 0;
 
@@ -483,6 +534,8 @@ export class SidecarClient {
     this.#handle = undefined;
     this.#capabilities = undefined;
     this.#starting = undefined;
+    this.#launchedKey = undefined;
+    this.#guardEnvKey = undefined;
     this.#rejectAll(error);
     return child;
   }
@@ -538,16 +591,25 @@ export class SidecarClient {
     // 没有对应 provider 时 apply 根本不会被调用。真要在单测里跑，就把一个假的
     // runtime 塞进注入的 ctx —— 那本来就是测试该做的事。
     const { subprocess } = this.#ctx;
-    const python = await subprocess.resolveExecutable(this.#options.pythonBin);
+    const pythonBin = readLiveString(this.#options.pythonBin);
+    const cwd = readLiveString(this.#options.cwd);
+    const graceMs = readLiveNumber(this.#options.graceMs);
+    await this.#options.prepareCwd?.(cwd);
+    const python = await subprocess.resolveExecutable(pythonBin);
+    const spawnEnv: Readonly<Record<string, string>> =
+      this.#options.env === undefined ? {} : readLiveEnv(this.#options.env);
+    const guardEnv = this.#options.guardEnv?.();
     const child = subprocess.spawn({
       argv: [python, "-u", "-I", this.#options.bridgePath],
-      cwd: this.#options.cwd,
+      cwd,
       stdio: { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
-      graceMs: this.#options.graceMs,
+      graceMs,
       // PYTHONUNBUFFERED 是冗余的（已传 -u），但多一道不依赖启动参数的保险。
-      env: { PYTHONUNBUFFERED: "1", ...this.#options.env },
+      env: { PYTHONUNBUFFERED: "1", ...spawnEnv, ...guardEnv },
     });
     this.#handle = child;
+    this.#launchedKey = launchFingerprint(pythonBin, cwd, spawnEnv);
+    this.#guardEnvKey = guardEnv === undefined ? undefined : envFingerprint(guardEnv);
 
     const { stdin, stdout } = child;
     if (stdin === undefined || stdout === undefined) {
@@ -604,7 +666,7 @@ export class SidecarClient {
         this.#teardown(`sidecar exited: ${String(error)}`, "SIDECAR_CRASHED", child),
     );
 
-    const ready = await this.#waitForReady(this.#options.handshakeTimeoutMs);
+    const ready = await this.#waitForReady(readLiveNumber(this.#options.handshakeTimeoutMs));
     // ready 的 Promise 兑现不会暂停同一 chunk 的后续帧；坏帧可能已经拆掉这一代，
     // 或 dispose 已经把它标记为停止。只有仍存活且仍是当前句柄的世代可以安装能力。
     if (!this.#isLiveGeneration(child)) {
@@ -658,6 +720,157 @@ export class SidecarClient {
     }
   }
 
+  /** 按当前读取器算启动键：解释器、工作目录与启动期环境变量。 */
+  #launchKeyNow(): string {
+    const env = this.#options.env === undefined ? {} : readLiveEnv(this.#options.env);
+    return launchFingerprint(
+      readLiveString(this.#options.pythonBin),
+      readLiveString(this.#options.cwd),
+      env,
+    );
+  }
+
+  /**
+   * 启动参数（解释器 / 工作目录 / 启动期环境变量）变了就把旧进程优雅收掉，下一拍按新参数拉起。
+   *
+   * 只在上一代已经完成握手后动手：握手途中的那一代交给 `ensureStarted` 自己收尾，
+   * 硬拆会把并发启动方一起打断；握手结束后 `call` 会再比对一次启动键并换代。
+   */
+  async #ensureLaunchCurrent(): Promise<void> {
+    const pending = this.#relaunching;
+    if (pending !== undefined) {
+      await pending;
+      return;
+    }
+    const child = this.#handle;
+    /* v8 ignore next 3 -- call 的 while 在 ensureStarted 返回后同步调用这里，#handle 已装、#starting 已清 */
+    if (child === undefined || this.#starting !== undefined) {
+      return;
+    }
+    const relaunching = this.#beginRelaunch(child);
+    this.#relaunching = relaunching;
+    await relaunching;
+  }
+
+  /**
+   * 执行一次换代回收，并在落定后放行下一次换代。
+   *
+   * @param child - 要回收的那一代进程句柄
+   */
+  async #beginRelaunch(child: SubprocessHandle): Promise<void> {
+    try {
+      await this.#retireCurrent(child, "sidecar launch options changed");
+    } finally {
+      this.#relaunching = undefined;
+    }
+  }
+
+  /**
+   * 优雅回收当前进程：先发 shutdown 帧让 bridge 关掉浏览器会话，宽限期内没退再强杀。
+   *
+   * @param child - 要回收的那一代进程句柄
+   * @param reason - 写进在途请求错误消息的原因
+   */
+  async #retireCurrent(child: SubprocessHandle, reason: string): Promise<void> {
+    const graceMs = readLiveNumber(this.#options.graceMs);
+    try {
+      if (child.stdin !== undefined && !child.stdin.destroyed) {
+        child.stdin.write(
+          `${encodeFrame({
+            id: DISPOSE_FRAME_ID,
+            method: "shutdown",
+            params: { graceMs },
+          })}\n`,
+        );
+      }
+    } catch {
+      // gates-allow: 旧进程管道已经断了，直接落到下面的宽限等待与强杀。
+    }
+    // oxlint-disable-next-line promise/prefer-await-to-then promise/prefer-catch -- 成功与拒绝两臂都只表示进程已经退出，统一收成布尔
+    const exited = child.done.then(
+      () => true,
+      () => true,
+    );
+    this.#clearState(new SidecarError("SIDECAR_CLOSED", reason));
+    let timer: NodeJS.Timeout | undefined;
+    // 宽限期等的是 setTimeout：只能先把 resolve 拿到手。
+    // oxlint-disable-next-line promise/avoid-new
+    const grace = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => {
+        resolve(false);
+      }, graceMs);
+    });
+    const finished = await Promise.race([exited, grace]);
+    clearTimeout(timer);
+    if (finished) {
+      return;
+    }
+    try {
+      child.terminate();
+      await child.waitForExit();
+    } catch (error) {
+      // gates-allow: 旧代已经不在服务任何请求，强杀失败只记日志。
+      this.#log(`[sidecar] retire terminate failed: ${String(error)}`);
+    }
+  }
+
+  /**
+   * 把当前守卫配置热同步给运行中的 Python 进程。
+   *
+   * 只有 `guardEnv` 读取器存在时才做；同一拍并发调用共用一次同步，配置在同步途中又变了
+   * 就再循环一轮，直到进程内的值与最新设置一致。
+   *
+   * @param options - 本次调用的取消信号
+   */
+  async #syncGuardEnv(options: CallOptions): Promise<void> {
+    const reader = this.#options.guardEnv;
+    if (reader === undefined) {
+      return;
+    }
+    for (;;) {
+      const env = reader();
+      const wanted = envFingerprint(env);
+      if (wanted === this.#guardEnvKey) {
+        return;
+      }
+      let syncing = this.#guardSyncing;
+      if (syncing === undefined) {
+        syncing = this.#beginGuardSync(options, env, wanted);
+        this.#guardSyncing = syncing;
+      }
+      // 每轮必须等上一次同步落定再按最新设置决定是否重发，不能并发。
+      // oxlint-disable-next-line eslint/no-await-in-loop
+      await syncing;
+    }
+  }
+
+  /**
+   * 发一次 guard.configure 并记录已同步的配置指纹。
+   *
+   * @param options - 本次调用的取消信号
+   * @param env - 要下发的守卫环境变量
+   * @param wanted - 这份环境变量的指纹
+   */
+  async #beginGuardSync(
+    options: CallOptions,
+    env: Readonly<Record<string, string>>,
+    wanted: string,
+  ): Promise<void> {
+    try {
+      await this.#request(
+        "guard.configure",
+        { env },
+        {
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
+          timeoutMs: readLiveNumber(this.#options.requestTimeoutMs),
+        },
+      );
+      this.#guardEnvKey = wanted;
+    } finally {
+      this.#guardSyncing = undefined;
+    }
+  }
+
   /**
    * 发一个请求并等响应。
    *
@@ -676,6 +889,27 @@ export class SidecarClient {
     const gate = this.#options.urlGate;
     const outgoing = gate === undefined ? params : await gateRequestUrls(params, gate, method);
     await this.ensureStarted(options.signal);
+    // 握手途中启动参数可能变化：ensureStarted 交回的可能是旧参代，先换代再发本次请求。
+    while (this.#launchKeyNow() !== this.#launchedKey) {
+      // 换代必须串行：先回收旧代，再拉起新一代，才能再比对启动键。
+      // oxlint-disable-next-line eslint/no-await-in-loop
+      await this.#ensureLaunchCurrent();
+      // oxlint-disable-next-line eslint/no-await-in-loop
+      await this.ensureStarted(options.signal);
+    }
+    await this.#syncGuardEnv(options);
+    return this.#request(method, outgoing, options);
+  }
+
+  /**
+   * 在当前已就绪的进程上发一帧并等配对响应（不做准入、启动与配置同步）。
+   *
+   * @param method - 方法名
+   * @param params - 参数对象
+   * @param options - 超时与取消
+   * @returns 响应 result 原值
+   */
+  async #request(method: string, params: object, options: CallOptions): Promise<unknown> {
     const stdin = this.#handle?.stdin;
     // ensureStarted 成功即意味着 spawn 时拿到了管道（缺管道它自己就抛了），
     // 所以这里只是类型收窄用的兜底，运行期到不了。
@@ -687,11 +921,13 @@ export class SidecarClient {
     const id = `h${this.#nextId}`;
     // `??` 会把 null 也替换掉，于是「本次不设超时」变成用默认值 —— 必须判 undefined。
     const timeoutMs =
-      options.timeoutMs === undefined ? this.#options.requestTimeoutMs : options.timeoutMs;
+      options.timeoutMs === undefined
+        ? readLiveNumber(this.#options.requestTimeoutMs)
+        : options.timeoutMs;
     // 先编码再落表：encodeFrame 对不可序列化的 params（循环引用、BigInt 之类）会抛
     // FrameError。若先登记了 pending 条目，那个条目就没有任何人会回收 —— 只能等各自
     // 的超时，而 timeoutMs 为 null 的爬虫请求会永久留在 #pending 里。
-    const frame = `${encodeFrame({ id, method, params: outgoing })}\n`;
+    const frame = `${encodeFrame({ id, method, params })}\n`;
     const cancelFrame = `${encodeFrame({
       id: `cancel:${id}`,
       method: "cancel",
@@ -785,6 +1021,7 @@ export class SidecarClient {
       return;
     }
     this.#stopped = true;
+    const graceMs = readLiveNumber(this.#options.graceMs);
     const child = this.#handle;
     if (child?.stdin !== undefined) {
       try {
@@ -792,7 +1029,7 @@ export class SidecarClient {
           `${encodeFrame({
             id: DISPOSE_FRAME_ID,
             method: "shutdown",
-            params: { graceMs: this.#options.graceMs },
+            params: { graceMs },
           })}\n`,
         );
       } catch {
@@ -812,7 +1049,7 @@ export class SidecarClient {
       const grace = new Promise<boolean>((resolve) => {
         timer = setTimeout(() => {
           resolve(false);
-        }, this.#options.graceMs);
+        }, graceMs);
       });
       const finished = await Promise.race([exited, grace]);
       clearTimeout(timer);

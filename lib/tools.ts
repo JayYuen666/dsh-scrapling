@@ -1438,7 +1438,7 @@ export function createLinksTool(deps: ToolDeps): ToolDefinition {
           ...(typeof args.keepFragment === "boolean" ? { keepFragment: args.keepFragment } : {}),
           ...(args.denyExtensions === undefined ? {} : { denyExtensions: args.denyExtensions }),
           limit: args.limit ?? 200,
-          maxContentChars: args.maxContentChars ?? settings.maxOutputBytes,
+          maxContentChars: callNumber(args.maxContentChars, settings.maxOutputBytes),
           findNext: args.findNext !== false,
           ...(args.process === undefined ? {} : { process: args.process }),
         },
@@ -1808,6 +1808,7 @@ interface BrowserToolOptions {
 function createBrowserTool(deps: ToolDeps, options: BrowserToolOptions): ToolDefinition {
   const { sidecar, settings } = deps;
   const messages = messagesOf(deps);
+  const requestParams = browserRequestParamTable(messages);
   return defineTool({
     name: options.name,
     host: HOST_INDEPENDENT,
@@ -1815,7 +1816,7 @@ function createBrowserTool(deps: ToolDeps, options: BrowserToolOptions): ToolDef
     parameters: {
       ...browserParamsText(messages),
       ...browserIdentityParams(messages),
-      ...browserRequestParamTable(messages),
+      ...requestParams,
       ...options.extraParameters,
     },
     output: {
@@ -2083,6 +2084,7 @@ interface SessionOpenResult {
 export function createSessionOpenTool(deps: ToolDeps): ToolDefinition {
   const { sidecar, settings } = deps;
   const messages = messagesOf(deps);
+  const requestParams = browserRequestParamTable(messages);
   // 浏览器不可用时只留 static；remote 还要端点和上游能力同时就绪。
   const sessionTypes = sessionTypesOf(sidecar.capabilities, settings.browserCdpUrl);
   return defineTool({
@@ -2125,13 +2127,13 @@ export function createSessionOpenTool(deps: ToolDeps): ToolDefinition {
         type: "boolean",
         description: messages.sessionOpenRecordNetworkDescription,
       },
-      cookies: browserRequestParamTable(messages).cookies,
-      disableResources: browserRequestParamTable(messages).disableResources,
-      loadDom: browserRequestParamTable(messages).loadDom,
-      blockedDomains: browserRequestParamTable(messages).blockedDomains,
-      googleSearch: browserRequestParamTable(messages).googleSearch,
-      retries: browserRequestParamTable(messages).retries,
-      retryDelay: browserRequestParamTable(messages).retryDelay,
+      cookies: requestParams.cookies,
+      disableResources: requestParams.disableResources,
+      loadDom: requestParams.loadDom,
+      blockedDomains: requestParams.blockedDomains,
+      googleSearch: requestParams.googleSearch,
+      retries: requestParams.retries,
+      retryDelay: requestParams.retryDelay,
       maxPages: { type: "integer", description: messages.sessionOpenMaxPagesDescription },
       sessionId: { type: "string", description: messages.sessionOpenSessionIdDescription },
     },
@@ -2215,6 +2217,7 @@ export function createSessionOpenTool(deps: ToolDeps): ToolDefinition {
 export function createSessionFetchTool(deps: ToolDeps): ToolDefinition {
   const { sidecar, settings } = deps;
   const messages = messagesOf(deps);
+  const requestParams = browserRequestParamTable(messages);
   const writeBody = writeBodyParamTable(messages);
   return defineTool({
     name: "scrapling_session_fetch",
@@ -2237,17 +2240,17 @@ export function createSessionFetchTool(deps: ToolDeps): ToolDefinition {
         type: "integer",
         description: messages.sessionFetchRetriesDescription,
       },
-      waitSelectorState: browserRequestParamTable(messages).waitSelectorState,
-      disableResources: browserRequestParamTable(messages).disableResources,
-      loadDom: browserRequestParamTable(messages).loadDom,
-      blockedDomains: browserRequestParamTable(messages).blockedDomains,
-      googleSearch: browserRequestParamTable(messages).googleSearch,
-      includeMetadata: browserRequestParamTable(messages).includeMetadata,
+      waitSelectorState: requestParams.waitSelectorState,
+      disableResources: requestParams.disableResources,
+      loadDom: requestParams.loadDom,
+      blockedDomains: requestParams.blockedDomains,
+      googleSearch: requestParams.googleSearch,
+      includeMetadata: requestParams.includeMetadata,
       params: staticRequestParamTable(messages).params,
       // form/json 与一次性抓取同档的写意图：部署没开放写方法时参数表里没有它们，
       // 帧上也不发（Python 侧另有同样的写方法门禁）。
       ...(settings.allowWriteMethods ? { form: writeBody.form, json: writeBody.json } : {}),
-      cookies: browserRequestParamTable(messages).cookies,
+      cookies: requestParams.cookies,
       timeoutSeconds: {
         type: "integer",
         description: messages.sessionFetchTimeoutSecondsDescription,

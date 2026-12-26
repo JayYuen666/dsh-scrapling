@@ -8,6 +8,7 @@
 //
 // 判据一律写成「改引用背后的值 → 再读一次」，读的是**同一个对象**（生产里 builder 只拿
 // 一次，第二次读到新值才说明它是活视图）。只断言「装配时值对」的写法对这类缺陷完全不敏感。
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ToolDefinition } from "@deepseek-ai/dsh-tools";
 import { liveView } from "../lib/live-view.ts";
@@ -114,11 +115,12 @@ function configOf(refs: {
   mainContentOnly: ReturnType<typeof ref<boolean>>;
   fetchTimeoutMs: ReturnType<typeof ref<number>>;
   fetchMaxOutputChars: ReturnType<typeof ref<number>>;
+  dataDir?: ReturnType<typeof ref<string>>;
 }): Config {
   // type-escape: 夹具只给配置里被测的那几个 volatile 键，Config 的其余成员与这几条判据无关
   return {
     ...refs,
-    dataDir: ref(""),
+    dataDir: refs.dataDir ?? ref(""),
     downloadMaxBytes: 1,
     screenshotMaxBytes: 6 * 1024 * 1024,
     documentMaxBytes: 20 * 1024 * 1024,
@@ -171,6 +173,24 @@ describe("settingsViewOf", () => {
     commit(mainContentOnly, false);
 
     expect([view.extractionType, view.mainContentOnly]).toStrictEqual(["html", false]);
+  });
+
+  it("dataDir 读取器改值后 downloadDir 跟着变", () => {
+    const dataDir = ref("/tmp/data-a");
+    const config = configOf({
+      extractionType: ref("markdown"),
+      mainContentOnly: ref(true),
+      fetchTimeoutMs: ref(120_000),
+      fetchMaxOutputChars: ref(4000),
+      dataDir,
+    });
+    const view = settingsViewOf(config, () => config.dataDir.get(), "scrapling_fetch");
+
+    expect(view.downloadDir).toBe(path.join("/tmp/data-a", "downloads"));
+
+    commit(dataDir, "/tmp/data-b");
+
+    expect(view.downloadDir).toBe(path.join("/tmp/data-b", "downloads"));
   });
 
   it("输出预算按工具名分别算，且改引用后立即生效", () => {

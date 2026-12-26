@@ -8,7 +8,8 @@ pypdf 的解析是同步 C/Python 混合路径：单个畸形文件可以让 ``e
 对外契约：``pagesRead`` 是真正抽取过的页数（页数上限或输出预算先到时会小于
 ``pageCount``），``truncated`` 为真表示还有页或正文没放进 ``content``；输出按 UTF-8
 字节封顶。只有空用户密码的加密 PDF 会自动 ``decrypt("")``；需要密码的仍报
-``PDF_ENCRYPTED``。下载与解析共用调用方给的 ``timeoutSeconds``。
+``PDF_ENCRYPTED``；解析失败或输入不是 PDF 报 ``PDF_INVALID``。下载与解析共用调用方给的
+``timeoutSeconds``。
 """
 
 from __future__ import annotations
@@ -229,6 +230,16 @@ def _parse_pdf(path: str, max_pages: int, max_output_bytes: int) -> PdfParseResu
                 truncated = True
         content = "".join(parts)
         if not has_text:
+            if truncated:
+                # 只读了前几页（页数上限或输出预算先到）且它们都是空白页时，后面可能还有
+                # 文本；返回截断的成功结果，不能误报整份 PDF 是扫描件。
+                return {
+                    "ok": True,
+                    "content": content,
+                    "pageCount": page_count,
+                    "pagesRead": pages_read,
+                    "truncated": True,
+                }
             return {
                 "ok": False,
                 "code": "PDF_SCANNED",
@@ -246,7 +257,11 @@ def _parse_pdf(path: str, max_pages: int, max_output_bytes: int) -> PdfParseResu
     except MemoryError:
         raise
     except Exception as error:  # noqa: BLE001 —— 子进程边界只回结构化错误
-        return {"ok": False, "code": "FETCH_FAILED", "message": _clean_pdf_error(error, path)}
+        return {
+            "ok": False,
+            "code": "PDF_INVALID",
+            "message": f"not a readable PDF: {_clean_pdf_error(error, path)}",
+        }
 
 
 def _parse_pdf_worker(path: str, max_pages: int, max_output_bytes: int, result_queue: Any) -> None:  # pragma: no cover
@@ -388,9 +403,10 @@ def _parse_pdf_isolated(
             timeout=timeout,
         )
     # spawn 子进程按父进程的 sys.path 重新 import；测试与嵌入场景常把 py/ 从 path
-    # 临时移走，只留下已导入的模块对象。无条件把本模块目录补回去，子进程才找得到
-    # document；重复一项无害，少一项会让子进程在 import 阶段直接失败。
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    # 临时移走，只留下已导入的模块对象。把本模块目录放到最前并去掉旧项，重复调用不会
+    # 无限堆叠 sys.path 条目。
+    module_dir = str(Path(__file__).resolve().parent)
+    sys.path[:] = [module_dir, *(entry for entry in sys.path if entry != module_dir)]
     context = multiprocessing.get_context("spawn")
     result_queue = context.Queue(maxsize=1)
     process = context.Process(
@@ -415,7 +431,9 @@ def _parse_pdf_isolated(
                 pass
             raise_if_cancelled()
             if process.exitcode is not None:
-                # 子进程已退出时给队列最后一拍，避免「结果已 put、进程先退出」的竞态。
+                # 子进程退出前 Queue 的 feeder 线程会把结果刷进管道；先 join 到进程真正
+                # 收尾，再取结果，避免「put 已完成、进程先退出」时 0.2s 等待内拿不到。
+                process.join(timeout=1.0)
                 try:
                     payload = result_queue.get(timeout=0.2)
                 except queue.Empty:

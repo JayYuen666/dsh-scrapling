@@ -709,6 +709,32 @@ describe("runCli", () => {
     expect(ok.lines.join("\n")).toContain("一致");
   });
 
+  it("无斜杠的相对 dataDir 也按当前 cwd 展开，status 与 doctor 都提示歧义", async () => {
+    const relativeEntry = [
+      CLEAN_MCP_ENTRY,
+      "- id: scrapling",
+      '  name: "@jayyuen66/dsh-scrapling"',
+      "  config:",
+      "    dataDir: relative-data",
+      "",
+    ].join("\n");
+    const statusRun = harness();
+    const profile = profileDir(statusRun.dataDir, relativeEntry, PINNED_CLIENT);
+
+    await expect(runCli([SETUP, STATUS, PROFILE, profile], statusRun.deps)).resolves.toBe(0);
+
+    const status = parseStatus(statusRun.lines);
+
+    expect(status.dataDir).toBe(path.resolve("relative-data"));
+    expect(status.profile.note ?? "").toContain("相对路径");
+
+    const doctorRun = harness();
+
+    await runCli([DOCTOR, MODE, MCP, PROFILE, profile], doctorRun.deps);
+
+    expect(doctorRun.lines.join("\n")).toContain("相对路径");
+  });
+
   it("doctor 拿 --port 比条目里的端口；端口写坏退 2", async () => {
     const { deps, lines, dataDir } = harness();
     const profile = profileDir(dataDir, CLEAN_MCP_ENTRY, PINNED_CLIENT);

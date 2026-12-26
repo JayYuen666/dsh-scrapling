@@ -832,9 +832,74 @@ class _SearchResponse:
         return self._payload
 
 
+def _run_searxng_edge_cases(check: Callable[..., None]) -> None:
+    """searxng 结果的 note、truncated 与不可用引擎口径。"""
+    import scrapling.fetchers as fetchers
+    import search
+
+    original_get = fetchers.Fetcher.get
+    try:
+        fetchers.Fetcher.get = lambda *args, **kwargs: _SearchResponse(payload={"results": []})
+        empty_searx = search._searxng({"searxngEndpoint": "https://example.com/searx"}, "q", 1, 0, 1.0)
+        check("searxng 空结果带说明", empty_searx["hits"] == [] and empty_searx.get("note"), repr(empty_searx))
+
+        fetchers.Fetcher.get = lambda *args, **kwargs: _SearchResponse(
+            payload={"results": [{"url": "https://a/", "title": "a", "content": "s"}]}
+        )
+        capped_searx = search._searxng({"searxngEndpoint": "https://example.com/searx"}, "q", 100, 100, 1.0)
+        check(
+            "searxng 页数上限后明说 truncated",
+            capped_searx["hits"] == [] and capped_searx["truncated"] is True,
+            repr(capped_searx),
+        )
+
+        searx_calls = {"count": 0}
+
+        def _searx_one_then_empty(*_args: Any, **_kwargs: Any) -> _SearchResponse:
+            searx_calls["count"] += 1
+            if searx_calls["count"] == 1:
+                return _SearchResponse(payload={"results": [{"url": "https://a/", "title": "a", "content": "s"}]})
+            return _SearchResponse(payload={"results": []})
+
+        fetchers.Fetcher.get = _searx_one_then_empty
+        exhausted_searx = search._searxng({"searxngEndpoint": "https://example.com/searx"}, "q", 1, 2, 1.0)
+        check(
+            "searxng 结果自然到头时说明实际条数且不算截断",
+            exhausted_searx["hits"] == []
+            and exhausted_searx["truncated"] is False
+            and "only 1 results" in str(exhausted_searx.get("note", ""))
+            and "within" not in str(exhausted_searx.get("note", "")),
+            repr(exhausted_searx),
+        )
+        fetchers.Fetcher.get = lambda *args, **kwargs: _SearchResponse(
+            payload={"results": [], "unresponsive_engines": ["google"]}
+        )
+        exhausted_offset = search._searxng({"searxngEndpoint": "https://example.com/searx"}, "q", 1, 2, 1.0)
+        check(
+            "searxng offset 超过总数时不误报不可用引擎",
+            exhausted_offset["hits"] == [] and "unresponsive engines" not in str(exhausted_offset.get("note", "")),
+            repr(exhausted_offset),
+        )
+
+        fetchers.Fetcher.get = lambda *args, **kwargs: _SearchResponse(
+            payload={"results": [], "unresponsive_engines": ["google"]}
+        )
+        unhealthy = search._searxng({"searxngEndpoint": "https://example.com/searx"}, "q", 1, 0, 1.0)
+        check(
+            "searxng 空结果点名不可用引擎",
+            unhealthy["hits"] == [] and "unresponsive engines" in str(unhealthy.get("note", "")),
+            repr(unhealthy),
+        )
+
+    finally:
+        fetchers.Fetcher.get = original_get
+
+
 def run_search_edges(check: Callable[..., None]) -> None:
     """search 的解包、收集器与后端异常翻译。"""
     import search
+
+    _run_searxng_edge_cases(check)
 
     check("search._bing_target 非 a1 token", search._bing_target("https://www.bing.com/ck/a?u=xyz") == "")
     check("search._bing_target 非法 base64", search._bing_target("https://www.bing.com/ck/a?u=a1!!!") == "")
@@ -1011,7 +1076,11 @@ def run_search_edges(check: Callable[..., None]) -> None:
             page_size=2,
             max_pages=1,
         )
-        check("search._walk_pages 页内 skip", pages == [{"url": "https://a/2"}] and not pages_truncated, repr(pages))
+        check(
+            "search._walk_pages 页内 skip 填满窗口标记截断",
+            pages == [{"url": "https://a/2"}] and pages_truncated,
+            repr(pages),
+        )
         pages, pages_truncated = search._walk_pages(
             lambda _page, _count: [],
             offset=0,
@@ -1019,7 +1088,7 @@ def run_search_edges(check: Callable[..., None]) -> None:
             page_size=1,
             max_pages=1,
         )
-        check("search._walk_pages 空页停止", pages == [] and pages_truncated, repr(pages))
+        check("search._walk_pages 空页停止且不报截断", pages == [] and not pages_truncated, repr(pages))
         pages, pages_truncated = search._walk_pages(
             lambda _page, count: [{"url": "https://a/1"}][:count],
             offset=0,
@@ -1027,7 +1096,7 @@ def run_search_edges(check: Callable[..., None]) -> None:
             page_size=1,
             max_pages=1,
         )
-        check("search._walk_pages 命中足够时不再补页", len(pages) == 1 and not pages_truncated, repr(pages))
+        check("search._walk_pages 命中足够时不再补页且窗口可能截断", len(pages) == 1 and pages_truncated, repr(pages))
 
         check("search._duckduckgo_target 畸形 IPv6", search._duckduckgo_target("http://[::1") == "")
         check("search._duckduckgo_target 无 vqd", search._ddg_vqd("<html></html>") == "")
@@ -1066,30 +1135,6 @@ def run_search_edges(check: Callable[..., None]) -> None:
         )
         ignored = search._duckduckgo({}, "q", 1, 0, 1.0)
         check("duckduckgo 丢弃非 http 结果", ignored["hits"] == [] and ignored.get("note"), repr(ignored))
-
-        fetchers.Fetcher.get = lambda *args, **kwargs: _SearchResponse(payload={"results": []})
-        empty_searx = search._searxng({"searxngEndpoint": "https://example.com/searx"}, "q", 1, 0, 1.0)
-        check("searxng 空结果带说明", empty_searx["hits"] == [] and empty_searx.get("note"), repr(empty_searx))
-
-        fetchers.Fetcher.get = lambda *args, **kwargs: _SearchResponse(
-            payload={"results": [{"url": "https://a/", "title": "a", "content": "s"}]}
-        )
-        capped_searx = search._searxng({"searxngEndpoint": "https://example.com/searx"}, "q", 100, 100, 1.0)
-        check(
-            "searxng 页数上限后明说 truncated",
-            capped_searx["hits"] == [] and capped_searx["truncated"] is True,
-            repr(capped_searx),
-        )
-
-        fetchers.Fetcher.get = lambda *args, **kwargs: _SearchResponse(
-            payload={"results": [], "unresponsive_engines": ["google"]}
-        )
-        unhealthy = search._searxng({"searxngEndpoint": "https://example.com/searx"}, "q", 1, 0, 1.0)
-        check(
-            "searxng 空结果点名不可用引擎",
-            unhealthy["hits"] == [] and "unresponsive engines" in str(unhealthy.get("note", "")),
-            repr(unhealthy),
-        )
 
         class _BlockedError(Exception):
             code = "URL_BLOCKED"
@@ -2588,6 +2633,42 @@ def run_adapter_edges(  # noqa: C901 —— 定向分支用例按模块平铺，
         adapters._make_session = saved_make
         adapters._SESSIONS.pop("abandoned", None)
 
+    # 构造失败前占位已被 close_all_sessions 摘走，同名 id 又被另一个会话登记：
+    # 异常清理不能误删新登记的那一份。
+    replacement = {
+        "type": "static",
+        "session": object(),
+        "closer": FakeCloser(),
+        "lock": threading.Lock(),
+    }
+
+    def make_fail_after_close(_kind: str, _args: dict[str, Any]) -> Any:
+        adapters.close_all_sessions()
+        adapters._SESSIONS["open-fail-race"] = replacement
+        raise RuntimeError("boom after close")
+
+    adapters._make_session = make_fail_after_close
+    try:
+        try:
+            adapters.session_open({"sessionType": "static", "sessionId": "open-fail-race"})
+        except Exception as error:  # noqa: BLE001 —— 这里只读 AdapterError 的 code
+            error_code = getattr(error, "code", type(error).__name__)
+            check(
+                "adapters.session_open 构造失败包成 SESSION_OPEN_FAILED",
+                error_code == "SESSION_OPEN_FAILED",
+                error_code,
+            )
+        else:
+            check("adapters.session_open 构造失败抛错", False, "没有抛错")
+        check(
+            "adapters.session_open 异常清理不误删同名新会话",
+            adapters._SESSIONS.get("open-fail-race") is replacement,
+            repr(adapters._SESSIONS.get("open-fail-race")),
+        )
+    finally:
+        adapters._make_session = saved_make
+        adapters._SESSIONS.pop("open-fail-race", None)
+
     # 会话读 / 动作 / 截图的早退分支。
     lock = threading.Lock()
     adapters._SESSIONS["cov-static"] = {"type": "static", "session": object(), "closer": FakeCloser(), "lock": lock}
@@ -2667,6 +2748,7 @@ def run_guard_edges(check: Callable[..., None]) -> None:
             "_ENV_PROXIES",
             "_ENV_BYPASS",
             "_SYSTEM_PROXIES",
+            "_SYSTEM_BYPASS",
             "_PAC_NOTICE",
         )
     }
@@ -2691,25 +2773,26 @@ def run_guard_edges(check: Callable[..., None]) -> None:
         saved_readonly = guard._run_readonly
         guard._run_readonly = lambda _argv: "[proxy]\nHTTPEnable : 1\n"
         try:
-            check(
-                "guard._macos_system_proxies 解析",
-                guard._macos_system_proxies() == {"http": "1"} or isinstance(guard._macos_system_proxies(), dict),
-            )
+            mac_table, mac_bypass = guard._macos_system_proxies()
+            check("guard._macos_system_proxies 解析", isinstance(mac_table, dict) and mac_bypass == ())
         finally:
             guard._run_readonly = saved_readonly
 
         saved_macos = guard._macos_system_proxies
         saved_windows = guard._windows_system_proxies
         saved_platform = _sys.platform
-        guard._macos_system_proxies = lambda: {"http": "1"}
-        guard._windows_system_proxies = lambda: ({"http": "2"}, "")
+        guard._macos_system_proxies = lambda: ({"http": "1"}, ("<local>",))
+        guard._windows_system_proxies = lambda: ({"http": "2"}, "", ())
         try:
             _sys.platform = "darwin"
-            check("guard._read_system_proxies macOS 分派", guard._read_system_proxies() == ({"http": "1"}, ""))
+            check(
+                "guard._read_system_proxies macOS 分派",
+                guard._read_system_proxies() == ({"http": "1"}, "", ("<local>",)),
+            )
             _sys.platform = "win32"
-            check("guard._read_system_proxies Windows 分派", guard._read_system_proxies() == ({"http": "2"}, ""))
+            check("guard._read_system_proxies Windows 分派", guard._read_system_proxies() == ({"http": "2"}, "", ()))
             _sys.platform = "linux"
-            check("guard._read_system_proxies 其余平台", guard._read_system_proxies() == ({}, ""))
+            check("guard._read_system_proxies 其余平台", guard._read_system_proxies() == ({}, "", ()))
         finally:
             _sys.platform = saved_platform
             guard._macos_system_proxies = saved_macos
@@ -2741,7 +2824,11 @@ def run_guard_edges(check: Callable[..., None]) -> None:
         saved_env = {name: os.environ.get(name) for name in env_names}
         saved_system = guard._read_system_proxies
         saved_snapshot_env = guard._snapshot_env_proxies
-        guard._read_system_proxies = lambda: ({"http": "http://system:1"}, "http://pac.test/proxy.pac")
+        guard._read_system_proxies = lambda: (
+            {"http": "http://system:1"},
+            "http://pac.test/proxy.pac",
+            ("<local>", "172.16.*"),
+        )
         guard._snapshot_env_proxies = lambda: ({}, ())
         guard.split_proxy = lambda _url: None
         os.environ.update(
@@ -2754,6 +2841,12 @@ def run_guard_edges(check: Callable[..., None]) -> None:
         try:
             guard.configure_from_env()
             check("guard.configure_from_env 非法合成段被跳过", True)
+            check("guard 绕过清单并入系统代理的绕过项", "<local>" in guard._BYPASS_ENTRIES, repr(guard._BYPASS_ENTRIES))
+            os.environ[guard.PROXY_BYPASS_ENV] = "one.test"
+            guard.configure_from_env()
+            os.environ[guard.PROXY_BYPASS_ENV] = ""
+            guard.configure_from_env()
+            check("guard.configure_from_env 二次调用清掉撤掉的绕过项", "one.test" not in guard._BYPASS_ENTRIES)
         finally:
             guard._read_system_proxies = saved_system
             guard._snapshot_env_proxies = saved_snapshot_env
@@ -2769,20 +2862,68 @@ def run_guard_edges(check: Callable[..., None]) -> None:
         socks = guard.parse_scutil_proxy("SOCKSEnable : 1\n")
         check("guard.parse_scutil_proxy SOCKS 缺端口", socks == {})
 
+        bypass_blob = (
+            "<dictionary> {\n"
+            "  ExceptionsList : <array> {\n"
+            "    0 : *.local\n"
+            "\n"
+            "    1 : 169.254/16\n"
+            '    2 : "quoted.test"\n'
+            "  }\n"
+            "  __SCOPED__ : <dictionary> {\n"
+            "    en0 : <dictionary> {\n"
+            "      ExceptionsList : <array> {\n"
+            "        0 : scoped.test\n"
+            "      }\n"
+            "    }\n"
+            "  }\n"
+            "  ExceptionsList : <array> {\n"
+            "    0 : after.test\n"
+            "  }\n"
+            "}\n"
+        )
+        check(
+            "guard.parse_scutil_bypass 读取全局列表",
+            guard.parse_scutil_bypass(bypass_blob) == ("*.local", "169.254/16", "quoted.test", "after.test"),
+            repr(guard.parse_scutil_bypass(bypass_blob)),
+        )
+        check("guard.parse_scutil_bypass 无列表", guard.parse_scutil_bypass("<dictionary> {\n}\n") == ())
+        check(
+            "guard.parse_scutil_bypass 空条目丢弃",
+            guard.parse_scutil_bypass('ExceptionsList : <array> {\n  0 :   \n  1 : ""\n}') == (),
+        )
+        check(
+            "guard.parse_windows_bypass 分号去重",
+            guard.parse_windows_bypass("localhost; 172.16.* ;localhost;;<local>")
+            == ("localhost", "172.16.*", "<local>"),
+        )
+        check("guard._host_matches <local> 仅无点主机", guard._host_matches("intranet", "<local>"))
+        check("guard._host_matches <local> 排除域名", not guard._host_matches("a.example.com", "<local>"))
+        check("guard._host_matches <local> 排除 IPv6", not guard._host_matches("[::1]", "<local>"))
+        check("guard._host_matches 尾部通配", guard._host_matches("172.16.3.4", "172.16.*"))
+        check("guard._host_matches 前导通配空基名", not guard._host_matches("a.test", "*."))
+        check(
+            "guard._host_matches 前导通配匹配自身与子域",
+            guard._host_matches("corp.test", "*.corp.test") and guard._host_matches("a.corp.test", "*.corp.test"),
+        )
+
         saved_run = guard._run_readonly
         guard._run_readonly = lambda _cmd: (
             "    ProxyEnable    REG_DWORD    0x1\n"
             "    ProxyServer    REG_SZ    http=127.0.0.1:8080;https=127.0.0.1:8081\n"
             "    AutoConfigURL    REG_SZ    http://pac.test/proxy.pac\n"
+            "    ProxyOverride    REG_SZ    localhost;172.16.*;<local>\n"
             "    Ignored    REG_SZ    x\n"
             "not-a-reg-line\n"
         )
         try:
-            table, pac = guard._windows_system_proxies()
+            table, pac, bypass = guard._windows_system_proxies()
             check(
                 "guard._windows_system_proxies 解析",
-                table.get("http") == "http://127.0.0.1:8080" and pac.endswith("proxy.pac"),
-                repr((table, pac)),
+                table.get("http") == "http://127.0.0.1:8080"
+                and pac.endswith("proxy.pac")
+                and bypass == ("localhost", "172.16.*", "<local>"),
+                repr((table, pac, bypass)),
             )
         finally:
             guard._run_readonly = saved_run
@@ -2791,7 +2932,7 @@ def run_guard_edges(check: Callable[..., None]) -> None:
 
         saved_platform = _sys.platform
         saved_win = guard._windows_system_proxies
-        guard._windows_system_proxies = lambda: ({"http": "http://w:1"}, "pac")
+        guard._windows_system_proxies = lambda: ({"http": "http://w:1"}, "pac", ("<local>",))
         try:
             _sys.platform = "win32"
             check("guard._read_system_proxies Windows", guard._read_system_proxies()[0]["http"] == "http://w:1")
@@ -2800,7 +2941,7 @@ def run_guard_edges(check: Callable[..., None]) -> None:
             guard._windows_system_proxies = saved_win
         _sys.platform = "linux"
         try:
-            check("guard._read_system_proxies Linux", guard._read_system_proxies() == ({}, ""))
+            check("guard._read_system_proxies Linux", guard._read_system_proxies() == ({}, "", ()))
         finally:
             _sys.platform = saved_platform
 
@@ -2910,6 +3051,74 @@ def run_guard_edges(check: Callable[..., None]) -> None:
             check("guard.install 无 fallback 时 continue_", route.continued is True and route.aborted is False)
         finally:
             guard.url_allowed = saved_allowed
+
+        import adapters
+
+        saved_runtime_env = {name: os.environ.get(name) for name in adapters._RUNTIME_GUARD_ENV_NAMES}
+        try:
+            applied = adapters.guard_configure(
+                {
+                    "env": {
+                        guard.ALLOWED_HOSTS_ENV: "Hot.Test",
+                        guard.ALLOW_WRITE_METHODS_ENV: "1",
+                        guard.ALLOW_BROWSER_ACTIONS_ENV: "",
+                        guard.ALLOW_FILE_DOWNLOADS_ENV: "",
+                        guard.NAT64_PREFIXES_ENV: "",
+                        guard.SYNTHETIC_RANGES_ENV: "",
+                        guard.PROXY_ENV: "",
+                        guard.PROXY_LIST_ENV: "",
+                        guard.PROXY_ROTATION_STRATEGY_ENV: "",
+                        guard.PROXY_BYPASS_ENV: "",
+                    }
+                }
+            )
+            check(
+                "guard.configure RPC 热更新放行名单与开关",
+                applied["applied"] is True
+                and "hot.test" in guard.ALLOWED_HOSTS
+                and guard.ALLOW_WRITE_METHODS is True
+                and isinstance(applied.get("proxy"), dict),
+                repr(applied),
+            )
+            cleared = adapters.guard_configure(
+                {
+                    "env": {
+                        guard.ALLOWED_HOSTS_ENV: "",
+                        guard.ALLOW_WRITE_METHODS_ENV: "",
+                        guard.ALLOW_BROWSER_ACTIONS_ENV: "",
+                        guard.ALLOW_FILE_DOWNLOADS_ENV: "",
+                        guard.NAT64_PREFIXES_ENV: "",
+                        guard.SYNTHETIC_RANGES_ENV: "",
+                        guard.PROXY_ENV: "",
+                        guard.PROXY_LIST_ENV: "",
+                        guard.PROXY_ROTATION_STRATEGY_ENV: "",
+                        guard.PROXY_BYPASS_ENV: "",
+                    }
+                }
+            )
+            check(
+                "guard.configure RPC 撤掉设置后立即收紧",
+                cleared["applied"] is True and len(guard.ALLOWED_HOSTS) == 0 and guard.ALLOW_WRITE_METHODS is False,
+                repr(cleared),
+            )
+            for name, bad in (
+                ("env 不是对象", {"env": []}),
+                ("未知键", {"env": {"DSH_SCRAPLING_NOT_A_KEY": "1"}}),
+                ("值不是字符串", {"env": {guard.PROXY_ENV: 1}}),
+            ):
+                try:
+                    adapters.guard_configure(bad)
+                except adapters.AdapterError as error:
+                    check(f"guard.configure RPC 拒绝非法载荷：{name}", error.code == "BAD_ARGS", str(error))
+                else:
+                    check(f"guard.configure RPC 拒绝非法载荷：{name}", False, "没有抛错")
+        finally:
+            for name, value in saved_runtime_env.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+            guard.configure_from_env()
     finally:
         for name, value in old.items():
             setattr(guard, name, value)
@@ -3080,6 +3289,8 @@ def run_bridge_edges(check: Callable[..., None]) -> None:
     )
     small = bridge._shutdown_budget(0.2)
     check("bridge._shutdown_budget 小宽限仍有界", abs(sum(small) - 0.05) < 1e-9, repr(small))
+    tiny = bridge._shutdown_budget(0.05)
+    check("bridge._shutdown_budget 极小宽限不超总预算", tiny == (0.0, 0.0, 0.0), repr(tiny))
     check("bridge._shutdown_budget 宽限封顶", bridge._shutdown_budget(10_000)[2] < 600.0, "")
 
     # 三段各自 try/except：中间一段抛错时，前后两段都还要跑；三段都走完才置幂等位。

@@ -158,3 +158,57 @@ describe("两语都保住了必须原样出现的协议记号与字面量", () =
     }
   });
 });
+
+describe("工具契约自描述", () => {
+  it("session_act 的 actions 描述在两种语言里都列出全部动作与字段名", () => {
+    const tokens = [
+      "type",
+      "target",
+      "click",
+      "move",
+      "wheel",
+      "textbox",
+      "checkbox",
+      "radio",
+      "combobox",
+      "press_key",
+      "dialog",
+      "wait_time",
+      "wait_element",
+      "wait_load",
+      "drag",
+      "fromX",
+      "toY",
+      "deltaX",
+      "ms",
+      "accept",
+      "state",
+      "value",
+      "key",
+    ];
+    for (const text of [ZH["sessionActActionsDescription"], EN["sessionActActionsDescription"]]) {
+      for (const token of tokens) {
+        expect(text, `actions 描述缺少 ${token}`).toContain(token);
+      }
+    }
+  });
+
+  it("retries 描述在两种语言里都说明 0 表示不重试", () => {
+    for (const text of [
+      ZH["fetchRetriesDescription"],
+      EN["fetchRetriesDescription"],
+      ZH["sessionFetchRetriesDescription"],
+      EN["sessionFetchRetriesDescription"],
+      ZH["browserRequestRetriesDescription"],
+      EN["browserRequestRetriesDescription"],
+    ]) {
+      expect(text).toContain("0");
+    }
+  });
+
+  it("read_document 描述在两种语言里都说明 PDF_INVALID", () => {
+    for (const text of [ZH["documentToolDescription"], EN["documentToolDescription"]]) {
+      expect(text).toContain("PDF_INVALID");
+    }
+  });
+});

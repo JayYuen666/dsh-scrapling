@@ -6,6 +6,34 @@
 标准六类之外的小节（本仓的 `Boundaries` 收各版本的验证范围与能力边界，即哪些平台/档位真跑过、
 哪些只到本地夹具为止）。
 
+## 0.3.3
+
+### 审查修复：volatile 设置热更新、守卫与生命周期收口
+
+#### Changed
+
+- **宿主线前移到 `0.4.0-alpha.2`，修复干净目录 npm 安装的 peer 解析冲突。** `engines.dsh`、dsh 家族 peer 与精确 devDependencies 统一到 `0.4.0-alpha.2`，`@deepseek-ai/cordis` 4.2.2-alpha.4、`@deepseek-ai/schemastery` 3.20.2-alpha.4；MCP 客户端默认钉版改为 `0.4.0-alpha.2`，`0.4.0-alpha.1` 与 `0.3.0-rc.5` / `0.3.0-rc.4` / `0.3.0-rc.2` / `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1` 留在显式放行名单。`^0.4.0-alpha.1` 同时覆盖 alpha.1 与 alpha.2，npm 在干净目录会把 `dsh-auxiliary-model` 落到 `latest=0.4.0-alpha.1`、把 `dsh-tools` 落到 `0.4.0-alpha.2`，两条 peer 链分别锁死 `dsh-llm` 的 alpha.1 与 alpha.2，触发 `ERESOLVE`；前移到 alpha.2 宿主线与根 catalog/overrides、七仓锁文件及两份 README、`THIRD_PARTY_NOTICES.md` 同步后解析恢复单线。
+- **volatile 设置按当前值生效。** 设置卡修改 `pythonBin`、`dataDir`、`allowedHosts`、`nat64Prefixes`、`syntheticDnsRanges`、`proxyList`、`proxyUrl`、`proxyBypass` 等字段后不再停留在装配期快照：Host 侧 URL 闸门按当前策略参数重建；`runtimeRemote` 的 `status` 与装包路径、设置视图的 `downloadDir` 每次现读；sidecar 的启动参数（解释器、工作目录、环境变量）变化时优雅回收旧代并按新参数拉起；守卫环境变量变化时经新增 `guard.configure` RPC 热同步到运行中的 Python 进程。
+- **守卫配置支持热更新。** `guard.configure` / `guard.configure_from_env` 可在进程运行期重复调用；新增 `guard.configure` RPC 只接受已知的 10 个 `DSH_SCRAPLING_*` 键且值必须为字符串，环境写入、重算与集中写回在同一把可重入锁内完成；重建轮换代理缓存时同步清空策略与浏览器轮换缓存。macOS `scutil --proxy` 的全局 `ExceptionsList` 与 Windows `ProxyOverride` 并入系统绕过清单，`<local>`、`*.example.com` 与含 `*` 的通配符按主机名匹配；仅在确实启用系统代理时并入系统绕过项。sidecar 拉起新进程时把守卫环境变量并入初始环境，改值只走热同步而不触发换代；启动期环境变量变化则计入启动键并触发优雅换代。
+- **爬虫增量轮询改为分步循环。** `drainCrawl` 拆出单拍 `drainStep`，保留 `more` 立即续取与 `wait` 轮询间隔语义，长爬取不再累积递归调用栈。
+
+#### Fixed
+
+- **会话关闭异常隔离。** `_close_entry` 在浏览器属主线程已停止时仍释放本地句柄并收尾 worker；`close_all_sessions` 逐条隔离单条会话关闭失败，不再让一条坏会话中断其余会话关闭。
+- **参数校验顺序与上限。** 浏览器参数与 `session.act` 的 `timeout` 统一按上限 `MAX_TIMEOUT_MS` 校验；`download` 在创建目录前完成超时与 `useBrowser` + `cookies` 冲突校验。
+- **搜索 `truncated` 与分页语义。** 六条后端统一按宿主契约标记 `truncated`：仅当结果被窗口或后端上限截断、可能还有更多未返回时为真；短页或空页说明结果已取尽，不再把「少于请求量」误报成截断。Brave 分页固定按 20 条页大小请求，修复 offset 达到一页后配合较小 `maxResults` 时页边界错位；Tavily 窗口越过 20 条上限时带说明；SearXNG 区分自然到头、结果不足 offset 与页数上限，空结果说明不再把 offset 超界误报为引擎不可用。
+- **JSON 与文档边界。** JSON 抽取递归剥掉字符串值里的裸 `data:image/...`（含嵌套数组/对象），代码围栏内文本原样保留；`_parse_pdf` 在只读前几页空白且已截断时返回带 `truncated` 的成功结果，不再误报整份为扫描件。`scrapling_read_document` 对非 PDF 或损坏文件返回独立错误码 `PDF_INVALID`，不再归入 `FETCH_FAILED`；仅有子进程包装失败保留 `FETCH_FAILED`。
+- **工具契约自描述与 `retries=0`。** `scrapling_session_act` 的 `actions` 描述列出全部动作类型与字段（明确选择器字段是 `target`）及 `wait_time` / `wait_element` / `wait_load` / `dialog` 的边界与默认值；`retries` 在静态路径接受 `0` 表示只请求一次不重试并原样交上游，浏览器会话路径把 `0` 映射到上游 `RetriesCount` 的最小值 `1`，两份 fetch/session/browser 描述同步。
+- **会话与爬虫竞态收口。** `session_open` 构造失败清理占位前核对仍是原占位，不误删同名新会话；`_SessionWorker` 的关闭检查/入队与停止/投哨兵分别串行化，任务不会再落到哨兵之后；会话状态临时/备份文件清理失败不再覆盖真实结果；固定代理会话运行中热切轮换时用空 `proxies` 覆盖会话默认代理，避免上游 `proxy_rotator` 冲突。
+- **关机与清理预算。** `bridge._shutdown_budget` 把余量夹在总宽限内，极小宽限下不再硬抬出超出约定的预算；`media` 取消或异常路径删除临时文件失败不再掩盖原始错误。
+- **文档内嵌子进程收尾。** `document` 的 `sys.path` 去重不堆叠；子进程退出检测先 `join` 再取结果队列，避免结果已写入而子进程先退出的竞态。
+- **搜索中继与 CLI 诊断。** `search` 的偏移与条数统计、`links` 的 `maxContentChars`、`session_open` / `session_fetch` 的参数复用、`profileRoute` 的当前模型单次读取均按当前调用或设置计算；`scrapling_links` 的截断提示同时提到 `limit` 与 `maxContentChars`；`doctor` 与 `--status` 按宿主同口径展开 profile 里的 `dataDir`（包括无斜杠的相对目录名）并提示相对路径歧义。
+- **端到端脚本收尾。** `eol-gate` 判不出是否被当脚本调起时按“是”处理并输出说明，不再静默跳过检查。
+
+#### Boundaries
+
+- 验证范围：`typecheck`、`lint`、`fmt:check`、`vitest` 全量与 `check:py`（含 Python 覆盖率 100% 地板）在本机通过；真实宿主 profile 中的设置卡保存与进程换代、20 个工具的沙箱 harness 验证与 Web UI 设置卡保存流程已在 `0.3.3` 上通过，`ctx.web.fetch` / `ctx.web.search` 的 scrapling provider 接管也已验证。
+
 ## 0.3.2
 
 ### dsh 0.4.0-alpha.1 宿主线适配与 Scrapling 0.5.4 运行时修复

@@ -129,7 +129,8 @@ def _discard_committed_on_cancel(target: Path) -> None:
     try:
         raise_if_cancelled()
     except RequestCancelled:
-        target.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            target.unlink(missing_ok=True)
         raise
 
 
@@ -304,15 +305,14 @@ def download(args: dict[str, Any]) -> dict[str, Any]:
     # 目录只在真正要落盘时才创建。
     headers = _header_map(args.get("headers"), "headers")
     cookies = _cookie_map(args.get("cookies"), "cookies")
-    directory = _download_dir(args)
-    directory.mkdir(parents=True, exist_ok=True)
-
     timeout = args.get("timeoutSeconds", 120.0)
     if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
         raise _error("BAD_ARGS", "timeoutSeconds must be a positive number")
+    if args.get("useBrowser") is True and cookies is not None:
+        raise _error("BAD_ARGS", "cookies need a session; use useBrowser:false for a one-off download")
+    directory = _download_dir(args)
+    directory.mkdir(parents=True, exist_ok=True)
     if args.get("useBrowser") is True:
-        if cookies is not None:
-            raise _error("BAD_ARGS", "cookies need a session; use useBrowser:false for a one-off download")
         return _download_via_browser(url, name=name, directory=directory, limit=limit, timeout=timeout, headers=headers)
     impersonate = args.get("impersonate")
     return _download_via_stream(
@@ -485,9 +485,11 @@ def _download_via_stream(  # noqa: C901 —— 逐跳重定向/取消/错误映�
                     target = _commit_temp(directory, name, temporary)
                     _discard_committed_on_cancel(target)
                 except BaseException as error:
-                    temporary.unlink(missing_ok=True)
+                    with contextlib.suppress(OSError):
+                        temporary.unlink(missing_ok=True)
                     if target is not None:
-                        target.unlink(missing_ok=True)
+                        with contextlib.suppress(OSError):
+                            target.unlink(missing_ok=True)
                     if token is not None and token.cancelled:
                         raise RequestCancelled("request was cancelled") from error
                     if not isinstance(error, Exception):
@@ -532,7 +534,8 @@ def _commit_bytes(directory: Path, name: str, body: bytes) -> Path:
         temporary.write_bytes(body)
         return _commit_temp(directory, name, temporary)
     except BaseException:
-        temporary.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
         raise
 
 

@@ -19,6 +19,7 @@ Scrapling 自己**没有任何** SSRF 防护：Playwright 原生跟随重定向�
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import inspect
 import ipaddress
 import secrets
@@ -26,7 +27,7 @@ import socket as socket  # 显式重导出：测试要注入 guard.socket.getadd
 import threading
 import time
 import weakref
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -134,8 +135,13 @@ _SYSTEM_PROXIES: dict[str, str] = {}
 # 「明明开了系统代理却不走」的静默行为。
 _PAC_NOTICE = ""
 
-# 设置与环境的绕过清单合并后的结果，同样只在启动时算一次。
+# 设置与环境的绕过清单合并后的结果，在每次 configure_from_env 时重算（设置卡改动经
+# guard.configure RPC 热更新，无需重启 sidecar）。
 _BYPASS_ENTRIES: tuple[str, ...] = ()
+
+# 系统代理配置里附带的绕过项（macOS ExceptionsList / Windows ProxyOverride），同样
+# 随 configure_from_env 重算。
+_SYSTEM_BYPASS: tuple[str, ...] = ()
 
 # Playwright 认识的代理协议。与 Scrapling 的 construct_proxy_dict 取同一份清单。
 # socks5h 是 libcurl 的写法（由代理去解析域名，不在本地泄漏 DNS）；Chromium 的 SOCKS5
@@ -167,6 +173,32 @@ def _normalize_hostname(value: str) -> str:
     return value
 
 
+# 守卫配置锁：configure / configure_from_env / apply_runtime_env 用它把整组模块级开关的
+# 替换串起来，避免多 worker 线程同时改设置时互相覆盖；configure_from_env 先算完再集中写回，
+# 避免把系统代理探测的阻塞窗口暴露成半更新状态。
+_CONFIG_LOCK = threading.RLock()
+
+
+def _log_nat64_prefix_issues(nat64_prefixes: tuple[str, ...]) -> None:
+    """对不可用的额外 NAT64 前缀逐条留日志；表本身由调用方赋值。"""
+    for raw in nat64_prefixes:
+        try:
+            network = ipaddress.ip_network(raw, strict=True)
+        except ValueError:
+            _log(f"ignoring an invalid extra NAT64 prefix {raw!r}")
+            continue
+        if not isinstance(network, ipaddress.IPv6Network) or network.prefixlen not in _NAT64_EMBEDDED_OFFSET:
+            _log(f"ignoring an unsupported extra NAT64 prefix {raw!r} (need /32, /40, /48, /56, /64 or /96)")
+            continue
+        # RFC 8215 的 /48 是本地用途，不是 RFC 6052 的 /48。只有更具体的 /96 才能
+        # 明确其 IPv4 位置；其余长度一律不按 RFC 6052 偏移去猜。
+        if network.overlaps(LOCAL_USE_NAT64) and network.prefixlen != 96:
+            _log(
+                f"ignoring extra NAT64 prefix {raw!r}: {LOCAL_USE_NAT64} is RFC 8215 local-use; "
+                "only an explicit /96 mapping can be classified"
+            )
+
+
 def configure(
     allowed_hosts: frozenset[str] | None = None,
     nat64_prefixes: tuple[str, ...] | None = None,
@@ -176,7 +208,8 @@ def configure(
 ) -> None:
     """按部署配置收紧或放宽放行集合。
 
-    只应由宿主侧在启动时调用一次，参数来自用户显式设置，而不是模型入参。
+    设置卡变更时宿主经 guard.configure RPC 重跑 :func:`configure_from_env`，参数来自
+    用户显式设置，而不是模型入参。
 
     :param allowed_hosts: 额外放行的主机名；None 表示沿用当前值
     :param nat64_prefixes: 额外的 NAT64 前缀（CIDR）；None 表示沿用当前值
@@ -184,135 +217,164 @@ def configure(
     """
     global ALLOWED_HOSTS, EXTRA_NAT64_PREFIXES, ALLOW_WRITE_METHODS  # noqa: PLW0603 —— 模块级策略常量，需整体替换
     global ALLOW_BROWSER_ACTIONS, ALLOW_FILE_DOWNLOADS  # noqa: PLW0603
-    if allowed_hosts is not None:
-        # Host 侧 createUrlPolicy 的 allowHosts 先 trim + lower + 去 IPv6 方括号，再按
-        # URL.hostname 精确比。Python 这边必须同解：写法不同不能让一边放行一边拒绝。
-        ALLOWED_HOSTS = frozenset(_normalize_hostname(item) for item in allowed_hosts if item.strip())
-    if nat64_prefixes is not None:
-        EXTRA_NAT64_PREFIXES = nat64_prefixes
-        for raw in nat64_prefixes:
-            try:
-                network = ipaddress.ip_network(raw, strict=True)
-            except ValueError:
-                _log(f"ignoring an invalid extra NAT64 prefix {raw!r}")
-                continue
-            if not isinstance(network, ipaddress.IPv6Network) or network.prefixlen not in _NAT64_EMBEDDED_OFFSET:
-                _log(f"ignoring an unsupported extra NAT64 prefix {raw!r} (need /40, /48, /56, /64 or /96)")
-                continue
-            # RFC 8215 的 /48 是本地用途，不是 RFC 6052 的 /48。只有更具体的 /96 才能
-            # 明确其 IPv4 位置；其余长度一律不按 RFC 6052 偏移去猜。
-            if network.overlaps(LOCAL_USE_NAT64) and network.prefixlen != 96:
-                _log(
-                    f"ignoring extra NAT64 prefix {raw!r}: {LOCAL_USE_NAT64} is RFC 8215 local-use; "
-                    "only an explicit /96 mapping can be classified"
-                )
-    if allow_write_methods is not None:
-        ALLOW_WRITE_METHODS = allow_write_methods
-    if allow_browser_actions is not None:
-        ALLOW_BROWSER_ACTIONS = allow_browser_actions
-    if allow_file_downloads is not None:
-        ALLOW_FILE_DOWNLOADS = allow_file_downloads
+    with _CONFIG_LOCK:
+        if allowed_hosts is not None:
+            # Host 侧 createUrlPolicy 的 allowHosts 先 trim + lower + 去 IPv6 方括号，再按
+            # URL.hostname 精确比。Python 这边必须同解：写法不同不能让一边放行一边拒绝。
+            ALLOWED_HOSTS = frozenset(_normalize_hostname(item) for item in allowed_hosts if item.strip())
+        if nat64_prefixes is not None:
+            EXTRA_NAT64_PREFIXES = nat64_prefixes
+            _log_nat64_prefix_issues(nat64_prefixes)
+        if allow_write_methods is not None:
+            ALLOW_WRITE_METHODS = allow_write_methods
+        if allow_browser_actions is not None:
+            ALLOW_BROWSER_ACTIONS = allow_browser_actions
+        if allow_file_downloads is not None:
+            ALLOW_FILE_DOWNLOADS = allow_file_downloads
 
 
 def configure_from_env() -> None:
-    """从环境变量读放行主机名、额外 NAT64 前缀、合成段、代理设置与写方法开关，供启动时调用。
+    """从环境变量读放行主机名、额外 NAT64 前缀、合成段、代理设置与写方法开关。
 
-    变量都是逗号分隔；未设置或为空则保持最严。环境里的代理变量与 NO_PROXY 在这里快照成
-    模块级状态（:func:`proxy_for` 每个请求都要读一次，不适合每次现扫环境）。
+    启动时与设置卡变更后的 guard.configure RPC 都会调用，因此每个字段都必须能被
+    空值覆写；环境里的代理变量、系统代理与 NO_PROXY 在这里快照成模块级状态
+    （:func:`proxy_for` 每个请求都要读一次，不适合每次现扫环境）。
+
+    读取、解析与集中写回都在 ``_CONFIG_LOCK`` 内完成（含系统代理探测的阻塞 I/O 与日志）；
+    :func:`apply_runtime_env` 使用同一把可重入锁串行化环境变量更新与重载，避免并发的配置
+    更新互相交错。
     """
     import os
 
-    raw = os.environ.get(ALLOWED_HOSTS_ENV, "")
-    hosts = frozenset(item.strip() for item in raw.split(",") if item.strip())
-    # 空值也要写回：二次 configure_from_env 时，上一轮的环境名单不能继续留在
-    # ALLOWED_HOSTS / EXTRA_NAT64_PREFIXES 里，否则撤掉一个白名单项后它仍然有效。
-    configure(allowed_hosts=hosts)
-
-    raw_prefixes = os.environ.get(NAT64_PREFIXES_ENV, "")
-    prefixes = tuple(item.strip() for item in raw_prefixes.split(",") if item.strip())
-    configure(nat64_prefixes=prefixes)
-
-    global SYNTHETIC_NETWORKS, PROXY_URL, PROXY_BYPASS, ALLOW_WRITE_METHODS, _BYPASS_ENTRIES  # noqa: PLW0603 —— 启动时定一次
-    global PROXY_LIST, _PROXY_ROTATOR, _BROWSER_PROXY_ROTATOR, _BROWSER_PROXY_ROTATOR_SOURCE  # noqa: PLW0603 —— 同上
-    global PROXY_ROTATION_STRATEGY  # noqa: PLW0603 —— 同上
+    global ALLOWED_HOSTS, EXTRA_NAT64_PREFIXES  # noqa: PLW0603 —— 下面一次性整体替换
+    global SYNTHETIC_NETWORKS, PROXY_URL, PROXY_BYPASS, ALLOW_WRITE_METHODS, _BYPASS_ENTRIES  # noqa: PLW0603
+    global PROXY_LIST, _PROXY_ROTATOR, _PROXY_ROTATOR_STRATEGY  # noqa: PLW0603
+    global _BROWSER_PROXY_ROTATOR, _BROWSER_PROXY_ROTATOR_SOURCE, _BROWSER_PROXY_ROTATOR_STRATEGY  # noqa: PLW0603
+    global PROXY_ROTATION_STRATEGY  # noqa: PLW0603
     global ALLOW_BROWSER_ACTIONS, ALLOW_FILE_DOWNLOADS  # noqa: PLW0603
-    global _ENV_PROXIES, _ENV_BYPASS, _SYSTEM_PROXIES, _PAC_NOTICE  # 同上
-    networks: list[ipaddress.IPv4Network] = []
-    for item in os.environ.get(SYNTHETIC_RANGES_ENV, "").split(","):
-        text = item.strip()
-        if not text:
-            continue
-        try:
-            network = ipaddress.ip_network(text)
-        except ValueError:
-            continue
-        # 只收 IPv4：合成落池没有 IPv6 形态（与 Host 侧 parseSyntheticRange 同一种做法），
-        # 而这一份表只与 IPv4Address 比。收一个 IPv6 段进去，它永远命中不了，还会让
-        # 「配过了」的假象成立。
-        if isinstance(network, ipaddress.IPv4Network):
-            networks.append(network)
-    SYNTHETIC_NETWORKS = tuple(networks)
-    PROXY_URL = os.environ.get(PROXY_ENV, "").strip()
-    PROXY_BYPASS = os.environ.get(PROXY_BYPASS_ENV, "").strip()
-    parsed_list: list[str] = []
-    for item in os.environ.get(PROXY_LIST_ENV, "").replace(",", "\n").splitlines():
-        text = item.strip()
-        if not text or text in parsed_list:
-            continue
-        if split_proxy(text) is None:
+    global _ENV_PROXIES, _ENV_BYPASS, _SYSTEM_PROXIES, _PAC_NOTICE, _SYSTEM_BYPASS  # noqa: PLW0603
+    with _CONFIG_LOCK:
+        raw = os.environ.get(ALLOWED_HOSTS_ENV, "")
+        # 空值也要写回：二次 configure_from_env 时，上一轮的环境名单不能继续留在
+        # ALLOWED_HOSTS / EXTRA_NAT64_PREFIXES 里，否则撤掉一个白名单项后它仍然有效。
+        allowed_hosts = frozenset(_normalize_hostname(item.strip()) for item in raw.split(",") if item.strip())
+
+        raw_prefixes = os.environ.get(NAT64_PREFIXES_ENV, "")
+        prefixes = tuple(item.strip() for item in raw_prefixes.split(",") if item.strip())
+        _log_nat64_prefix_issues(prefixes)
+
+        networks: list[ipaddress.IPv4Network] = []
+        for item in os.environ.get(SYNTHETIC_RANGES_ENV, "").split(","):
+            text = item.strip()
+            if not text:
+                continue
+            try:
+                network = ipaddress.ip_network(text)
+            except ValueError:
+                continue
+            # 只收 IPv4：合成落池没有 IPv6 形态（与 Host 侧 parseSyntheticRange 同一种做法），
+            # 而这一份表只与 IPv4Address 比。收一个 IPv6 段进去，它永远命中不了，还会让
+            # 「配过了」的假象成立。
+            if isinstance(network, ipaddress.IPv4Network):
+                networks.append(network)
+
+        proxy_url = os.environ.get(PROXY_ENV, "").strip()
+        proxy_bypass = os.environ.get(PROXY_BYPASS_ENV, "").strip()
+        parsed_list: list[str] = []
+        for item in os.environ.get(PROXY_LIST_ENV, "").replace(",", "\n").splitlines():
+            text = item.strip()
+            if not text or text in parsed_list:
+                continue
+            if split_proxy(text) is None:
+                _log(
+                    f"ignoring an unusable {PROXY_LIST_ENV} entry: {redact_url_secrets(text)!r}"
+                    f" (scheme must be one of {_PROXY_SCHEMES})"
+                )
+                continue
+            parsed_list.append(text)
+        proxy_list = tuple(parsed_list)
+        raw_strategy = os.environ.get(PROXY_ROTATION_STRATEGY_ENV, "").strip().lower()
+        if raw_strategy and raw_strategy not in ("cyclic", "random"):
+            _log(f"ignoring unknown {PROXY_ROTATION_STRATEGY_ENV}: {raw_strategy!r} (expected cyclic or random)")
+        proxy_strategy = raw_strategy if raw_strategy in ("cyclic", "random") else "cyclic"
+        # 写方法开关只认那几种明确写法：拼错的值（"ture"）必须按关闭处理，而不是被
+        # `bool("非空")` 读成开 —— 一个安全开关的默认失败方向是收紧。
+        allow_write = os.environ.get(ALLOW_WRITE_METHODS_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+        allow_browser = os.environ.get(ALLOW_BROWSER_ACTIONS_ENV, "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        allow_file = os.environ.get(ALLOW_FILE_DOWNLOADS_ENV, "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        env_proxies, env_bypass = _snapshot_env_proxies()
+        system_proxies, pac_notice, system_bypass = _read_system_proxies()
+        bypass_entries = (
+            *(item.strip() for item in proxy_bypass.split(",") if item.strip()),
+            *env_bypass,
+            *(system_bypass if system_proxies else ()),
+        )
+        if proxy_url and split_proxy(proxy_url) is None:
+            # 不抛：抛出去 sidecar 直接起不来，用户看到的只是「插件加载失败」，看不出是自己
+            # 填错了一个地址。记一行指向明确的日志，让侧栏里的能力摘要照实报成未配置。
+            # 日志过 redact：代理地址常带 user:pass@，不能原样进宿主日志。
             _log(
-                f"ignoring an unusable {PROXY_LIST_ENV} entry: {redact_url_secrets(text)!r}"
+                f"ignoring an unusable {PROXY_ENV}: {redact_url_secrets(proxy_url)!r}"
                 f" (scheme must be one of {_PROXY_SCHEMES})"
             )
-            continue
-        parsed_list.append(text)
-    PROXY_LIST = tuple(parsed_list)
-    raw_strategy = os.environ.get(PROXY_ROTATION_STRATEGY_ENV, "").strip().lower()
-    if raw_strategy and raw_strategy not in ("cyclic", "random"):
-        _log(f"ignoring unknown {PROXY_ROTATION_STRATEGY_ENV}: {raw_strategy!r} (expected cyclic or random)")
-    PROXY_ROTATION_STRATEGY = raw_strategy if raw_strategy in ("cyclic", "random") else "cyclic"
-    _PROXY_ROTATOR = None
-    _BROWSER_PROXY_ROTATOR = None
-    _BROWSER_PROXY_ROTATOR_SOURCE = ()
-    # 写方法开关只认那几种明确写法：拼错的值（"ture"）必须按关闭处理，而不是被
-    # `bool("非空")` 读成开 —— 一个安全开关的默认失败方向是收紧。
-    ALLOW_WRITE_METHODS = os.environ.get(ALLOW_WRITE_METHODS_ENV, "").strip().lower() in ("1", "true", "yes", "on")
-    ALLOW_BROWSER_ACTIONS = os.environ.get(ALLOW_BROWSER_ACTIONS_ENV, "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
-    ALLOW_FILE_DOWNLOADS = os.environ.get(ALLOW_FILE_DOWNLOADS_ENV, "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
-    _ENV_PROXIES, _ENV_BYPASS = _snapshot_env_proxies()
-    _SYSTEM_PROXIES, _PAC_NOTICE = _read_system_proxies()
-    _BYPASS_ENTRIES = (
-        *(item.strip() for item in PROXY_BYPASS.split(",") if item.strip()),
-        *_ENV_BYPASS,
-    )
-    if PROXY_URL and split_proxy(PROXY_URL) is None:
-        # 不抛：抛出去 sidecar 直接起不来，用户看到的只是「插件加载失败」，看不出是自己
-        # 填错了一个地址。记一行指向明确的日志，让侧栏里的能力摘要照实报成未配置。
-        # 日志过 redact：代理地址常带 user:pass@，不能原样进宿主日志。
-        _log(
-            f"ignoring an unusable {PROXY_ENV}: {redact_url_secrets(PROXY_URL)!r}"
-            f" (scheme must be one of {_PROXY_SCHEMES})"
-        )
-        PROXY_URL = ""
-    if _PAC_NOTICE:
-        _log(
-            f"system proxy is a PAC script ({redact_url_secrets(_PAC_NOTICE)}); it is not evaluated here — "
-            f"set {PROXY_ENV} (the settings card's proxy) to the proxy address you want"
-        )
-    if _SYSTEM_PROXIES and not (PROXY_LIST or PROXY_URL or _ENV_PROXIES):
-        # 只在「本来要直连、却发现系统里开着代理」时记一行：这时候用户看到的现象是
-        # 「浏览器能上，本插件抓不到」，这行日志就是他们要找的那条线索。
-        _log(f"following the system proxy for fetches: {sorted(_SYSTEM_PROXIES.values())}")
+            proxy_url = ""
+        if pac_notice:
+            _log(
+                f"system proxy is a PAC script ({redact_url_secrets(pac_notice)}); it is not evaluated here — "
+                f"set {PROXY_ENV} (the settings card's proxy) to the proxy address you want"
+            )
+        if system_proxies and not (proxy_list or proxy_url or env_proxies):
+            # 只在「本来要直连、却发现系统里开着代理」时记一行：这时候用户看到的现象是
+            # 「浏览器能上，本插件抓不到」，这行日志就是他们要找的那条线索。
+            _log(f"following the system proxy for fetches: {sorted(system_proxies.values())}")
+
+        ALLOWED_HOSTS = allowed_hosts
+        EXTRA_NAT64_PREFIXES = prefixes
+        SYNTHETIC_NETWORKS = tuple(networks)
+        PROXY_URL = proxy_url
+        PROXY_BYPASS = proxy_bypass
+        PROXY_LIST = proxy_list
+        PROXY_ROTATION_STRATEGY = proxy_strategy
+        with _PROXY_ROTATOR_LOCK:
+            _PROXY_ROTATOR = None
+            _PROXY_ROTATOR_STRATEGY = ""
+            _BROWSER_PROXY_ROTATOR = None
+            _BROWSER_PROXY_ROTATOR_SOURCE = ()
+            _BROWSER_PROXY_ROTATOR_STRATEGY = ""
+        ALLOW_WRITE_METHODS = allow_write
+        ALLOW_BROWSER_ACTIONS = allow_browser
+        ALLOW_FILE_DOWNLOADS = allow_file
+        _ENV_PROXIES = env_proxies
+        _ENV_BYPASS = env_bypass
+        _SYSTEM_PROXIES = system_proxies
+        _PAC_NOTICE = pac_notice
+        _SYSTEM_BYPASS = system_bypass
+        _BYPASS_ENTRIES = bypass_entries
+
+
+def apply_runtime_env(updates: Mapping[str, str]) -> None:
+    """原子更新环境变量并重跑 :func:`configure_from_env`。
+
+    设置卡经 guard.configure RPC 热同步时调用：写环境变量与重载守卫配置必须处于同一把
+    锁内，否则并发 worker 可能用另一份环境值覆盖或读到半更新的配置。
+
+    :param updates: 要写进进程环境的键值对（只含已知守卫变量）
+    """
+    import os
+
+    with _CONFIG_LOCK:
+        os.environ.update(updates)
+        configure_from_env()
 
 
 def _snapshot_env_proxies() -> tuple[dict[str, str], tuple[str, ...]]:
@@ -387,6 +449,48 @@ def parse_scutil_proxy(blob: str) -> dict[str, str]:
     return table
 
 
+def parse_scutil_bypass(blob: str) -> tuple[str, ...]:
+    """解析 ``scutil --proxy`` 里的全局 ``ExceptionsList`` 数组。
+
+    macOS 的绕过清单同样属于系统代理配置：浏览器按它直连内网，只看代理地址不看它，
+    静态抓取就会把本该直连的地址送进代理。``ExceptionsList`` 是数组字面量，条目形如
+    ``0 : *.local``，缩进比顶层字段深；``__SCOPED__`` 按网卡的子树不是全局配置，
+    一并跳过。
+
+    :param blob: ``scutil --proxy`` 的标准输出
+    :returns: 绕过清单项；没有时为空元组
+    """
+    import re
+
+    entries: list[str] = []
+    in_list = False
+    scoped_indent: int | None = None
+    for line in blob.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        indent = len(line) - len(line.lstrip())
+        if scoped_indent is not None and indent > scoped_indent:
+            continue
+        if scoped_indent is not None:
+            scoped_indent = None
+        if in_list:
+            if stripped == "}":
+                in_list = False
+                continue
+            match = re.match(r"\A\d+\s*:\s*(.+?)\s*\Z", stripped)
+            if match is not None:
+                value = match.group(1).strip().strip('"')
+                if value:
+                    entries.append(value)
+            continue
+        if stripped.startswith("ExceptionsList"):
+            in_list = True
+        elif stripped.startswith("__SCOPED__"):
+            scoped_indent = indent
+    return tuple(entries)
+
+
 def parse_windows_proxy(entries: dict[str, str]) -> dict[str, str]:
     """解析 Windows Internet Settings 那三枚注册表值。
 
@@ -418,6 +522,23 @@ def parse_windows_proxy(entries: dict[str, str]) -> dict[str, str]:
     return table
 
 
+def parse_windows_bypass(raw: str) -> tuple[str, ...]:
+    """解析 Windows ``ProxyOverride`` 注册表值（分号分隔）。
+
+    ``<local>`` 是 Windows 的约定写法，表示不含点的主机名（本地 Intranet）；保留原样，
+    由 :func:`_host_matches` 解释。空项与重复项丢弃。
+
+    :param raw: ``ProxyOverride`` 的字符串值
+    :returns: 绕过清单项
+    """
+    items: list[str] = []
+    for item in raw.split(";"):
+        text = item.strip()
+        if text and text not in items:
+            items.append(text)
+    return tuple(items)
+
+
 def _run_readonly(argv: list[str]) -> str:
     """跑一条只读的系统查询命令，拿它的标准输出。
 
@@ -445,13 +566,14 @@ def _run_readonly(argv: list[str]) -> str:
     return done.stdout
 
 
-def _macos_system_proxies() -> dict[str, str]:
-    """读 macOS 的全局系统代理。"""
-    return parse_scutil_proxy(_run_readonly(["/usr/sbin/scutil", "--proxy"]))
+def _macos_system_proxies() -> tuple[dict[str, str], tuple[str, ...]]:
+    """读 macOS 的全局系统代理。返回 (代理表, 绕过清单)。"""
+    blob = _run_readonly(["/usr/sbin/scutil", "--proxy"])
+    return parse_scutil_proxy(blob), parse_scutil_bypass(blob)
 
 
-def _windows_system_proxies() -> tuple[dict[str, str], str]:
-    """读 Windows 的用户级 Internet Settings。返回 (代理表, PAC 地址)。"""
+def _windows_system_proxies() -> tuple[dict[str, str], str, tuple[str, ...]]:
+    """读 Windows 的用户级 Internet Settings。返回 (代理表, PAC 地址, 绕过清单)。"""
     import os
     import re
 
@@ -468,25 +590,30 @@ def _windows_system_proxies() -> tuple[dict[str, str], str]:
         match = re.match(r"\s{4}(\w+)\s+REG_\w+\s+(.+?)\s*\Z", line)
         if match is not None:
             entries[match.group(1).lower()] = match.group(2)
-    return parse_windows_proxy(entries), entries.get("autoconfigurl", "").strip()
+    return (
+        parse_windows_proxy(entries),
+        entries.get("autoconfigurl", "").strip(),
+        parse_windows_bypass(entries.get("proxyoverride", "")),
+    )
 
 
-def _read_system_proxies() -> tuple[dict[str, str], str]:
-    """读操作系统设置里的全局代理。返回 (代理表, PAC 地址)。
+def _read_system_proxies() -> tuple[dict[str, str], str, tuple[str, ...]]:
+    """读操作系统设置里的全局代理。返回 (代理表, PAC 地址, 绕过清单)。
 
     只覆盖 macOS 与 Windows：这两边「系统代理」是代理软件的默认形态，也是 curl_cffi 唯一
     完全看不见的那种代理。Linux 上的代理几乎都用 TUN 或环境变量表达，那两条已经在别处
     覆盖；gsettings 的输出格式与前两者毫无共同之处，为它单开一套解析不值得。
 
-    :returns: 代理表与 PAC 地址（PAC 不为空时本包不求值它）
+    :returns: 代理表、PAC 地址（PAC 不为空时本包不求值它）与系统绕过清单
     """
     import sys
 
     if sys.platform == "darwin":
-        return _macos_system_proxies(), ""
+        table, bypass = _macos_system_proxies()
+        return table, "", bypass
     if sys.platform == "win32":
         return _windows_system_proxies()
-    return {}, ""
+    return {}, "", ()
 
 
 def _bare_host(value: str) -> str:
@@ -518,14 +645,27 @@ def _host_matches(host: str, entry: str) -> bool:
     :param entry: 清单里的一项（可能带前导 ``.`` 或 ``*``）
     :returns: 是否命中
     """
-    if entry.strip() == "*":
+    entry_text = entry.strip().lower()
+    if entry_text == "*":
         # 整条星号是「全部绕过」。不放这里认它，它会被 lstrip 成空串再落到
         # not item 那条假分支上 —— default_proxy 单独特判过它，两条路于是对同一份
         # 配置给出相反答案（会话直连、静态抓取仍走代理）。
         return True
-    item = entry.strip().lower()
-    # NO_PROXY 的条目可能是 CIDR（10.0.0.0/8、fd00::/8），也可能是带端口的
-    # host:port。先按网络判，避免 IPv6 里的冒号被后面的端口剥离误伤。
+    name = _bare_host(host)
+    if entry_text == "<local>":
+        # Windows ProxyOverride 的约定：不含点的主机名（本地 Intranet）绕过代理。
+        # IPv6 字面量含冒号，不算简单主机名。
+        return "." not in name and ":" not in name
+    if "*" in entry_text:
+        # Windows 的 ProxyOverride 与部分 NO_PROXY 客户端支持通配符（172.16.*、*.corp.test）。
+        # 前导 * 仍按「含自身与全部子域」处理，其余按 fnmatch 匹配已归一的裸主机名。
+        if entry_text.startswith("*."):
+            base = _bare_host(entry_text[2:]).lstrip(".")
+            return bool(base) and (name == base or name.endswith(f".{base}"))
+        return fnmatch.fnmatchcase(name, _bare_host(entry_text))
+    item = entry_text
+    # 条目可能是 CIDR（10.0.0.0/8、fd00::/8），也可能是带端口的 host:port。
+    # 先按网络判，避免 IPv6 里的冒号被后面的端口剥离误伤。
     try:
         network = ipaddress.ip_network(item, strict=False)
     except ValueError:
@@ -535,10 +675,9 @@ def _host_matches(host: str, entry: str) -> bool:
             return ipaddress.ip_address(host.strip("[]")) in network
         except ValueError:
             return False
-    item = _bare_host(item.lstrip("*"))
+    item = _bare_host(item)
     if not item:
         return False
-    name = _bare_host(host)
     item = item.lstrip(".")
     return name == item or name.endswith(f".{item}")
 
@@ -902,7 +1041,8 @@ def _ipv4_compatible(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | 
     两边必须同解。
 
     ``::/96`` 覆盖前六组，也就是 16 字节里的前 12 字节；内嵌 IPv4 在最后 4 字节。
-    ``::`` 与 ``::1`` 落在段外（前 12 字节不全为 0），各自另有私有判定。
+    ``::`` 与 ``::1`` 的前 12 字节同样全为 0，会分别抽出 ``0.0.0.0`` 与 ``0.0.0.1``，
+    随后按内嵌 IPv4 的保留段规则判为不可外连。
 
     :param address: IPv6 地址
     :returns: 内嵌的 IPv4 地址；不落在该段时返回 ``None``

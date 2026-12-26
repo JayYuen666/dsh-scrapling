@@ -147,16 +147,6 @@ function appendFinalNotes(status: Record<string, unknown>, sink: CrawlSink): voi
   }
 }
 
-/**
- * 轮询一次爬虫状态并吐出新增页面；还在跑就等一拍再来。
- *
- * @param sidecar - sidecar 客户端
- * @param crawlId - 爬虫 id
- * @param sink - 输出出口
- * @param signal - 取消信号
- * @param cursor - 已读页数与 owner
- * @returns 结束时一共输出过多少页
- */
 interface DrainCursor {
   /** 已经输出过多少页，跨轮次累积。 */
   seen: number;
@@ -164,13 +154,31 @@ interface DrainCursor {
   owner?: string | undefined;
 }
 
-async function drainOnce(
+/** 一次 crawl.status 往返的结果。 */
+interface DrainStep {
+  /** 已输出总条目数。 */
+  readonly total: number;
+  /** 下一步：收尾 / 立即接着取下一段 / 等一拍再轮询。 */
+  readonly next: "done" | "more" | "wait";
+}
+
+/**
+ * 取一拍 crawl.status 并把这一拍新增的页面与行写进作业输出。
+ *
+ * @param sidecar - sidecar 客户端
+ * @param crawlId - 爬虫 id
+ * @param sink - 输出出口
+ * @param signal - 取消信号
+ * @param cursor - 此前已经输出过的条目数与 crawl.run 生成的 owner
+ * @returns 累计条目数与下一步动作
+ */
+async function drainStep(
   sidecar: SidecarClient,
   crawlId: string,
   sink: CrawlSink,
   signal: AbortSignal,
-  cursor: DrainCursor,
-): Promise<number> {
+  cursor: { readonly seen: number; readonly owner: string | undefined },
+): Promise<DrainStep> {
   const { seen, owner } = cursor;
   // 只取 seen 之后新增的那一段：整份 pages 每轮重发是 O(n²)。
   // status 是受 MAX_STATUS_BYTES 封顶的短回包，沿用 sidecar 的默认请求超时：
@@ -205,14 +213,14 @@ async function drainOnce(
   }
   if (status["more"] === true) {
     if (total === seen) {
-      // 对端说还有，却一个可消费条目都没给：继续递归既不等待也不校验 signal，
+      // 对端说还有，却一个可消费条目都没给：继续轮询既不等待也不校验 signal，
       // 会变成打满 CPU 的忙循环。按协议错误统一处理。
       throw new Error("crawl.status returned more=true without new pages or rows");
     }
     // 对端按字节预算只回了一段（见 py/crawl.py 的 MAX_STATUS_BYTES）：紧接着取下一段，
     // 一页都不丢。这里不睡那一拍 —— 睡眠的意思是「还没跑完，等它攒点新页」，而现在是有
     // 现成的页等着读。
-    return drainOnce(sidecar, crawlId, sink, signal, { seen: total, owner });
+    return { total, next: "more" };
   }
   appendFinalNotes(status, sink);
   // 页数比 maxPages 少时，模型该能看出是「整体截止到了点」而不是站点就这么大；挂在收尾
@@ -224,29 +232,22 @@ async function drainOnce(
   sink.progress(
     `${total} ${status["mode"] === "feed" ? "row(s)" : "page(s)"} crawled${budgetNote}`,
   );
-  if (status["running"] !== true) {
-    return total;
-  }
-  await sleep(CRAWL_POLL_MS, undefined, { signal });
-  // 自己递归而不是回调 drainCrawl：叫停只在最外层那一个 try 里做一次，
-  // 每层各停一遍会让一次 job_kill 打出 N 帧 crawl.stop。
-  return drainOnce(sidecar, crawlId, sink, signal, { seen: total, owner });
+  return { total, next: status["running"] === true ? "wait" : "done" };
 }
 
 /**
  * 把一个跑着的爬虫的页面增量写进作业输出环形缓冲，直到它结束。
  *
  * 轮询而不是等一个大回包：一次爬取可能几分钟，作业的输出环形缓冲是给模型增量看的，
- * 等全部跑完再一次性吐出来等于没有进度可言。
- *
- * 写成递归而不是循环：每一步都要等上一次 sidecar 往返，顺序不能并行；
- * 递归也让「顺序等待」这件事在代码结构上显形，不用靠注释说明为什么不能并发。
+ * 等全部跑完再一次性吐出来等于没有进度可言。每一步都要等上一次 sidecar 往返，顺序不能
+ * 并行；用循环而不是递归，页数多时不会累积调用栈。
  *
  * @param sidecar - sidecar 客户端
  * @param crawlId - 爬虫 id
  * @param sink - 输出出口
  * @param signal - 取消信号
  * @param cursor - 已读页数与 owner
+ * @returns 结束时一共输出过多少页
  */
 export async function drainCrawl(
   sidecar: SidecarClient,
@@ -256,12 +257,27 @@ export async function drainCrawl(
   cursor: Partial<DrainCursor> = {},
 ): Promise<number> {
   const { seen = 0, owner } = cursor;
+  let seenCount = seen;
   try {
-    return await drainOnce(sidecar, crawlId, sink, signal, { seen, owner });
+    for (;;) {
+      // 轮询必须等上一拍 status 回来才能发下一拍，不能并发。
+      // oxlint-disable-next-line eslint/no-await-in-loop
+      const step = await drainStep(sidecar, crawlId, sink, signal, { seen: seenCount, owner });
+      seenCount = step.total;
+      if (step.next === "done") {
+        return step.total;
+      }
+      if (step.next === "wait") {
+        // 轮次之间按轮询间隔等待，不能并发。
+        // oxlint-disable-next-line eslint/no-await-in-loop
+        await sleep(CRAWL_POLL_MS, undefined, { signal });
+      }
+    }
   } catch (error: unknown) {
     // 轮询断了（job_kill、本轮超时、sidecar 崩了）不等于爬虫停了：Python 侧的 Spider 跑在
     // 自己的线程里，Node 侧的取消它根本看不见。先叫停再抛，否则作业显示已杀、爬虫还在
-    // 后台跑，Python 进程也一直被一个没人管的蜘蛛占着。
+    // 后台跑，Python 进程也一直被一个没人管的蜘蛛占着。叫停只在最外层那一个 catch 里做
+    // 一次，每轮各停一遍会让一次 job_kill 打出 N 帧 crawl.stop。
     await stopCrawl(sidecar, crawlId, owner);
     throw error;
   }

@@ -1835,6 +1835,35 @@ def run_browser_params() -> None:
         adapters._static_params({"retries": 20}, "https://example.test/")["retries"] == 20,
         repr(adapters._static_params({"retries": 20}, "https://example.test/"))[:200],
     )
+    check(
+        "静态路径的 retries=0 表示不重试",
+        adapters._static_params({"retries": 0}, "https://example.test/")["retries"] == 0,
+        repr(adapters._static_params({"retries": 0}, "https://example.test/"))[:200],
+    )
+    check(
+        "浏览器会话的 retries=0 夹到上游最小值 1",
+        adapters._session_browser_params({"retries": 0}).get("retries") == 1,
+        repr(adapters._session_browser_params({"retries": 0}))[:200],
+    )
+    for bad in (-1, True, 1.5, "3"):
+        try:
+            adapters._static_params({"retries": bad}, "https://example.test/")
+            check(f"静态路径 retries={bad!r} 判 BAD_ARGS", False, "放行")
+        except adapters.AdapterError as error:
+            check(
+                f"静态路径 retries={bad!r} 判 BAD_ARGS",
+                error.code == "BAD_ARGS" and "non-negative" in str(error),
+                f"{error.code}: {error}",
+            )
+        try:
+            adapters._session_browser_params({"retries": bad})
+            check(f"浏览器 retries={bad!r} 判 BAD_ARGS", False, "放行")
+        except adapters.AdapterError as error:
+            check(
+                f"浏览器 retries={bad!r} 判 BAD_ARGS",
+                error.code == "BAD_ARGS",
+                f"{error.code}: {error}",
+            )
 
     fetch_params = adapters._browser_params(args, "", level="fetch")
     check(
@@ -2183,7 +2212,7 @@ def run_documents(sidecar: Sidecar) -> None:  # noqa: C901 —— 文档工具�
             repr(empty_user)[:200],
         )
         expect_error("PDF_SCANNED", lambda: adapters.document_read({"url": base + "/scanned.pdf"}))
-        expect_error("FETCH_FAILED", lambda: adapters.document_read({"url": base + "/invalid.pdf"}))
+        expect_error("PDF_INVALID", lambda: adapters.document_read({"url": base + "/invalid.pdf"}))
         expect_error("BAD_ARGS", lambda: adapters.document_read({"url": base + "/plain.pdf", "deployment": []}))
         with_headers = adapters.document_read(
             {
@@ -2364,9 +2393,28 @@ def run_documents(sidecar: Sidecar) -> None:  # noqa: C901 —— 文档工具�
             check("_parse_pdf 直接判扫描件", direct_scanned["code"] == "PDF_SCANNED", repr(direct_scanned))
             direct_blank_partial = document._parse_pdf(str(paths["scanned.pdf"]), 1, 200_000)
             check(
-                "_parse_pdf 页截断后的空白页不误报扫描件",
-                direct_blank_partial.get("ok") is False or direct_blank_partial.get("truncated") is True,
+                "_parse_pdf 单页扫描件仍判扫描件",
+                direct_blank_partial.get("code") == "PDF_SCANNED",
                 repr(direct_blank_partial),
+            )
+
+            class _BlankPage:
+                def extract_text(self) -> str:
+                    return ""
+
+            class _BlankTwoPageReader:
+                is_encrypted = False
+                pages = [_BlankPage(), _BlankPage()]
+
+            with patch("pypdf.PdfReader", return_value=_BlankTwoPageReader()):
+                blank_capped = document._parse_pdf(str(paths["scanned.pdf"]), 1, 200_000)
+            check(
+                "_parse_pdf 多页空白只读首页时返回截断结果而不误报扫描件",
+                blank_capped.get("ok") is True
+                and blank_capped.get("pageCount") == 2
+                and blank_capped.get("pagesRead") == 1
+                and blank_capped.get("truncated") is True,
+                repr(blank_capped),
             )
             direct_encrypted = document._parse_pdf(str(paths["encrypted.pdf"]), 200, 200_000)
             check("_parse_pdf 需要密码时拒绝", direct_encrypted["code"] == "PDF_ENCRYPTED", repr(direct_encrypted))
@@ -2377,7 +2425,7 @@ def run_documents(sidecar: Sidecar) -> None:  # noqa: C901 —— 文档工具�
                 repr(direct_empty_user)[:200],
             )
             direct_invalid = document._parse_pdf(str(paths["invalid.pdf"]), 200, 200_000)
-            check("_parse_pdf 畸形 PDF 归 FETCH_FAILED", direct_invalid["code"] == "FETCH_FAILED", repr(direct_invalid))
+            check("_parse_pdf 畸形 PDF 归 PDF_INVALID", direct_invalid["code"] == "PDF_INVALID", repr(direct_invalid))
             check("_clip_utf8 零预算", document._clip_utf8("x", 0) == ("", True), "")
             check("_clip_utf8 未超预算原样返回", document._clip_utf8("abc", 10) == ("abc", False), "")
             cleaned = document._clean_pdf_error(ValueError(f"bad {paths['plain.pdf']}"), str(paths["plain.pdf"]))
@@ -2397,7 +2445,7 @@ def run_documents(sidecar: Sidecar) -> None:  # noqa: C901 —— 文档工具�
                 generic = document._parse_pdf(str(paths["plain.pdf"]), 200, 200_000)
                 check(
                     "_parse_pdf 宽异常去路径",
-                    generic["code"] == "FETCH_FAILED" and str(paths["plain.pdf"]) not in generic["message"],
+                    generic["code"] == "PDF_INVALID" and str(paths["plain.pdf"]) not in generic["message"],
                     repr(generic),
                 )
             from pypdf.errors import LimitReachedError
@@ -5748,6 +5796,31 @@ def run_payload_metadata() -> None:
         "base64" not in stripped_content and "[logo]" in stripped_content and "keep me" in stripped_content,
         repr(stripped_content)[:240],
     )
+    raw_uri = FakeResponse()
+    raw_uri.html_content = json.dumps(
+        {
+            "image": "data:image/png;base64,RAWIMAGEBYTES",
+            "nested": ["data:image/svg+xml;base64,RAWSVGBYTES"],
+            "code": "```\ndata:image/png;base64,INCODE\n```",
+            "note": "keep me",
+        }
+    )
+    raw_stripped = adapters.to_payload(
+        raw_uri,
+        extraction_type="json",
+        css_selector=None,
+        main_content_only=True,
+        max_content_chars=1000,
+    )["content"]
+    check(
+        "json 字符串值里的裸 data URI 也被剥掉且围栏内保留",
+        "RAWIMAGEBYTES" not in raw_stripped
+        and "RAWSVGBYTES" not in raw_stripped
+        and "INCODE" in raw_stripped
+        and raw_stripped.count("data:…") == 2
+        and "keep me" in raw_stripped,
+        repr(raw_stripped)[:240],
+    )
     clipped_json = adapters.to_payload(
         rich,
         extraction_type="json",
@@ -6161,11 +6234,55 @@ def run_search_backends(base: str) -> None:
         [hit["url"] for hit in ddg["hits"]] == ["https://example.com/ddg-hit", "https://example.com/plain-hit"],
         repr(ddg)[:240],
     )
+    check("ddg 结果少于请求量时不算截断", ddg["truncated"] is False, repr(ddg)[:200])
     empty = discover(backend="duckduckgo", duckduckgoEndpoint=base + "/ddgempty")
     check(
         "ddg 无结果时带 note 而不是空绿",
-        empty["hits"] == [] and "captcha" in str(empty.get("note", "")),
+        empty["hits"] == [] and "captcha" in str(empty.get("note", "")) and empty["truncated"] is False,
         repr(empty)[:200],
+    )
+    check("searxng 窗口补满后标记截断", searx["truncated"] is True, repr(searx)[:200])
+    beyond = discover(
+        backend="tavily",
+        apiKey="k",
+        offset=18,
+        maxResults=5,
+        apiEndpoint=base + "/tavilyecho",
+    )
+    check(
+        "tavily 窗口越过 20 条上限时标记截断并带说明",
+        beyond["truncated"] is True and "first 20" in str(beyond.get("note", "")),
+        repr(beyond)[:200],
+    )
+
+    # _walk_pages 的分页边界与 truncated 语义：offset 必须按固定页大小定位，短页说明取尽。
+    seen_pages: list[tuple[int, int]] = []
+
+    def _big_pages(page_number: int, count: int) -> list[dict[str, Any]]:
+        seen_pages.append((page_number, count))
+        return [
+            {"url": f"https://p.test/{page_number * 20 + index}", "title": "", "snippet": ""} for index in range(20)
+        ]
+
+    page_hits, page_truncated = search._walk_pages(_big_pages, offset=20, limit=5, page_size=20, max_pages=10)
+    check(
+        "_walk_pages offset=20/limit=5 固定按第 1 页取 20 条",
+        seen_pages == [(1, 20)]
+        and [hit["url"] for hit in page_hits] == [f"https://p.test/{20 + index}" for index in range(5)]
+        and page_truncated is True,
+        f"{seen_pages}/{page_truncated}",
+    )
+    short_pages, short_truncated = search._walk_pages(
+        lambda _p, _c: [{"url": "https://p.test/a", "title": "", "snippet": ""}],
+        offset=0,
+        limit=8,
+        page_size=20,
+        max_pages=10,
+    )
+    check(
+        "_walk_pages 短页取尽不报截断",
+        len(short_pages) == 1 and short_truncated is False,
+        repr(short_pages)[:120],
     )
 
     expect_error("BAD_ARGS", lambda: discover(backend="google"))
@@ -6209,9 +6326,9 @@ def run_search_backends(base: str) -> None:
         repr(paged)[:300],
     )
     check(
-        "brave offset 按 20 条页换算成页 0 + 页内 skip 2",
+        "brave offset 按 20 条页换算成页 0 + 页内 skip 2，count 固定为页大小",
         any(
-            item["backend"] == "brave" and item["query"].get("offset") == "0" and item["query"].get("count") == "10"
+            item["backend"] == "brave" and item["query"].get("offset") == "0" and item["query"].get("count") == "20"
             for item in paged
         ),
         repr(paged)[:300],
@@ -12166,6 +12283,71 @@ class _FetchableSession:
         self._resolve(target).read_text(encoding="utf-8")
 
 
+def _run_session_close_edge_cases() -> None:
+    """会话关闭路径的异常隔离：worker 停转与单条会话关闭失败。"""
+    import adapters
+
+    class _DeadWorker:
+        """属主线程已停止的浏览器 worker：转交关闭会抛 AdapterError。"""
+
+        def __init__(self) -> None:
+            self.stopped = False
+
+        def run(self, _fn: Any, *, cancellable: bool = True) -> None:
+            raise adapters.AdapterError("WORKER_STOPPED", "worker stopped")
+
+        def stop(self) -> None:
+            self.stopped = True
+
+    class _CloseRecorder:
+        def __init__(self) -> None:
+            self.closed = 0
+
+        def close(self) -> None:
+            self.closed += 1
+
+    dead_worker = _DeadWorker()
+    dead_closer = _CloseRecorder()
+    adapters._SESSIONS["dead-worker"] = {
+        "sessionId": "dead-worker",
+        "type": "stealth",
+        "session": object(),
+        "closer": dead_closer,
+        "lock": threading.Lock(),
+        "worker": dead_worker,
+    }
+    adapters._close_entry("dead-worker")
+    check(
+        "_close_entry 属主线程停转时仍释放 closer 并收尾 worker",
+        dead_closer.closed == 1 and dead_worker.stopped and "dead-worker" not in adapters._SESSIONS,
+        f"closed={dead_closer.closed} stopped={dead_worker.stopped}",
+    )
+
+    first_id = "cov-iso-first"
+    second_id = "cov-iso-second"
+    adapters._SESSIONS[first_id] = {"pending": True, "type": "static", "lock": threading.Lock()}
+    adapters._SESSIONS[second_id] = {"pending": True, "type": "static", "lock": threading.Lock()}
+    real_close_entry = adapters._close_entry
+    attempted: list[str] = []
+
+    def flaky_close_entry(session_id: Any) -> None:
+        attempted.append(str(session_id))
+        if session_id == first_id:
+            raise RuntimeError("one bad entry")
+        real_close_entry(session_id)
+
+    adapters._close_entry = flaky_close_entry
+    try:
+        adapters.close_all_sessions()
+    finally:
+        adapters._close_entry = real_close_entry
+    check(
+        "close_all_sessions 单条失败仍继续关其余会话",
+        attempted == [first_id, second_id] and second_id not in adapters._SESSIONS,
+        repr(attempted),
+    )
+
+
 def run_inprocess_sessions() -> None:
     """进程内：会话注册表、network 与 state 的全部错误/成功分支。"""
     sys.path.insert(0, str(PY_DIR))
@@ -12504,6 +12686,8 @@ def run_inprocess_sessions() -> None:
         adapters._SESSIONS["p2"] = {"pending": True, "type": "static", "lock": threading.Lock()}
         adapters._close_entry("p2")
         check("_close_entry 构造中的条目不碰 closer", "p2" not in adapters._SESSIONS, "")
+
+        _run_session_close_edge_cases()
 
         worker = adapters._SessionWorker()
         try:
@@ -13137,8 +13321,8 @@ def run_crawl_static_hardening(check: Callable[..., None]) -> None:
                 )
             )
         check(
-            "爬虫静态抓取轮换模式传 proxy_rotator 且清掉 proxies",
-            calls[-1].get("proxy_rotator") is sentinel_rotator and "proxies" not in calls[-1],
+            "爬虫静态抓取轮换模式传 proxy_rotator 并用空 proxies 压掉默认代理",
+            calls[-1].get("proxy_rotator") is sentinel_rotator and calls[-1].get("proxies") == {},
             repr(calls[-1]),
         )
 
@@ -13315,6 +13499,46 @@ def run_crawl_static_hardening(check: Callable[..., None]) -> None:
         "轮换模式会话不挂 proxies",
         not rotation_session._default_proxies,
         repr(rotation_session._default_proxies),
+    )
+
+    # 运行中从固定代理热切到轮换：克隆出的会话仍带 _default_proxies，请求必须显式传
+    # 空 proxies，否则上游的 proxy_rotator 冲突校验会直接 ValueError。
+    class _HotRotator:
+        def get_proxy(self) -> str:
+            return "http://127.0.0.1:9"
+
+    class _HotSwitchLogic(_ASyncSessionLogic):
+        async def __aenter__(self) -> Any:
+            class _Transport:
+                def __init__(self) -> None:
+                    self.curl_options: dict[Any, Any] = {}
+
+                async def request(self, *_args: Any, **_kwargs: Any) -> Any:
+                    raise RuntimeError("reached hot-switch transport")
+
+                async def close(self) -> None:
+                    return None
+
+            object.__setattr__(self, "_async_curl_session", _Transport())
+            self._is_alive = True
+            return self
+
+    hot_owner = _HotSwitchLogic(proxies={"all": "http://stale.proxy:1"}, retries=1)
+    hot_owner._async_curl_session = type("_Shared", (), {"curl_options": {}})()
+    hot_error = ""
+    with (
+        patch.object(guard, "url_allowed", return_value=(True, "ok")),
+        patch.object(media, "static_pin_options", return_value=None),
+        patch.object(guard, "proxy_rotator_for", return_value=_HotRotator()),
+    ):
+        try:
+            asyncio.run(crawl._pinned_async_request(hot_owner._make_request, "GET", None, url="https://a.test/hot"))
+        except Exception as error:  # noqa: BLE001 —— 这里只量是否越过上游冲突校验
+            hot_error = f"{type(error).__name__}: {error}"
+    check(
+        "固定代理会话热切轮换不触发上游 proxy_rotator/proxies 冲突",
+        "ValueError" not in hot_error and "reached hot-switch transport" in hot_error,
+        hot_error,
     )
 
 

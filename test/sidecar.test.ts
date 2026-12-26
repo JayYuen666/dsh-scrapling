@@ -80,6 +80,14 @@ interface FakeBehaviour {
   exitGate?: Promise<unknown>;
   /** `waitForExit` 等这一位兑现才返回，把新一代的 spawn 挤进旧代拆除的窗口里。 */
   reapGate?: Promise<unknown>;
+  /** 记录每次 spawn 收到的参数（argv / cwd / env 等），用于断言热改后拉到了新参数。 */
+  onSpawn?: (options: unknown) => void;
+  /** 收到指定方法的帧时让 stdin.write 抛出，模拟旧代管道已经断掉。 */
+  throwOnMethod?: string;
+  /** 让 stdin.write 同步抛错（比 _write 回调里的错误更贴近已销毁的管道）。 */
+  throwOnWrite?: boolean;
+  /** 收到 shutdown 帧后让 stdout 结束（模拟 bridge 应答后自行退出）。 */
+  exitOnShutdown?: boolean;
 }
 
 /** 每条用例记录「拉起过几代进程、最新那一代是哪枚 handle」的那只袋子。 */
@@ -96,7 +104,8 @@ const fakeCtx = (behaviour: FakeBehaviour, spawned: SpawnedHandle): unknown => (
       }
       return command;
     },
-    spawn: (): FakeHandle => {
+    spawn: (spawnOptions?: unknown): FakeHandle => {
+      behaviour.onSpawn?.(spawnOptions);
       spawned.count += 1;
       const stdout = new Readable({ read: noop });
       const stderr = new Readable({ read: noop });
@@ -121,32 +130,56 @@ const fakeCtx = (behaviour: FakeBehaviour, spawned: SpawnedHandle): unknown => (
           push(`${JSON.stringify(ready)}\n`);
         });
       }
-      const stdin = new Writable({
-        write: (chunk, _encoding, done) => {
-          done();
-          try {
-            const frame = JSON.parse(String(chunk).trim()) as {
-              id: string;
-              method: string;
-              params?: Record<string, unknown>;
-            };
-            behaviour.onFrame?.(frame);
-            for (const raw of behaviour.rawReply?.(frame.id) ?? []) {
-              queueMicrotask(() => {
-                push(raw);
-              });
-            }
-            const answer = behaviour.reply?.(frame.id, frame.method);
-            if (answer !== undefined && answer !== null) {
-              queueMicrotask(() => {
-                push(`${JSON.stringify(answer)}\n`);
-              });
-            }
-          } catch {
-            // gates-allow: 故意发坏帧的用例不处理。
-          }
+      // type-escape: 只提供 stdin.write/destroyed/on 三枚成员模拟断管道，其余 Writable 面与本用例无关
+      const throwingStdin = {
+        destroyed: false,
+        write: (): boolean => {
+          throw new Error("pipe is gone");
         },
-      });
+        on: (): unknown => throwingStdin,
+      } as unknown as Writable;
+      const stdin =
+        behaviour.throwOnWrite === true
+          ? throwingStdin
+          : new Writable({
+              write: (chunk, _encoding, done) => {
+                done();
+                try {
+                  const frame = JSON.parse(String(chunk).trim()) as {
+                    id: string;
+                    method: string;
+                    params?: Record<string, unknown>;
+                  };
+                  if (
+                    behaviour.throwOnMethod !== undefined &&
+                    frame.method === behaviour.throwOnMethod
+                  ) {
+                    throw new Error("pipe is gone");
+                  }
+                  if (behaviour.exitOnShutdown === true && frame.method === "shutdown" && !closed) {
+                    closed = true;
+                    queueMicrotask(() => {
+                      stdout.resume();
+                      stdout.push(null);
+                    });
+                  }
+                  behaviour.onFrame?.(frame);
+                  for (const raw of behaviour.rawReply?.(frame.id) ?? []) {
+                    queueMicrotask(() => {
+                      push(raw);
+                    });
+                  }
+                  const answer = behaviour.reply?.(frame.id, frame.method);
+                  if (answer !== undefined && answer !== null) {
+                    queueMicrotask(() => {
+                      push(`${JSON.stringify(answer)}\n`);
+                    });
+                  }
+                } catch {
+                  // gates-allow: 故意发坏帧的用例不处理。
+                }
+              },
+            });
       const handle: FakeHandle = {
         stdin: behaviour.noStdio === true ? undefined : stdin,
         stdout: behaviour.noStdio === true ? undefined : stdout,
@@ -1829,5 +1862,387 @@ describe("sidecar client 与真实 python 进程", () => {
     const shutdown = frames.find((frame) => frame.method === "shutdown");
 
     expect(shutdown?.params).toStrictEqual({ graceMs: 30 });
+  });
+});
+
+const GUARD_CONFIGURE = "guard.configure";
+const FIRST_CWD = "/tmp/scrapling-a";
+const SECOND_CWD = "/tmp/scrapling-b";
+const PYTHON_A = "python-a";
+const PYTHON_B = "python-b";
+
+describe("volatile 设置热更新（sidecar 客户端）", () => {
+  afterEach(drainLive);
+
+  it("guardEnv 并入首次拉起环境，改值后只在下一次调用前发 guard.configure，不换代", async () => {
+    const frames: { id: string; method: string; params?: Record<string, unknown> }[] = [];
+    const spawned: SpawnedHandle = { count: 0 };
+    const spawns: unknown[] = [];
+    let guardEnv: Record<string, string> = { DSH_SCRAPLING_ALLOWED_HOSTS: "a.test" };
+    const client = makeClient(
+      fakeCtx(
+        {
+          onSpawn: (value) => {
+            spawns.push(value);
+          },
+          onFrame: (frame) => {
+            frames.push(frame);
+          },
+          reply: (id, method) =>
+            method === GUARD_CONFIGURE ? { id, ok: true, result: { applied: true } } : okReply(id),
+        },
+        spawned,
+      ) as never,
+      options({ guardEnv: () => guardEnv }),
+    );
+
+    await client.ensureStarted();
+    const firstSpawn = spawns[0] as { env?: Record<string, string> };
+
+    expect(firstSpawn.env?.["DSH_SCRAPLING_ALLOWED_HOSTS"]).toBe("a.test");
+
+    await client.call("ping");
+
+    expect(frames.filter((frame) => frame.method === GUARD_CONFIGURE)).toHaveLength(0);
+
+    guardEnv = { DSH_SCRAPLING_ALLOWED_HOSTS: "b.test" };
+    const controller = new AbortController();
+    await Promise.all([
+      client.call("ping", {}, { signal: controller.signal }),
+      client.call("ping"),
+    ]);
+    await client.call("ping");
+
+    const synced = frames.filter((frame) => frame.method === GUARD_CONFIGURE);
+
+    expect(synced).toHaveLength(1);
+    expect(synced[0]?.params).toStrictEqual({ env: guardEnv });
+    expect(spawned.count).toBe(1);
+  });
+
+  it("只有启动期 env 变化时也优雅换代，新进程拿到新环境变量", async () => {
+    const spawned: SpawnedHandle = { count: 0 };
+    const spawns: unknown[] = [];
+    let extra = "1";
+    const client = makeClient(
+      fakeCtx(
+        {
+          onSpawn: (value) => {
+            spawns.push(value);
+          },
+          reply: okReply,
+          exitOnShutdown: true,
+        },
+        spawned,
+      ) as never,
+      options({
+        env: () => ({ EXTRA: extra }),
+        graceMs: () => 10,
+      }),
+    );
+
+    await client.call("ping");
+    extra = "2";
+    await client.call("ping");
+
+    expect(spawned.count).toBe(2);
+
+    const firstSpawn = spawns[0] as { env?: Record<string, string> };
+    const secondSpawn = spawns[1] as { env?: Record<string, string> };
+
+    expect(firstSpawn.env?.["EXTRA"]).toBe("1");
+    expect(secondSpawn.env?.["EXTRA"]).toBe("2");
+  });
+
+  it("解释器 / 工作目录 / 启动期 env 变化后优雅回收旧代并按新参数拉起", async () => {
+    const spawned: SpawnedHandle = { count: 0 };
+    const methods: string[] = [];
+    const spawns: unknown[] = [];
+    const prepared: string[] = [];
+    let python = PYTHON_A;
+    let cwd = FIRST_CWD;
+    let extra = "1";
+    let guardEnv: Record<string, string> = { DSH_SCRAPLING_ALLOWED_HOSTS: "a.test" };
+    const client = makeClient(
+      fakeCtx(
+        {
+          onSpawn: (value) => {
+            spawns.push(value);
+          },
+          onFrame: (frame) => {
+            methods.push(frame.method);
+          },
+          reply: (id, method) =>
+            method === GUARD_CONFIGURE ? { id, ok: true, result: { applied: true } } : okReply(id),
+          exitOnShutdown: true,
+        },
+        spawned,
+      ) as never,
+      options({
+        pythonBin: () => python,
+        cwd: () => cwd,
+        env: () => ({ EXTRA: extra }),
+        guardEnv: () => guardEnv,
+        prepareCwd: async (dir) => {
+          prepared.push(dir);
+        },
+        graceMs: () => 10,
+      }),
+    );
+
+    await client.call("ping");
+
+    python = PYTHON_B;
+    cwd = SECOND_CWD;
+    extra = "2";
+    guardEnv = { DSH_SCRAPLING_ALLOWED_HOSTS: "b.test" };
+    const [first, second] = await Promise.all([client.call("ping"), client.call("ping")]);
+    await client.call("ping");
+
+    expect(first).toStrictEqual({ pong: true });
+    expect(second).toStrictEqual({ pong: true });
+    expect(spawned.count).toBe(2);
+    expect(prepared).toStrictEqual([FIRST_CWD, SECOND_CWD]);
+
+    const secondSpawn = spawns[1] as {
+      argv?: string[];
+      cwd?: string;
+      env?: Record<string, string>;
+    };
+
+    expect(secondSpawn.cwd).toBe(SECOND_CWD);
+    expect(secondSpawn.argv?.[0]).toBe(PYTHON_B);
+    expect(secondSpawn.env?.["EXTRA"]).toBe("2");
+    expect(secondSpawn.env?.["DSH_SCRAPLING_ALLOWED_HOSTS"]).toBe("b.test");
+    expect(methods).toContain("shutdown");
+    // 新一代进程的 spawn env 已经带着新配置，不需要再热同步一次。
+    expect(methods.filter((method) => method === GUARD_CONFIGURE)).toHaveLength(0);
+  });
+
+  it("握手完成前启动参数变化时，本次调用改在新一代上执行", async () => {
+    const spawned: SpawnedHandle = { count: 0 };
+    const spawns: unknown[] = [];
+    let python = PYTHON_A;
+    const ready = JSON.stringify(readyFrame());
+    const client = makeClient(
+      fakeCtx(
+        {
+          startupChunk: `${ready}\n`,
+          afterStartupChunk: () => {
+            python = PYTHON_B;
+          },
+          onSpawn: (value) => {
+            spawns.push(value);
+          },
+          reply: okReply,
+          exitOnShutdown: true,
+        },
+        spawned,
+      ) as never,
+      options({ pythonBin: () => python, graceMs: () => 10 }),
+    );
+
+    await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
+    expect(spawned.count).toBe(2);
+    expect((spawns[1] as { argv?: string[] }).argv?.[0]).toBe(PYTHON_B);
+  });
+
+  it("启动参数变化时先看取消信号", async () => {
+    const spawned: SpawnedHandle = { count: 0 };
+    let python = PYTHON_A;
+    const client = makeClient(
+      fakeCtx({ reply: okReply }, spawned) as never,
+      options({ pythonBin: () => python, graceMs: 1 }),
+    );
+
+    await client.ensureStarted();
+    python = PYTHON_B;
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(client.call("ping", {}, { signal: controller.signal })).rejects.toMatchObject({
+      code: "SIDECAR_ABORTED",
+    });
+    expect(spawned.count).toBe(1);
+  });
+
+  it("回收旧代时 shutdown 写入失败落到强杀，强杀失败只记日志", async () => {
+    const spawned: SpawnedHandle = { count: 0 };
+    const lines: string[] = [];
+    let python = PYTHON_A;
+    const client = makeClient(
+      fakeCtx({ throwOnWrite: true, failExit: true }, spawned) as never,
+      options({
+        pythonBin: () => python,
+        graceMs: 1,
+        log: (line) => {
+          lines.push(line);
+        },
+      }),
+    );
+
+    await client.ensureStarted();
+    python = PYTHON_B;
+
+    await expect(client.call("ping")).rejects.toMatchObject({ code: "SIDECAR_CRASHED" });
+    expect(lines.some((line) => line.includes("retire terminate failed"))).toBe(true);
+  });
+
+  it("握手途中的一代不因启动参数变化被硬拆，并发调用共享同一轮握手", async () => {
+    const spawned: SpawnedHandle = { count: 0 };
+    let python = PYTHON_A;
+    const client = makeClient(
+      fakeCtx({ ready: null }, spawned) as never,
+      options({ pythonBin: () => python, handshakeTimeoutMs: 30 }),
+    );
+
+    const first = client.call("ping");
+
+    await expect.poll(() => spawned.count).toBe(1);
+
+    python = PYTHON_B;
+    const second = client.call("ping");
+
+    await expect(first).rejects.toMatchObject({ code: "SIDECAR_HANDSHAKE_FAILED" });
+    await expect(second).rejects.toMatchObject({ code: "SIDECAR_HANDSHAKE_FAILED" });
+    expect(spawned.count).toBe(1);
+  });
+
+  it("静态 env 与同步 prepareCwd 也按选项处理", async () => {
+    const spawned: SpawnedHandle = { count: 0 };
+    const spawns: unknown[] = [];
+    const prepared: string[] = [];
+    const client = makeClient(
+      fakeCtx(
+        {
+          reply: okReply,
+          onSpawn: (value) => {
+            spawns.push(value);
+          },
+        },
+        spawned,
+      ) as never,
+      options({
+        env: { STATIC_ENV: "yes" },
+        prepareCwd: (dir) => {
+          prepared.push(dir);
+        },
+      }),
+    );
+
+    await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
+
+    expect(prepared).toStrictEqual([REPO]);
+
+    const spawnedOptions = spawns[0] as { env?: Record<string, string> };
+
+    expect(spawnedOptions.env?.["STATIC_ENV"]).toBe("yes");
+  });
+
+  it("requestTimeoutMs 读取器每次调用现取", async () => {
+    const spawned: SpawnedHandle = { count: 0 };
+    let timeoutMs = 5000;
+    const client = makeClient(
+      fakeCtx(
+        { reply: (id, method) => (method === "slow" ? null : okReply(id)) },
+        spawned,
+      ) as never,
+      options({ requestTimeoutMs: () => timeoutMs }),
+    );
+
+    await client.ensureStarted();
+    timeoutMs = 20;
+
+    await expect(client.call("slow")).rejects.toMatchObject({ code: "SIDECAR_TIMEOUT" });
+  });
+
+  it("旧代 done 以异常落地时换代仍等待它退出", async () => {
+    const spawned: SpawnedHandle = { count: 0 };
+    let python = PYTHON_A;
+    const client = makeClient(
+      fakeCtx({ crashOnExit: true, reply: okReply, exitOnShutdown: true }, spawned) as never,
+      options({ pythonBin: () => python, graceMs: 100 }),
+    );
+
+    await client.ensureStarted();
+    python = PYTHON_B;
+
+    await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
+    expect(spawned.count).toBe(2);
+  });
+
+  it("旧代 stdin 已销毁时不写 shutdown 帧，仍按宽限回收", async () => {
+    const spawned: SpawnedHandle = { count: 0 };
+    let python = PYTHON_A;
+    const client = makeClient(
+      fakeCtx({ reply: okReply, exitOnShutdown: true }, spawned) as never,
+      options({ pythonBin: () => python, graceMs: 1 }),
+    );
+
+    await client.ensureStarted();
+    spawned.last?.stdin?.destroy();
+    python = PYTHON_B;
+
+    await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
+
+    expect(spawned.count).toBe(2);
+  });
+
+  it("旧代没有 stdin 时不写 shutdown 帧，仍按宽限回收", async () => {
+    const spawned: SpawnedHandle = { count: 0 };
+    let python = PYTHON_A;
+    const client = makeClient(
+      fakeCtx({ reply: okReply, exitOnShutdown: true }, spawned) as never,
+      options({ pythonBin: () => python, graceMs: 1 }),
+    );
+
+    await client.ensureStarted();
+
+    if (spawned.last !== undefined) {
+      spawned.last.stdin = undefined;
+    }
+    python = PYTHON_B;
+
+    await expect(client.call("ping")).resolves.toStrictEqual({ pong: true });
+
+    expect(spawned.count).toBe(2);
+  });
+
+  it("同步途中配置再次变化时连续下发到最新值", async () => {
+    const spawned: SpawnedHandle = { count: 0 };
+    const frames: { id: string; method: string; params?: Record<string, unknown> }[] = [];
+    let guardEnv: Record<string, string> = { DSH_SCRAPLING_ALLOWED_HOSTS: "a.test" };
+    let guardReplies = 0;
+    const client = makeClient(
+      fakeCtx(
+        {
+          onFrame: (frame) => {
+            frames.push(frame);
+          },
+          reply: (id, method) => {
+            if (method !== GUARD_CONFIGURE) {
+              return okReply(id);
+            }
+            guardReplies += 1;
+            if (guardReplies === 1) {
+              guardEnv = { DSH_SCRAPLING_ALLOWED_HOSTS: "c.test" };
+            }
+            return { id, ok: true, result: { applied: true } };
+          },
+        },
+        spawned,
+      ) as never,
+      options({ guardEnv: () => guardEnv }),
+    );
+
+    await client.ensureStarted();
+    guardEnv = { DSH_SCRAPLING_ALLOWED_HOSTS: "b.test" };
+    await client.call("ping");
+
+    const synced = frames.filter((frame) => frame.method === GUARD_CONFIGURE);
+
+    expect(synced).toHaveLength(2);
+    expect(synced[0]?.params).toStrictEqual({ env: { DSH_SCRAPLING_ALLOWED_HOSTS: "b.test" } });
+    expect(synced[1]?.params).toStrictEqual({ env: { DSH_SCRAPLING_ALLOWED_HOSTS: "c.test" } });
   });
 });

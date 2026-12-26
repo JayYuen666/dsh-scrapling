@@ -1589,22 +1589,35 @@ export function urlPolicyOptionsOf(config: Config): UrlPolicyOptions {
  * @returns 闸门函数；判否时 reject，通过时交回归一后的 URL
  */
 export function createUrlGate(config: Config): (url: string) => Promise<string> {
-  const policy = ((): ReturnType<typeof createUrlPolicy> => {
-    try {
-      return createUrlPolicy(urlPolicyOptionsOf(config));
-    } catch (error) {
-      // gates-allow: 方向是**拒绝加载**而不是「忽略这一条」：丢掉一个前缀 = 把它内嵌的私网 IPv4 当成
-      // 普通公网 IPv6 放行，比「插件起不来」危险得多。把底层那条原始 Error 换成一句
-      // 部署方读得懂的话，指明该改哪个设置项、长什么样。
-      throw new SidecarError(
-        "CONFIG_INVALID",
-        `nat64Prefixes 配置非法：${String(error)}。每项须形如 <IPv6 前缀>/<32|40|48|56|64|96>，` +
-          "逗号分隔。插件已拒绝加载，以免把藏在 IPv6 里的私网 IPv4 当成公网放行。",
-      );
+  // 闸门参数里 nat64Prefixes / allowedHosts / syntheticDnsRanges 都标了 volatile：设置卡改值
+  // 不会重跑 apply，装配期建一次 policy 会让改后的名单、前缀永远不生效（撤掉的白名单还继续
+  // 放行）。按当前设置重建，键相同就复用旧 policy，省掉每次请求重新解析前缀与前缀表。
+  let cachedKey = "";
+  let policy: ReturnType<typeof createUrlPolicy> | undefined;
+  const policyNow = (): ReturnType<typeof createUrlPolicy> => {
+    const options = urlPolicyOptionsOf(config);
+    const key = JSON.stringify(options);
+    if (policy === undefined || key !== cachedKey) {
+      try {
+        policy = createUrlPolicy(options);
+      } catch (error) {
+        // gates-allow: 方向是**拒绝加载**而不是「忽略这一条」：丢掉一个前缀 = 把它内嵌的私网 IPv4 当成
+        // 普通公网 IPv6 放行，比「插件起不来」危险得多。把底层那条原始 Error 换成一句
+        // 部署方读得懂的话，指明该改哪个设置项、长什么样。
+        throw new SidecarError(
+          "CONFIG_INVALID",
+          `nat64Prefixes 配置非法：${String(error)}。每项须形如 <IPv6 前缀>/<32|40|48|56|64|96>，` +
+            "逗号分隔。插件已拒绝加载，以免把藏在 IPv6 里的私网 IPv4 当成公网放行。",
+        );
+      }
+      cachedKey = key;
     }
-  })();
+    return policy;
+  };
+  // 初始配置非法仍在装配期抛（保持原有装载期拒绝语义）。
+  policyNow();
   return async (url: string): Promise<string> => {
-    const verdict = await policy.verify(url);
+    const verdict = await policyNow().verify(url);
     if (!verdict.ok) {
       // 这条文案会进会话日志与模型上下文：模型交进来的地址原样回显，`user:pass@host`
       // 里的口令就跟着泄露。展示层脱敏，判定与连接仍用原串。
@@ -2119,9 +2132,10 @@ type BaseSettings = Omit<ToolSettings, "maxOutputBytes">;
  * @param dataDir - 已解析的数据目录
  * @returns 除输出预算之外的那一份设置（**当前值**，不是视图）
  */
-function readBaseSettings(config: Config, dataDir: string): BaseSettings {
+function readBaseSettings(config: Config, dataDir: string | (() => string)): BaseSettings {
+  const resolvedDataDir = typeof dataDir === "function" ? dataDir() : dataDir;
   return {
-    downloadDir: path.join(dataDir, "downloads"),
+    downloadDir: path.join(resolvedDataDir, "downloads"),
     downloadMaxBytes: config.downloadMaxBytes,
     screenshotMaxBytes: config.screenshotMaxBytes,
     documentMaxBytes: config.documentMaxBytes,
@@ -2173,11 +2187,15 @@ function readBaseSettings(config: Config, dataDir: string): BaseSettings {
  * 现读，四个 `*MaxOutputChars` 改完也立即生效。
  *
  * @param config - 已解析的设置
- * @param dataDir - 已解析的数据目录
+ * @param dataDir - 已解析的数据目录或其读取器（dataDir 是 volatile，设置卡改值不重跑 apply）
  * @param toolName - 工具名（决定取哪一档输出预算）
  * @returns 活视图；属性每次访问都重新读引用
  */
-export function settingsViewOf(config: Config, dataDir: string, toolName: string): ToolSettings {
+export function settingsViewOf(
+  config: Config,
+  dataDir: string | (() => string),
+  toolName: string,
+): ToolSettings {
   return liveView(() => ({
     ...readBaseSettings(config, dataDir),
     maxOutputBytes: outputBudgetOf(config, toolName),
@@ -2185,29 +2203,16 @@ export function settingsViewOf(config: Config, dataDir: string, toolName: string
 }
 
 /**
- * sidecar 进程的环境变量表：两侧必须同解的策略项都在这里。
+ * 守卫与代理配置的环境变量表：两侧必须同解的策略项都在这里。
  *
- * `browserExecutablePath` 走 `SCRAPLING_EXECUTABLE_PATH` 而不是调用参数：Scrapling 0.5.2
- * 起只从环境变量读它，空串则不写这一位（写空值会盖掉宿主环境里用户的同名设置）。
- * `sessionStateDir` 同理走 `SCRAPLING_STATE_DIR`：0.5.4 的 `save_state` / `load_state`
- * 只接受这个目录下的裸文件名，而它在 scrapling 导入时求值一次，只能随进程启动给出。
+ * 每次调用前经 `guard.configure` RPC 热同步给运行中的 Python 进程；拉起新进程时也会并入
+ * 子进程的初始环境，保证第一轮请求前就按当前设置判。
  *
  * @param config - 已解析的设置
- * @returns 交给 `ctx.subprocess.spawn` 的环境变量增量
+ * @returns 守卫与代理策略的环境变量表
  */
-export function sidecarEnvOf(config: Config): Record<string, string> {
-  const browserExecutablePath = config.browserExecutablePath.trim();
-  const sessionStateDir = config.sessionStateDir.trim();
+export function runtimeGuardEnvOf(config: Config): Record<string, string> {
   return {
-    // Scrapling 0.5.2 起浏览器二进制只从这一枚环境变量读；空串不出现，避免覆盖
-    // 宿主环境里已有的同名设置。路径按宿主 cwd 归一，sidecar 的 cwd 是 dataDir。
-    ...(browserExecutablePath.length > 0
-      ? { SCRAPLING_EXECUTABLE_PATH: path.resolve(browserExecutablePath) }
-      : {}),
-    // Scrapling 0.5.4 起 save_state / load_state 只认这个目录下的裸文件名。它在 scrapling
-    // 导入时求值一次，所以只能在拉起 sidecar 时给：改 sessionStateDir 需要重启宿主。
-    // 与 Python 侧的部署参数同源，两处目录不一致时 state 存取会直接失败而不是写错地方。
-    ...(sessionStateDir.length > 0 ? { SCRAPLING_STATE_DIR: path.resolve(sessionStateDir) } : {}),
     DSH_SCRAPLING_ALLOWED_HOSTS: config.allowedHosts.get(),
     // 自建 NAT64 前缀必须送到 Python 侧，否则藏在里面的私网 IPv4 会被当公网放行。
     DSH_SCRAPLING_NAT64_PREFIXES: config.nat64Prefixes.get(),
@@ -2227,6 +2232,35 @@ export function sidecarEnvOf(config: Config): Record<string, string> {
 }
 
 /**
+ * sidecar 启动期环境变量表：只放必须在进程启动时给出的设置项。
+ *
+ * `browserExecutablePath` 走 `SCRAPLING_EXECUTABLE_PATH` 而不是调用参数：Scrapling 0.5.2
+ * 起只从环境变量读它，空串则不写这一位（写空值会盖掉宿主环境里用户的同名设置）。
+ * `sessionStateDir` 同理走 `SCRAPLING_STATE_DIR`：0.5.4 的 `save_state` / `load_state`
+ * 只接受这个目录下的裸文件名，而它在 scrapling 导入时求值一次，只能随进程启动给出。
+ * 这两项变化会改变 sidecar 的启动键，下一次调用前优雅换代。
+ *
+ * @param config - 已解析的设置
+ * @returns 交给 `ctx.subprocess.spawn` 的环境变量增量
+ */
+export function sidecarEnvOf(config: Config): Record<string, string> {
+  const browserExecutablePath = config.browserExecutablePath.trim();
+  const sessionStateDir = config.sessionStateDir.trim();
+  return {
+    // Scrapling 0.5.2 起浏览器二进制只从这一枚环境变量读；空串不出现，避免覆盖
+    // 宿主环境里已有的同名设置。路径按宿主 cwd 归一，sidecar 的 cwd 是 dataDir。
+    ...(browserExecutablePath.length > 0
+      ? { SCRAPLING_EXECUTABLE_PATH: path.resolve(browserExecutablePath) }
+      : {}),
+    // Scrapling 0.5.4 起 save_state / load_state 只认这个目录下的裸文件名。它在 scrapling
+    // 导入时求值一次，所以只能在拉起 sidecar 时给：改 sessionStateDir 会改变 sidecar 的
+    // 环境指纹，下一次调用前优雅换代后再按新目录取值。
+    // 与 Python 侧的部署参数同源，两处目录不一致时 state 存取会直接失败而不是写错地方。
+    ...(sessionStateDir.length > 0 ? { SCRAPLING_STATE_DIR: path.resolve(sessionStateDir) } : {}),
+  };
+}
+
+/**
  * 造 sidecar 客户端：解释器、桥接脚本、数据目录与两侧同解的环境变量都在这里对齐。
  *
  * 从 apply 抽出来是因为它自己就有一组不变量（两侧同解的环境变量 + 回收路径），
@@ -2238,22 +2272,28 @@ export function sidecarEnvOf(config: Config): Record<string, string> {
 function makeSidecar(options: {
   ctx: Context;
   config: Config;
-  python: PythonChoice;
+  pythonBin: () => string;
   urlGate: (url: string) => Promise<string>;
   crawlEvents: ReturnType<typeof createCrawlEventRouter>;
 }): SidecarClient {
-  const { ctx, config, python, urlGate, crawlEvents } = options;
+  const { ctx, config, pythonBin, urlGate, crawlEvents } = options;
   return createSidecar(ctx, {
-    pythonBin: python.path,
+    // 解释器、工作目录、超时与启动期环境都传读取器：这些设置里 pythonBin / dataDir /
+    // 三个超时是 volatile，装配期抄成常量会让设置卡改了不生效。
+    pythonBin,
     bridgePath: path.join(import.meta.dirname, "py", "bridge.py"),
-    cwd: resolveDataDir(config.dataDir.get()),
-    handshakeTimeoutMs: config.sidecarHandshakeTimeoutMs.get(),
-    requestTimeoutMs: config.fetchTimeoutMs.get(),
-    graceMs: config.sidecarGraceMs.get(),
+    cwd: () => resolveDataDir(config.dataDir.get()),
+    prepareCwd: ensureDataDir,
+    handshakeTimeoutMs: () => config.sidecarHandshakeTimeoutMs.get(),
+    requestTimeoutMs: () => config.fetchTimeoutMs.get(),
+    graceMs: () => config.sidecarGraceMs.get(),
     // search provider 与 sidecar 共用同一个闸门：两边必须对同一个地址下同一个结论，
     // 否则「搜索结果里给了这个地址、抓它时又被拦下」。
     urlGate,
-    env: sidecarEnvOf(config),
+    env: () => sidecarEnvOf(config),
+    // 守卫与代理配置单独走 guardEnv：拉起时并入初始环境，运行中改设置经 guard.configure
+    // RPC 热同步，不因这些值变化重建进程；启动期环境（env）变化才触发换代。
+    guardEnv: () => runtimeGuardEnvOf(config),
     log: (line) => {
       ctx.logger.debug(line);
     },
@@ -2412,6 +2452,30 @@ function claimSingleInstance(ctx: Context & SettingsFace): boolean {
 }
 
 /**
+ * 按 (pythonBin, dataDir) 两个 volatile 的当前值解析解释器；未变时复用缓存。
+ *
+ * 设置卡改解释器或数据目录后下一次拉起 sidecar 用新解析结果，未变时不必每个工具调用
+ * 都重扫文件系统。
+ *
+ * @param config - 已解析的设置
+ * @returns 每次返回当前应使用的解释器选择
+ */
+function livePythonResolver(config: Config): () => PythonChoice {
+  let cachedKey = "";
+  let cached: PythonChoice | undefined;
+  return (): PythonChoice => {
+    const configured = config.pythonBin.get();
+    const currentDataDir = resolveDataDir(config.dataDir.get());
+    const key = `${configured}\u0000${currentDataDir}`;
+    if (cached === undefined || key !== cachedKey) {
+      cached = resolvePythonBin(configured, import.meta.dirname, currentDataDir);
+      cachedKey = key;
+    }
+    return cached;
+  };
+}
+
+/**
  * 装配本体。抽出来是为了让 `apply` 留在 lint 的语句数上限内（`apply` 只做「抢锁 → 装配」），
  * 判据与取舍见 `claimSingleInstance` 的说明。
  */
@@ -2429,7 +2493,8 @@ async function activate(ctx: Context & SettingsFace, config: Config): Promise<vo
   const dataDir = resolveDataDir(config.dataDir.get());
   // 选中哪支解释器每一次都要说出来：这台机器上「仓内 venv 有 scrapling、PATH 上的 python3
   // 没有」是常态，而两者的症状完全一样（工具一个都不注册），日志里没有这一行就只能靠猜。
-  const python = resolvePythonBin(config.pythonBin.get(), import.meta.dirname, dataDir);
+  const resolvePythonLive = livePythonResolver(config);
+  const python = resolvePythonLive();
   ctx.logger.info(`[dsh-scrapling] Python 解释器：${python.path}（${python.via}）`);
   // 闸门建一次、两处共用：sidecar 每次调用过它，search provider 的 sources 也过它。
   const urlGate = createUrlGate(config);
@@ -2445,9 +2510,10 @@ async function activate(ctx: Context & SettingsFace, config: Config): Promise<vo
   // 时卡片仍能安装/修复。failFast=true 时插件本身不加载，首次安装走 CLI。
   // 它同时也是设置卡上“安装/修复/取消”的唯一入口，注册失败只该少掉这一栏。
   const runtimeRemote = installRuntimeRemote(ctx, {
-    dataDir,
+    // dataDir 与 pythonBin 都是 volatile：设置卡改了之后 status / install 立刻按新值工作。
+    dataDir: () => resolveDataDir(config.dataDir.get()),
     repoRoot: import.meta.dirname,
-    pythonBin: config.pythonBin.get(),
+    pythonBin: () => config.pythonBin.get(),
     io: defaultInstallerIO,
     jobsOf: (): RuntimeJobs | undefined => ctx.get("jobs"),
     installPackFn: installCapabilityPack,
@@ -2456,7 +2522,13 @@ async function activate(ctx: Context & SettingsFace, config: Config): Promise<vo
     ctx.logger.warn("[dsh-scrapling] 运行环境远程面未注册：当前上下文没有服务注册口");
   }
 
-  const sidecar = makeSidecar({ ctx, config, python, urlGate, crawlEvents });
+  const sidecar = makeSidecar({
+    ctx,
+    config,
+    pythonBin: () => resolvePythonLive().path,
+    urlGate,
+    crawlEvents,
+  });
 
   // 进程随插件卸载一起回收。disposer 把 promise 直接交回去：cordis 的
   // `Disposable<T> = () => T` 允许返回任意值，宿主会 await 它 —— 这样能保证
@@ -2547,7 +2619,7 @@ async function activate(ctx: Context & SettingsFace, config: Config): Promise<vo
   // 成常量，等于把刚修好的热更新又冻回去。
   const depsFor = (spec: ToolSpec): ToolDeps => ({
     sidecar,
-    settings: settingsViewOf(config, dataDir, spec.name),
+    settings: settingsViewOf(config, () => resolveDataDir(config.dataDir.get()), spec.name),
     messages: localeMessages,
     startCrawlJob: startJob,
     answer,

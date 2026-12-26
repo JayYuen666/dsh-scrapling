@@ -486,14 +486,22 @@ const RELATIVE_PATH_NOTE =
  * 让 `packStates` / `readRuntimeState` 的读法**不随每次调用隐含变化**；以及在输出里点明
  * 「这一位是相对的，宿主可能解析到别处」—— 否则用户看到的就是一个与部署无关的目录被静静地量。
  *
- * 裸命令名（`python3`、`python`）不当路径处理：`path.resolve("python3")` 会变成
- * `<cwd>/python3`，那是另一个东西。
+ * 解释器位的裸命令名（`python3`、`python`）不当路径处理：`path.resolve("python3")` 会变成
+ * `<cwd>/python3`，那是另一个东西；`dataDir` 则任何非空值都是路径，没有斜杠的相对目录名
+ * 同样按 cwd 展开。
  *
  * @param raw - profile 里写下的原始值
+ * @param kind - command 表示解释器位，path 表示数据目录位
  * @returns 展开后的路径与「原本是否相对」这一事实
  */
-function expandDeclared(raw: string): { readonly value: string; readonly relative: boolean } {
-  if (!raw.includes("/") && !raw.includes("\\")) {
+function expandDeclared(
+  raw: string,
+  kind: "command" | "path",
+): { readonly value: string; readonly relative: boolean } {
+  if (raw === "") {
+    return { value: raw, relative: false };
+  }
+  if (kind === "command" && !raw.includes("/") && !raw.includes("\\")) {
     return { value: raw, relative: false };
   }
   return { value: path.resolve(raw), relative: !path.isAbsolute(raw) };
@@ -512,8 +520,8 @@ async function statusProfile(
   const snapshot = await readProfileSnapshot(dir);
   const declaredBin = patchScalar(snapshot.patchText, "pythonBin") ?? "";
   const declaredDir = patchScalar(snapshot.patchText, "dataDir") ?? "";
-  const bin = expandDeclared(declaredBin);
-  const dataDir = expandDeclared(declaredDir);
+  const bin = expandDeclared(declaredBin, "command");
+  const dataDir = expandDeclared(declaredDir, "path");
   const pythonBin = bin.value;
   const notes = [
     ...(declaredBin === "" ? [NO_PYTHON_BIN_NOTE] : []),
@@ -692,7 +700,12 @@ async function runDoctor(flags: FlagMap, deps: CliDeps): Promise<number> {
   // 宿主把它传给插件，CLI 默认目录上的状态与它无关。用 `deps.dataDir` 会让 doctor 在
   // 「profile 指到别处、那边装好了、默认目录没装」的机器上报 core 未就绪 —— 与
   // `--status` 的判据（`dataDirOverride ?? deps.dataDir`）得出相反的答案。
-  const dataDir = patchScalar(snapshot.patchText, "dataDir") ?? deps.dataDir;
+  const declaredDir = patchScalar(snapshot.patchText, "dataDir") ?? "";
+  const expandedDir = expandDeclared(declaredDir, "path");
+  const dataDir = declaredDir === "" ? deps.dataDir : expandedDir.value;
+  if (expandedDir.relative) {
+    deps.log(RELATIVE_PATH_NOTE);
+  }
   const packs = await packStates(dataDir, undefined, deps.repoRoot);
   const findings = inspectProfile({ mode, expectedPort: given.port, ...snapshot });
   const search = searchDiagnostics(snapshot.patchText, packs.core);

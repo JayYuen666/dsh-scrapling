@@ -54,7 +54,7 @@ dsh plugin --profile web add @jayyuen66/dsh-scrapling
 Remove with `dsh plugin --profile web remove @jayyuen66/dsh-scrapling`. The package is on the public npm registry, so installation needs no credentials and no scoped-registry line.
 
 - **Requires Node.js `^24.22.3 || >=26.13.1`.** The declared range matches the host's Node support range (24.22.3 or newer in the 24.x line, or 26.13.1 or newer), not the Node 22.18 type-stripping line; a runtime outside it is outside the support window. The host's own range still governs whether the host starts.
-- **Requires host `dsh` at the `0.4.0-alpha.1` line or later.** The requirement the host actually reads is `engines.dsh` (`^0.4.0-alpha.1`), and it decides alone; a host outside that window is refused and needs the explicit risk grant `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`. The support window rolls, so the version number in this bullet is not a standing promise.
+- **Requires host `dsh` at the `0.4.0-alpha.2` line or later.** The requirement the host actually reads is `engines.dsh` (`^0.4.0-alpha.2`), and it decides alone; a host outside that window is refused and needs the explicit risk grant `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`. The support window rolls, so the version number in this bullet is not a standing promise.
 - **Requires Python 3.14+ with Scrapling installed** — named by `pythonBin`, or found by the fixed chain (managed venv on macOS arm64 → repository `_env/.venv` in a source checkout → `python3`/`python` on `PATH`). Whichever one is chosen is logged at load time, and a missing Scrapling reports an error carrying the install line to copy:
 
 ```sh
@@ -70,7 +70,7 @@ python -m patchright install chromium
 
 ### Shared version floor
 
-This package declares `^0.3.8`. This release imports `remoteServiceKey` from `./client`, first exported in shared `0.3.8`; shared `0.3.8` is published and the umbrella catalog carries `^0.3.8`. A lower `overrides` pin installs a copy without the names the sources import, and the host reports `N entries did not activate` with `does not provide an export named ...` at boot — the package installs fine and never loads, and single-repository CI cannot see it.
+This package declares `^0.3.9`. This release imports `remoteServiceKey` from `./client`, first exported in shared `0.3.8`; shared `0.3.9` is published and the umbrella catalog carries `^0.3.9`. A lower `overrides` pin installs a copy without the names the sources import, and the host reports `N entries did not activate` with `does not provide an export named ...` at boot — the package installs fine and never loads, and single-repository CI cannot see it.
 
 Bundle order decides it too: when several bundles insert the same `dsh-plugin-shared` row, the first bundle in `dsh.profile.bundles` that declares the dependency decides which copy loads. Keep that copy at or above the declared version, and upgrade mixed old/new plugin sets together. From this release on, the client stylesheets (`meta.stylesheets`), `ProgressBar` and the save-path `useInvalidFields.clear({ guard })` need `0.3.4` or later, and `./tool/gates` used by `scripts/gates.mjs` is not in `0.3.3`.
 
@@ -110,7 +110,7 @@ dsh-scrapling setup --status
 - The same patch carries `- id: auxiliary-model-scrapling-answer` (`@deepseek-ai/dsh-auxiliary-model/slot`), which registers the live preference row for the `scrapling-answer` auxiliary-model task.
 - The client half registers the settings card (keyed by the bundle package name), the sidebar settings section, a `conversation.session.panel.section` runtime summary, one result row per tool on `tool.call.toolview` (drawn with the official tool-call view props), and — when the host renders the slot — a runtime-readiness note appended to the `conversation.hero.headline` default headline. The hero note is omitted when runtime status cannot be read.
 - The settings namespace is the entry id `scrapling`; precedence is settings-card value > registration-line `config:` > schema default. Setting a field back to its default saves a **clear-override**, not a write of the same value.
-- Most card values are read per call, so a saved change reaches the **next tool call**. The assembly-time set needs a restart: the sixteen tool switches, `provideWebFetch` / `provideWebSearch`, `pythonBin`, `failFastOnMissingPython`, `dataDir`, the timeout pair, and the URL-gate / sidecar-environment values.
+- Most card values are read per call, so a saved change reaches the **next tool call**. That includes `pythonBin`, `dataDir`, the timeout pair, and the URL-gate / sidecar-environment values: a launch-settings change retires and relaunches the sidecar on the next call, and guard / proxy values are pushed to the running Python process before the call. The values still fixed at assembly need a host restart: the sixteen tool switches, `provideWebFetch` / `provideWebSearch`, and `failFastOnMissingPython`.
 - Disabling a tool also removes its guidance, in two layers: the **resident section is a single summary** carried as `guidance` on every tool definition, while the sixteen per-tool lines are registered as a virtual skill `scrapling`. The host renders the section only while the viewing scope still resolves at least one of those definitions — which covers native declarations, PTC program bindings, `restrict()` and shadowing alike. In `mcp` and `official-mcp` the plugin registers the same summary as a plain section itself.
 - `scrapling_crawl` registers its own job kind, so `job_list` labels its jobs as crawls rather than shell jobs.
 
@@ -160,7 +160,7 @@ Twenty tools, behind sixteen settings switches (the nine session tools share fiv
 
 `scrapling_session_read` accepts `snapshotType: "text" | "aria"` (default `text`). ARIA uses Patchright's AI-mode accessibility snapshot and can be narrowed with `cssSelector`.
 
-`scrapling_session_act` adds `type: "drag"` in two exclusive forms: selectors (`from`/`to`) or coordinates (`fromX`/`fromY`/`toX`/`toY`). It still requires `allowBrowserActions: true`.
+`scrapling_session_act` accepts an ordered array of objects whose `type` is one of `click`, `move`, `wheel`, `textbox`, `checkbox`, `radio`, `combobox`, `press_key`, `dialog`, `wait_time`, `wait_element`, `wait_load`, or `drag`. The selector field is `target` (not `selector`); `drag` has two exclusive forms: selectors (`from`/`to`) or coordinates (`fromX`/`fromY`/`toX`/`toY`). `wait_time` caps `ms` at 60000. It still requires `allowBrowserActions: true`. `retries` accepts `0` to make a single attempt without retries; the browser path maps it to the upstream minimum of 1. `scrapling_read_document` reports non-PDF or corrupt input as `PDF_INVALID` instead of `FETCH_FAILED`.
 
 ### Render or static
 
@@ -203,10 +203,10 @@ Search is split in two: **discovery** uses `searchBackend` (Tavily, Bing HTML, B
 
 - **`mcp` mode** runs the server inside the plugin's own host process and calls the same sidecar — the URL guard, sessions, jobs and adaptive storage are the same ones the native tools use. Endpoint `http://127.0.0.1:<mcpPort>/mcp` (default `39217`), loopback only; a declared body over 1 MiB gets `413`, any other path gets `404`. Auth: set `DSH_SCRAPLING_MCP_TOKEN` and every request must carry `Authorization: Bearer <token>`; the token is only ever read from the environment. Tools are the same `ToolDefinition` objects native registers; `scrapling_answer` is not served (an external client has no session model), and a `search` tool exists only on this surface. MCP raw names drop the `scrapling_` prefix (`mcp__scrapling__fetch`, …).
 - **On a host exposing `mcpManager`** (mounted by the `web-app` and `sdk-app` bundles) the plugin registers its server at load: no `dsh-mcp-client` install and no profile entry needed. If an upgraded profile still carries a manual entry, remove it when relying on dynamic registration — otherwise the manager refuses the duplicate server name.
-- **Manual hookup (CLI/headless)** needs `@deepseek-ai/dsh-mcp-client` pinned to the host's exact build (`0.4.0-alpha.1` by default; `0.3.0-rc.5` / `0.3.0-rc.4` / `0.3.0-rc.2` / `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1` for exempted old hosts, `alpha` tracks this line):
+- **Manual hookup (CLI/headless)** needs `@deepseek-ai/dsh-mcp-client` pinned to the host's exact build (`0.4.0-alpha.2` by default; `0.4.0-alpha.1` / `0.3.0-rc.5` / `0.3.0-rc.4` / `0.3.0-rc.2` / `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1` for exempted old hosts, `alpha` tracks this line):
 
 ```bash
-dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.4.0-alpha.1
+dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.4.0-alpha.2
 ```
 
 ```yaml
@@ -233,7 +233,7 @@ dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.4.0-alpha.1
 
 Settings live on the **scrapling** card in the plugin detail page, and the card is their documentation: every field is grouped by purpose and carries a one-line "what changes if you edit this" in the host's language, so there is no second knob list in this README to drift out of date. The card's language follows the host locale; values are validated by the same schema that renders the card.
 
-What the card cannot tell you is the **split that decides when a change takes effect**: most values are read on every call and reach the next tool call; the values read once at assembly (the sixteen tool switches, `provideWebFetch` / `provideWebSearch`, `pythonBin`, `failFastOnMissingPython`, `dataDir`, the timeout pair, and the URL-gate / sidecar-environment values) need the host assembled again. A few switches also pair with a deployment-side setting — see [Replacing the built-in fetch and search](#replacing-the-built-in-fetch-and-search) and the deployment table below.
+What the card cannot tell you is the **split that decides when a change takes effect**: most values are read on every call and reach the next tool call, including `pythonBin`, `dataDir`, the timeout pair, and the URL-gate / sidecar-environment values (the sidecar relaunches on launch-settings changes and replays guard settings into the running process). Only the sixteen tool switches, `provideWebFetch` / `provideWebSearch`, and `failFastOnMissingPython` need the host assembled again. A few switches also pair with a deployment-side setting — see [Replacing the built-in fetch and search](#replacing-the-built-in-fetch-and-search) and the deployment table below.
 
 **Deployment-only knobs** (not on the card; set them in the `config:` block of `cordis.patch.yml`):
 

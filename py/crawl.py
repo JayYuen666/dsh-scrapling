@@ -652,9 +652,10 @@ async def _pinned_async_request(request: Any, method: str, stealth: Any, **kwarg
             request_kwargs.pop("proxy_rotator", None)
             hop_rotator = guard.proxy_rotator_for(current_url)
             if hop_rotator is not None:
-                # 轮换模式：不能同时留 proxies（上游会以 ValueError 拒绝）；会话默认代理
-                # 也必须在 _session_config 里留空。
-                request_kwargs.pop("proxies", None)
+                # 轮换模式：上游拒绝同时出现 proxy_rotator 与会话级默认代理；显式传空
+                # proxies 覆盖会话初始化时可能留下的 _default_proxies，同时让 rotator
+                # 为本跳选出的代理生效。
+                request_kwargs["proxies"] = {}
                 request_kwargs["proxy_rotator"] = hop_rotator
             else:
                 # 空表表示明确直连：不能留下会话初始化时按起始 URL 定下的代理。
@@ -1145,7 +1146,11 @@ def _make_feed_spider(
     policy: dict[str, Any],
     options: dict[str, Any],
 ) -> Any:
-    """XMLFeedSpider / CSVFeedSpider：按 fields 映射出行，不抓页面。"""
+    """XMLFeedSpider / CSVFeedSpider：按 fields 映射出行，不抓页面。
+
+    上游 XMLFeedSpider 会在交给 parse_node 之前剥掉所有节点的 XML 命名空间，
+    ``feedNamespaces`` 只用于解析 ``itertag`` 里的前缀映射，fields 的路径按本地名匹配。
+    """
     from scrapling.spiders import CSVFeedSpider, XMLFeedSpider
 
     feed_type = options["feed_type"]

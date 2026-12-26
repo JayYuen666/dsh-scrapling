@@ -8,7 +8,8 @@ search provider 交给本 sidecar 的 fetch/render。每条后端都按各家**�
 分页合同：``offset`` 一律表示**跳过多少条结果**，不是后端页号。Brave / Serper
 这类固定页大小的后端由 {@link _walk_pages} 换算页号并补页；SearXNG 的页大小由
 实例决定，因此逐页收集到窗口足够为止；Tavily 只有前 20 条，超出窗口时回
-``truncated`` 与可读说明，绝不把第 1 页冒充第 N 页。所有后端都经
+``truncated`` 与可读说明，绝不把第 1 页冒充第 N 页。``truncated`` 表示结果被窗口或
+后端上限截断、可能还有更多未返回；结果短于请求量说明已经取完，不算截断。所有后端都经
 ``adapters.static_request`` 发请求，复用抓取层的手动逐跳、跨源凭据剥离与 DNS 钉扎。
 """
 
@@ -273,11 +274,14 @@ def _tavily(args: dict[str, Any], query: str, limit: int, offset: int, timeout: 
         date_key="published_date",
     )
     window = hits[offset : offset + limit]
-    truncated = offset + limit > TAVILY_MAX_RESULTS or len(window) < limit
+    # truncated 表示「来源数被窗口截断、可能还有更多未返回」，不是「结果比请求的少」。
+    # 后端结果少于请求量说明已经取完；窗口填满或越过 Tavily 的 20 条上限才是截断。
+    truncated = offset + limit > TAVILY_MAX_RESULTS or len(window) >= limit
     result: dict[str, Any] = {"backend": "tavily", "hits": window, "truncated": truncated}
-    if offset >= TAVILY_MAX_RESULTS:
+    if offset + limit > TAVILY_MAX_RESULTS:
         result["note"] = (
-            f"tavily exposes only the first {TAVILY_MAX_RESULTS} results; offset {offset} is beyond that window"
+            f"tavily exposes only the first {TAVILY_MAX_RESULTS} results; "
+            f"the requested window ends at {offset + limit}, beyond that window"
         )
     return result
 
@@ -362,7 +366,7 @@ def _bing(args: dict[str, Any], query: str, limit: int, offset: int, timeout: fl
         )
         if len(hits) >= limit:
             break
-    result: dict[str, Any] = {"backend": "bing", "hits": hits, "truncated": len(hits) < limit}
+    result: dict[str, Any] = {"backend": "bing", "hits": hits, "truncated": len(hits) >= limit}
     if not hits:
         result["note"] = "bing returned no li.b_algo results; the page layout may have changed"
     return result
@@ -457,30 +461,33 @@ def _walk_pages(
 ) -> tuple[list[dict[str, Any]], bool]:
     """把条目 offset 换算成固定页大小的页号与页内跳过量。
 
-    ``fetch_page(page_number, count)`` 必须返回该页从第 0 条开始的结果；``count`` 是
-    这一页**至少要能覆盖到的条数**。函数只负责窗口与补页，不猜后端是否还有下一页：
-    某页少于请求数就停，剩余窗口由 ``truncated`` 明说。
+    ``fetch_page(page_number, count)`` 必须返回该页从第 0 条开始的结果；``count`` 始终
+    是固定页大小，否则会改变以页号为基准的后端（Brave）的分页边界。某页少于固定页大小
+    或返回空页说明结果已取完；窗口填满或补页次数耗尽时 ``truncated`` 为真。
     """
     page_number = offset // page_size
     skip = offset % page_size
     remaining = limit
     collected: list[dict[str, Any]] = []
     fetched = 0
+    exhausted = False
     while remaining > 0 and fetched < max_pages:
-        count = min(page_size, skip + remaining)
-        page_hits = fetch_page(page_number, count)
+        page_hits = fetch_page(page_number, page_size)
+        if len(page_hits) < page_size:
+            exhausted = True
         if skip:
             page_hits = page_hits[skip:]
             skip = 0
         if not page_hits:
             break
         collected.extend(page_hits)
-        remaining -= len(page_hits)
+        remaining = limit - len(collected)
         fetched += 1
         page_number += 1
-        if len(page_hits) < count:
+        if exhausted:
             break
-    return collected[:limit], remaining > 0
+    truncated = len(collected) > limit or not exhausted
+    return collected[:limit], truncated
 
 
 def _brave_page(
@@ -681,7 +688,7 @@ def _duckduckgo(args: dict[str, Any], query: str, limit: int, offset: int, timeo
         )
         if len(hits) >= limit:
             break
-    result: dict[str, Any] = {"backend": "duckduckgo", "hits": hits, "truncated": len(hits) < limit}
+    result: dict[str, Any] = {"backend": "duckduckgo", "hits": hits, "truncated": len(hits) >= limit}
     if not hits:
         result["note"] = "duckduckgo returned no div.result entries; it may be showing a captcha"
     return result
@@ -722,27 +729,35 @@ def _searxng(args: dict[str, Any], query: str, limit: int, offset: int, timeout:
     target = offset + limit
     collected: list[dict[str, Any]] = []
     last_payload: dict[str, Any] = {}
-    truncated = False
+    # 空页 break 说明结果集本来就到头了；不记录这一位的话，offset 超过总数时会被误报成
+    # 「页数上限内仍凑不够」或「结果为空，检查 json 格式」。
+    exhausted = False
     for page_number in range(1, MAX_PAGE_REQUESTS + 1):
         page_hits, last_payload = _searxng_page(url, query, page_number, timeout, target)
         if not page_hits:
+            exhausted = True
             break
         collected.extend(page_hits)
         if len(collected) >= target:
             break
-    else:
-        truncated = len(collected) < target
     hits = collected[offset : offset + limit]
+    # 空页才说明结果取尽；填满窗口或补页次数用尽时可能还有更多结果未返回。
+    truncated = not exhausted
     result: dict[str, Any] = {"backend": "searxng", "hits": hits, "truncated": truncated}
     if not hits:
         engines = last_payload.get("unresponsive_engines")
-        if truncated:
-            result["note"] = f"searxng returned fewer than offset {offset} results within {MAX_PAGE_REQUESTS} pages"
-        elif isinstance(engines, list) and engines:
+        names = ""
+        if offset == 0 and isinstance(engines, list) and engines:
             names = ", ".join(_clip_text(str(item), 80) for item in engines[:5] if _clip_text(str(item), 80))
+        if names:
             result["note"] = f"searxng returned no results; unresponsive engines: {names}"
+        elif exhausted:
+            if offset == 0 or not collected:
+                result["note"] = "searxng returned no results; check the instance's json format and engine health"
+            else:
+                result["note"] = f"searxng returned only {len(collected)} results; fewer than offset {offset}"
         else:
-            result["note"] = "searxng returned no results; check the instance's json format and engine health"
+            result["note"] = f"searxng returned fewer than offset {offset} results within {MAX_PAGE_REQUESTS} pages"
     return result
 
 

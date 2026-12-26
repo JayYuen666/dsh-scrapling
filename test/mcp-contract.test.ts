@@ -39,9 +39,10 @@ describe("mcpUrl", () => {
 
 describe("客户端钉版", () => {
   // 期望值逐字写死，不从 MCP_DEFAULT_CLIENT_PIN 派生：常量本身改坏时这一条必须红。
-  const DEV_LINE = "0.4.0-alpha.1";
+  const DEV_LINE = "0.4.0-alpha.2";
   const RELEASED_LINES: readonly string[] = [
     DEV_LINE,
+    "0.4.0-alpha.1",
     "0.3.0-rc.5",
     "0.3.0-rc.4",
     "0.3.0-rc.2",

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" id="dsh-settings" width="1180" height="720" viewBox="0 0 1180 720" preserveAspectRatio="xMidYMid meet" role="img" aria-labelledby="dsh-settings-title" aria-describedby="dsh-settings-desc" xml:lang="en" font-family="Inter, system-ui, -apple-system, 'Segoe UI', Arial, sans-serif" font-size="13">
   <title id="dsh-settings-title">DSH plugin · Settings card: seven groups, fifty-six fields</title>
-  <desc id="dsh-settings-desc">The scrapling settings card has seven groups and fifty-six fields: three for interpreter and data, sixteen tool switches, nine for extraction and output, five for browser behaviour, three for timeouts and teardown, seventeen for network and safety, and three for page Q&amp;A. Most values are read on every call; tool switches, provider switches, pythonBin, dataDir, timeouts, guard and sidecar environment need reassembly.</desc>
+  <desc id="dsh-settings-desc">The scrapling settings card has seven groups and fifty-six fields: three for interpreter and data, sixteen tool switches, nine for extraction and output, five for browser behaviour, three for timeouts and teardown, seventeen for network and safety, and three for page Q&amp;A. Most values are read on every call; pythonBin, dataDir, timeouts, guard and sidecar environment apply on the next call through sidecar relaunch or guard replay. Only tool switches, provider switches and failFastOnMissingPython need reassembly.</desc>
   <defs>
     <linearGradient id="dsh-settings-bg" x2="100%" y2="100%"><stop offset="0" stop-color="#0a1310"/><stop offset="1" stop-color="#080f0c"/></linearGradient>
     <linearGradient id="dsh-settings-accent"><stop offset="0" stop-color="#4ed17e"/><stop offset="1" stop-color="#38cfcf"/></linearGradient>
@@ -58,7 +58,7 @@
     <g transform="translate(0 132)">
       <rect width="500" height="120" rx="8" fill="#fff" fill-opacity=".03" stroke="#4ed17e" stroke-opacity=".45" stroke-width="1.1"/>
       <text x="16" y="22" class="strong" font-size="15">Reassemble</text><rect x="384" y="7" width="100" height="22" rx="11" class="chip"/><text x="434" y="22" class="badge" text-anchor="middle" font-size="11.5">few</text>
-      <g class="copy"><text x="16" y="48">16 tool switches, provideWebFetch / provideWebSearch,</text><text x="16" y="72">pythonBin / dataDir, timeouts, guard and sidecar env.</text><text x="16" y="96">Reassemble the host after saving.</text></g>
+      <g class="copy"><text x="16" y="48">16 tool switches, provideWebFetch / provideWebSearch,</text><text x="16" y="72">failFastOnMissingPython. Everything else applies on</text><text x="16" y="96">the next call via sidecar relaunch or guard replay.</text></g>
     </g>
     <g transform="translate(0 269)">
       <text x="16" y="22" class="strong" font-size="15">Switch needs a base</text><rect x="384" y="7" width="100" height="22" rx="11" class="chip"/><text x="434" y="22" class="badge" text-anchor="middle" font-size="11.5">deployment</text>

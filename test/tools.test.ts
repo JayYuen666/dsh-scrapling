@@ -6748,10 +6748,10 @@ describe("结果投影补全（schema 里声明的面必须在文本里看得见
       },
     ) as { text: string }[];
 
-    // links 只有 limit 一个旋钮：提示不能提 maxContentChars（它没有那个参数）。
+    // links 支持 limit 与 maxContentChars 两个旋钮：提示两者都要提，模型才知道该抬哪一个。
     expect(rendered[0]?.text).toContain("链接被截断");
     expect(rendered[0]?.text).toContain("limit");
-    expect(rendered[0]?.text).not.toContain("maxContentChars");
+    expect(rendered[0]?.text).toContain("maxContentChars");
     expect(rendered[0]?.text).toContain(MESSAGES.zh.outputRawNextHeading);
     expect(rendered[0]?.text).toContain(`raw-next: Raw -> ${LINKS_URL}/raw (raw)`);
     expect(rendered[0]?.text).toContain(MESSAGES.zh.linksNextCandidatesTruncationHint);

@@ -158,13 +158,27 @@ def _positive_int(value: Any, field: str, default: int) -> int:
     return value
 
 
+def _non_negative_int(value: Any, field: str, default: int) -> int:
+    """取一个非负整数；类型不对或为负就报错，而不是静默用默认值。
+
+    ``retries`` 用它：上游静态 Fetcher 把 0 和 None 都按「请求一次、不重试」处理
+    （``max(1, retries or 1)``），本包不应比上游更严。调用方需要上游正整数约束时
+    自行夹紧（例如浏览器会话的 ``RetriesCount``）。
+    """
+    if value is None:
+        return default
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise AdapterError("BAD_ARGS", f"{field} must be a non-negative integer")
+    return value
+
+
 def _bounded_int(value: Any, field: str, default: int, maximum: int) -> int:
     """取一个 ``1..maximum`` 的整数。
 
-    上限不是本包随口定的：上游把浏览器会话的这两个键写成 ``RetriesCount = Annotated[int,
-    Meta(ge=1, le=10)]`` 与 ``PagesCount = Annotated[int, Meta(ge=1, le=50)]``，越界值不在
-    Scrapling 里被拒，而是在它的 msgspec 校验层炸成 ``TypeError``，再由本包归成一次抓取失败。
-    这里先判，是为了把「旋钮拧过了」说成一句参数错误。
+    上限不是本包随口定的：上游把浏览器会话的 ``PagesCount`` 写成 ``Annotated[int,
+    Meta(ge=1, le=50)]``，越界值不在 Scrapling 里被拒，而是在它的 msgspec 校验层炸成
+    ``TypeError``，再由本包归成一次抓取失败。这里先判，是为了把「旋钮拧过了」说成一句
+    参数错误。
     """
     number = _positive_int(value, field, default)
     if number > maximum:
@@ -591,6 +605,8 @@ def _strip_active_content(page: Any) -> None:
 _MD_DATA_IMAGE = re.compile(r"!\[([^\]]*)\]\(\s*data:[^)]*\)", re.IGNORECASE)
 # HTML 路径：<img src="data:..."> 与 <source srcset="data:...">。
 _HTML_DATA_ATTR = re.compile(r"""(data:image/[^"'\s>]+)""", re.IGNORECASE)
+# JSON 字符串值里的裸 data URI：没有 Markdown 的 ![](...) 外壳，按属性正则之外的字符集收口。
+_BARE_DATA_IMAGE = re.compile(r"""data:image/[^\s"'<>\\]+""", re.IGNORECASE)
 # 代码围栏的分隔行。围栏**内部**的 data URI 必须原样保留 —— 那可能是教程里教的示例代码，
 # 剥掉它等于把文档本身改了。
 _FENCE = re.compile(r"\A\s*(?:```|~~~)")
@@ -633,6 +649,33 @@ def drop_data_uris(text: str, *, html: bool = False) -> str:
         else:
             out.append(_MD_DATA_IMAGE.sub(lambda m: f"[{m.group(1)}]", line))
     return "\n".join(out)
+
+
+def _drop_json_data_uris(value: Any) -> Any:
+    """递归清掉 JSON 值里的内嵌图片 data URI，保留代码围栏内文本。
+
+    JSON 响应常把整段 Markdown 或原始 data URI 放在字符串字段里；只在序列化后的整段文本
+    上跑 Markdown 规则会漏掉 ``{"image":"data:image/png;base64,..."}`` 这种裸字符串，而
+    先解析再逐字段处理既能覆盖两种形态，也不会把 JSON 结构当成正文改写。
+    """
+    if isinstance(value, str):
+        out: list[str] = []
+        in_fence = False
+        for line in value.split("\n"):
+            if _FENCE.match(line):
+                in_fence = not in_fence
+                out.append(line)
+            elif in_fence:
+                out.append(line)
+            else:
+                cleaned = _MD_DATA_IMAGE.sub(lambda m: f"[{m.group(1)}]", line)
+                out.append(_BARE_DATA_IMAGE.sub("data:…", cleaned))
+        return "\n".join(out)
+    if isinstance(value, list):
+        return [_drop_json_data_uris(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _drop_json_data_uris(item) for key, item in value.items()}
+    return value
 
 
 def _scoped_pages(page: Any, css_selector: str | None) -> list[Any]:  # 同上
@@ -721,11 +764,11 @@ def to_payload(
         except Exception as error:
             raw = getattr(response, "html_content", "") or getattr(response, "text", "")
             raise AdapterError("NOT_JSON", f"response is not JSON: {str(raw)[:200]}") from error
+        if strip_inline_images:
+            parsed = _drop_json_data_uris(parsed)
         text = json.dumps(parsed, ensure_ascii=False)
         # JSON 文本与正文走同一条剥图/清洗再封顶的路径：序列化之后的 data URI
         # 同样会白吃 maxContentChars 的额度，而且内联图片是模型读不懂的字节。
-        if strip_inline_images:
-            text = drop_data_uris(text)
         clipped, truncated = clip(text, max_content_chars)
     else:
         if extraction_type == "html":
@@ -801,7 +844,7 @@ def _static_params(args: dict[str, Any], url: str) -> dict[str, Any]:
     params: dict[str, Any] = {
         "timeout": _positive_number(args.get("timeoutSeconds"), "timeoutSeconds", DEFAULT_TIMEOUT_SECONDS),
         "follow_redirects": "safe",
-        "retries": _positive_int(args.get("retries"), "retries", 3),
+        "retries": _non_negative_int(args.get("retries"), "retries", 3),
     }
     rotator = guard.proxy_rotator_for(url)
     if rotator is not None:
@@ -1356,7 +1399,7 @@ def _browser_params(args: dict[str, Any], url: str, *, level: str = "session") -
     """
     params: dict[str, Any] = {
         "headless": bool(args.get("headless", True)),
-        "timeout": _positive_int(args.get("timeoutMs"), "timeoutMs", DEFAULT_TIMEOUT_MS),
+        "timeout": _bounded_int(args.get("timeoutMs"), "timeoutMs", DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS),
         "block_ads": bool(args.get("blockAds", False)),
         # Scrapling 在 _base.py 把 service_workers 硬编码成 "allow"；SW 接管的请求
         # 不经过 page.route，只有关掉它才能保证逐跳守卫覆盖全部出网。additional_args
@@ -1388,7 +1431,12 @@ def _browser_params(args: dict[str, Any], url: str, *, level: str = "session") -
     google_search = args.get("googleSearch")
     params["google_search"] = google_search if isinstance(google_search, bool) else False
     if args.get("retries") is not None:
-        params["retries"] = _bounded_int(args.get("retries"), "retries", 3, 10)
+        retries = _non_negative_int(args.get("retries"), "retries", 3)
+        if retries > 10:
+            raise AdapterError("BAD_ARGS", "retries must be between 0 and 10")
+        # 上游 PlaywrightConfig 的 RetriesCount 是 1..10，0 在这里表示「只尝试一次、
+        # 不重试」，对应上游的最小值 1。
+        params["retries"] = max(1, retries)
     if args.get("retryDelay") is not None:
         params["retry_delay"] = _positive_int(args.get("retryDelay"), "retryDelay", 1)
     if args.get("maxPages") is not None:
@@ -2018,11 +2066,54 @@ def capabilities() -> dict[str, Any]:
     report["remote"] = _remote_session_available() and browser_guard
     # 浏览器守卫覆盖面的那一半（WebSocket 握手）在这里报出：拦不住时 install 只会往 stderr
     # 记一行，而那要等第一个页面建起来才看得见 —— 排障的人得在装载阶段就知道。
-    report["websocketGuard"] = _websocket_guard_capability()
+    report["websocketGuard"] = browser_guard
     # 出口如实上报：用户得能一眼看出抓取会从哪里出去、以及本包到底有没有在管这件事。
     # server 只含 scheme://host:port，凭据不出现（见 guard.proxy_settings）。
     report["proxy"] = guard.proxy_settings()
     return report
+
+
+_RUNTIME_GUARD_ENV_NAMES: tuple[str, ...] = (
+    guard.ALLOWED_HOSTS_ENV,
+    guard.NAT64_PREFIXES_ENV,
+    guard.SYNTHETIC_RANGES_ENV,
+    guard.PROXY_ENV,
+    guard.PROXY_LIST_ENV,
+    guard.PROXY_ROTATION_STRATEGY_ENV,
+    guard.PROXY_BYPASS_ENV,
+    guard.ALLOW_WRITE_METHODS_ENV,
+    guard.ALLOW_BROWSER_ACTIONS_ENV,
+    guard.ALLOW_FILE_DOWNLOADS_ENV,
+)
+
+
+def guard_configure(args: dict[str, Any]) -> dict[str, Any]:
+    """按宿主当前设置刷新守卫与代理配置，不重启 sidecar。
+
+    宿主在 volatile 设置变化后、下一次真正请求之前调用：guard.py 的 configure_from_env
+    本来就支持二次调用（空值写回，撤掉的白名单不会继续有效），这里只负责校验新值写入
+    进程环境并触发重算。
+
+    :param args - 协议参数，形如 ``{"env": {环境变量名: 字符串值}}``
+    :returns - ``{applied: True, proxy: 代理摘要}``
+    :raises AdapterError: 载荷不是对象、带未知键或值不是字符串
+    """
+    raw = args.get("env")
+    if not isinstance(raw, dict):
+        raise AdapterError("BAD_ARGS", "guard.configure requires env to be an object")
+    unknown = next((key for key in raw if key not in _RUNTIME_GUARD_ENV_NAMES), None)
+    if unknown is not None:
+        raise AdapterError("BAD_ARGS", f"guard.configure got unknown env key: {unknown!r}")
+    updates: dict[str, str] = {}
+    for key in _RUNTIME_GUARD_ENV_NAMES:
+        if key not in raw:
+            continue
+        value = raw[key]
+        if not isinstance(value, str):
+            raise AdapterError("BAD_ARGS", f"guard.configure env[{key!r}] must be a string")
+        updates[key] = value
+    guard.apply_runtime_env(updates)
+    return {"applied": True, "proxy": guard.proxy_settings()}
 
 
 def _wrap_extraction(fn: Callable[[dict[str, Any]], dict[str, Any]], args: dict[str, Any]) -> dict[str, Any]:
@@ -2133,6 +2224,9 @@ class _SessionWorker:
         # 队列里，而 run() 的 done.result() 没有超时 —— 调用方会永久阻塞。用这个标记把
         # 「已停止」变成立刻可见的错误，而不是一次等不到回音的等待。
         self._closed = threading.Event()
+        # 检查 _closed 与入队、置 _closed 与投哨兵必须分别原子：否则 run 可能检查通过后
+        # 被 stop 抢先把哨兵排在前面，任务落在哨兵之后永远没人执行。
+        self._state_lock = threading.Lock()
         self._thread = threading.Thread(target=self._loop, daemon=True, name="session-worker")
         self._thread.start()
 
@@ -2160,10 +2254,8 @@ class _SessionWorker:
         :raises AdapterError: 这条线程已经停止，投进去也没有人会执行
         :raises BaseException: fn 抛什么这里就抛什么
         """
-        # 与 stop() 之间没有锁：检查通过之后 stop() 仍可能抢先取走哨兵。那个窗口里
-        # put 进队列的任务确实没人消费，所以下面的 result 必须带超时兜底。
-        if self._closed.is_set():
-            raise AdapterError("NO_SUCH_SESSION", "session has already been closed")
+        # 投递与 stop() 的哨兵入队在 _state_lock 下串行：任务要么在哨兵之前被执行，要么
+        # 看到已关闭直接失败。result 超时仍保留为任务自身卡死的兜底。
         done: concurrent.futures.Future[_T] = concurrent.futures.Future()
         # 新线程不会自动继承调用线程的 contextvar；每笔任务复制当前请求上下文，
         # 否则会话抓取/动作在属主线程上看不到 bridge 绑定的取消 token。
@@ -2176,7 +2268,10 @@ class _SessionWorker:
                 raise_if_cancelled()
             return fn()
 
-        self._jobs.put((lambda: context.run(invoke), done))
+        with self._state_lock:
+            if self._closed.is_set():
+                raise AdapterError("NO_SUCH_SESSION", "session has already been closed")
+            self._jobs.put((lambda: context.run(invoke), done))
         try:
             return done.result(timeout=_WORKER_RESULT_TIMEOUT_SECONDS)
         except concurrent.futures.TimeoutError:
@@ -2186,8 +2281,9 @@ class _SessionWorker:
 
     def stop(self) -> None:
         """发哨兵收线程。队列里的任务会先跑完，所以 close 之后 stop 是安全的。"""
-        self._closed.set()
-        self._jobs.put(None)
+        with self._state_lock:
+            self._closed.set()
+            self._jobs.put(None)
         self._thread.join(timeout=5.0)
 
     def alive(self) -> bool:
@@ -2399,7 +2495,10 @@ def session_open(args: dict[str, Any]) -> dict[str, Any]:
         if worker is not None:
             worker.stop()
         with _SESSION_LOCK:
-            _SESSIONS.pop(session_id, None)
+            # 构造期间 close_all_sessions 可能在异常到达前已经摘走占位并放出同名 id，
+            # 别的请求随后登记的新会话不能被这里无条件删掉。
+            if _SESSIONS.get(session_id) is placeholder:
+                _SESSIONS.pop(session_id, None)
         if isinstance(error, AdapterError):
             raise
         raise AdapterError("SESSION_OPEN_FAILED", f"{type(error).__name__}: {error}") from error
@@ -2668,7 +2767,7 @@ def session_act(args: dict[str, Any]) -> dict[str, Any]:
     max_actions = _positive_int(args.get("maxActions"), "maxActions", 20)
     if max_actions > 50:
         raise AdapterError("BAD_ARGS", "maxActions cannot exceed 50")
-    timeout_ms = _positive_int(args.get("timeoutMs"), "timeoutMs", DEFAULT_TIMEOUT_MS)
+    timeout_ms = _bounded_int(args.get("timeoutMs"), "timeoutMs", DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
     worker: _SessionWorker | None = entry["worker"]
     if worker is None:  # pragma: no cover —— 浏览器条目必有属主线程
         raise AdapterError("NO_SUCH_SESSION", "session has no owner thread")
@@ -2938,8 +3037,14 @@ def _close_entry(session_id: Any) -> None:
         # 浏览器会话的 close 是一次 Playwright 远端调用，必须在属主线程上做；转交进去
         # 还天然排在在途 fetch 之后 —— 「抓取进行中收到 close」会等抓取落地再关，而
         # 不是把一次正在跑的抓取从底下抽走。
-        worker.run(lambda: _release_entry(entry), cancellable=False)
-        worker.stop()
+        try:
+            worker.run(lambda: _release_entry(entry), cancellable=False)
+        except AdapterError:
+            # 属主线程已停止（或让不出执行权）：远端关闭已经做不到，至少直接尽力释放
+            # 本地句柄，不能让 closer 永远没人调。
+            _release_entry(entry)
+        finally:
+            worker.stop()
         return
     # static 没有属主线程，用 entry 锁：否则「抓取进行中收到 close」会把一次正在跑的
     # 抓取从底下抽走，而 close 这条路径看到的是一个已经拆掉的会话。
@@ -3110,11 +3215,13 @@ def _session_state(args: dict[str, Any], *, saving: bool) -> dict[str, Any]:
                             os.replace(backup, target_path)
                         backup = None
                     else:
-                        target_path.unlink(missing_ok=True)
+                        with contextlib.suppress(OSError):
+                            target_path.unlink(missing_ok=True)
                     raise
                 if backup is not None:
-                    backup.unlink(missing_ok=True)
-                    backup = None
+                    with contextlib.suppress(OSError):
+                        backup.unlink(missing_ok=True)
+                        backup = None
         else:
             worker.run(lambda: session.load_state(target_path.name))
             raise_if_cancelled()
@@ -3135,9 +3242,11 @@ def _session_state(args: dict[str, Any], *, saving: bool) -> dict[str, Any]:
         raise AdapterError("STATE_FAILED", f"{type(error).__name__}: {error}") from error
     finally:
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                temporary.unlink(missing_ok=True)
         if backup is not None:
-            backup.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                backup.unlink(missing_ok=True)
     return {"sessionId": session_id, "path": str(target_path), "saved": saving}
 
 
@@ -3162,10 +3271,17 @@ def session_state_load(args: dict[str, Any]) -> dict[str, Any]:
 def close_all_sessions() -> None:
     """关掉全部会话。进程退出与 sidecar 重启时调用。
 
-    浏览器会话留着不管的话，Chromium 进程会活过 sidecar 本身。
+    浏览器会话留着不管的话，Chromium 进程会活过 sidecar 本身。逐个隔离：一条会话
+    关不掉时仍要把其余的关完，不然一个坏条目会带着全部浏览器进程一起漏掉。
     """
     for session_id in list(_SESSIONS):
-        _close_entry(session_id)
+        try:
+            _close_entry(session_id)
+        except Exception as error:  # noqa: BLE001 —— 单个会话的失败不能中断其余会话关闭
+            print(
+                f"[sessions] failed to close {session_id}: {type(error).__name__}: {error}",
+                file=sys.stderr,
+            )
 
 
 # 爬虫放在独立模块：它要 import 本模块的 AdapterError，放进来就得绕开循环依赖。
@@ -3173,6 +3289,7 @@ from crawl import METHODS as CRAWL_METHODS  # noqa: E402
 
 METHODS.update(
     {
+        "guard.configure": guard_configure,
         "session.open": session_open,
         "session.fetch": session_fetch,
         "session.list": session_list,

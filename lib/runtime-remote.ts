@@ -40,11 +40,18 @@ export type RuntimeJobs = Pick<
   "start" | "attachController" | "list" | "get" | "readAt" | "kill"
 >;
 
+/** 静态值或每次现取的读取器：dataDir / pythonBin 是 volatile，设置卡改值不重跑 apply。 */
+export type RuntimeLiveValue = string | (() => string);
+
+function readLive(value: RuntimeLiveValue): string {
+  return typeof value === "string" ? value : value();
+}
+
 export interface RuntimeRemoteDeps {
-  dataDir: string;
+  dataDir: RuntimeLiveValue;
   repoRoot: string;
   /** 设置卡上的 pythonBin；空串落回“托管 → 仓内 → PATH”的既定顺序。 */
-  pythonBin: string;
+  pythonBin: RuntimeLiveValue;
   io: InstallerIO;
   /** 每次用时现读：作业后端可能在插件装上之后才出现，也可能被重载。 */
   jobsOf: () => RuntimeJobs | undefined;
@@ -77,7 +84,7 @@ function packFromLabel(label: string): RuntimePack | null {
 /**
  * 从作业元数据里取能力包。
  *
- * 钉版的 `@deepseek-ai/dsh-jobs` 0.4.0-alpha.1 的 `JobView` 只有 kind/label/description
+ * 钉版的 `@deepseek-ai/dsh-jobs` 0.4.0-alpha.2 的 `JobView` 只有 kind/label/description
  * 等字段，`JobSpec` 也没有可持久化的元数据槽（jobs-local 只登记固定字段），因此当前本包
  * 自建作业仍只能把 pack 写进 label。这里按可能的结构化位置做前向兼容：直接的 `pack`，
  * `meta`/`metadata` 里的 `pack`，以及结构化 `operation`（对象）里的 `pack`。
@@ -266,16 +273,17 @@ export class ScraplingRuntimeService extends TypertRemoteService {
     const jobs = this.deps.jobsOf();
     const job = this.jobView(jobs);
     const installing = job !== null && isLive(job.status) ? job.pack : undefined;
+    const dataDir = readLive(this.deps.dataDir);
     const python = resolveRuntime({
-      pythonBin: this.deps.pythonBin,
-      dataDir: this.deps.dataDir,
+      pythonBin: readLive(this.deps.pythonBin),
+      dataDir,
       repoRoot: this.deps.repoRoot,
     });
     return {
       ok: true,
       packs: await this.packsOrEmpty(installing),
       python: { path: python.pythonPath, via: python.via, version: python.version },
-      dataDir: this.deps.dataDir,
+      dataDir,
       jobsReady: jobs !== undefined,
       job,
     };
@@ -298,7 +306,7 @@ export class ScraplingRuntimeService extends TypertRemoteService {
     installing: RuntimePack | undefined,
   ): Promise<RuntimeStatusResult["packs"]> {
     try {
-      return await packStates(this.deps.dataDir, installing, this.deps.repoRoot);
+      return await packStates(readLive(this.deps.dataDir), installing, this.deps.repoRoot);
     } catch {
       return {};
     }
@@ -346,6 +354,7 @@ export class ScraplingRuntimeService extends TypertRemoteService {
       return refused(409, `another install is running: ${busy}`);
     }
     const pack = raw;
+    const dataDir = readLive(this.deps.dataDir);
     const controller = new AbortController();
     const spec: JobSpec = {
       kind: RUNTIME_JOB_KIND,
@@ -371,7 +380,7 @@ export class ScraplingRuntimeService extends TypertRemoteService {
         const done = (async (): Promise<JobOutcome> => {
           try {
             await this.deps.installPackFn(pack, {
-              dataDir: this.deps.dataDir,
+              dataDir,
               repoRoot: this.deps.repoRoot,
               io: this.deps.io,
               signal: controller.signal,

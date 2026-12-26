@@ -493,6 +493,11 @@ const KNOWN_UNREACHABLE: Record<string, string[]> = {
   // 观测里。下载工具真正跑起来时它们会由 execute 发出（tools.test.ts 的两阶段用例钉住）。
   "download.commit": ["token"],
   "download.abort": ["token"],
+  // guard.configure 与上面两条同类：它是 SidecarClient 在每次 call 前发现 guard 环境变量
+  // 与上次同步值不同时由 #syncGuardEnv 发出的内部帧，不是模型工具的入口帧；driveTools
+  // 用记录型假 Sidecar 只驱动工具，走不到 SidecarClient 内部同步（该路径由 sidecar.test
+  // 的「volatile 设置热更新」用例钉住）。env 这一键在 Python 侧由 guard_configure 逐键校验。
+  "guard.configure": ["env"],
 };
 
 /**
