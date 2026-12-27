@@ -64,7 +64,7 @@ const ROW_SESSION_KEY = "row.session";
  *  的名字，两者哪天拆开（比如一个分区放两张卡）时不该互相牵连。 */
 const SECTION_ID = "dsh-scrapling";
 
-/** 分区在导航里的位次：宿主已占 -10/0/10/20/25，本包三仓的分区排 30 起。 */
+/** 分区在导航里的位次：宿主已占 -10/0/10/20/25，相邻客户端插件的分区从 30 起依次排列。 */
 const SECTION_ORDER = 30;
 
 export interface RowField {
@@ -460,7 +460,7 @@ function ScraplingPanelSection(props: {
 /**
  * 首页头条的抓取环境注记。
  *
- * 核心能力包是其余能力包的前提：它没有就绪时不再报可用数，避免把 0/7 当成可用的环境。
+ * 核心能力包是其余能力包的前提；未就绪时不展示部分就绪数，避免把局部状态当成完整可用。
  */
 export function heroReadinessText(t: Translate, snapshot: RuntimeStatusResult): string {
   if (snapshot.packs.core !== "ready") {
@@ -473,7 +473,7 @@ export function heroReadinessText(t: Translate, snapshot: RuntimeStatusResult): 
 /**
  * 首页空会话头条：读取一次运行环境，成功时在宿主默认标题后追加就绪注记。
  *
- * 读取失败或没有远程读面时保留宿主传入的默认标题，首页不承担错误呈现。
+ * 核心能力未就绪时不展示部分就绪数；读取失败或没有远程读面时保留宿主传入的默认标题。
  */
 function ScraplingHeroHeadline(props: {
   readonly t: Translate;
@@ -493,16 +493,16 @@ function ScraplingHeroHeadline(props: {
   );
 }
 
-/** 本 Client 半注入的服务。三个都得在这儿 —— 见文件头第二条。 */
+/** 本 Client 半注入的服务；注入项须与文件头说明和运行时 inject 清单一致。 */
 const inject = ["slots", "configForms", "locale"];
 
 /**
  * Client 侧只声明用到的成员。
  *
- * 不直接用官方的 Context：客户端 ctx 的完整类型带几十个服务，而本包只需要 slots、effect
+ * 不直接用官方的 Context：客户端 ctx 的完整类型包含大量服务，而本包只需要 slots、effect
  * （两者都是 claimApply 与注册路径的要求），以及 configForms 与 locale 这两个卡片要用的。
- * 三个服务名同时出现在上面的 inject 清单里 —— 这个接口只是类型投影，运行时能不能取到由
- * cordis 按那份清单决定，两边必须一致。
+ * inject 清单中的服务名与本接口的字段一一对应；这个接口只是类型投影，运行时能不能取到由
+ * cordis 按 inject 清单决定，两边必须一致。
  */
 interface ClientFace {
   readonly slots: {
@@ -568,8 +568,8 @@ function registerToolViews(ctx: ClientFace): () => void {
 /**
  * 设置页导航图标（`settings.section.icon`）。
  *
- * 图形是 **scrapling 官方标记**（`src/scrapling-icon.ts` 里那两张遮罩位图）：用户要求三个仓
- * 都用官方图形。这里把官方图拆成「本体」与「高光」两层分别上色 —— 本体取 `currentColor`
+ * 图形使用 Scrapling 官方标记（`src/scrapling-icon.ts` 里那两张遮罩位图）。这里把官方图拆成
+ * 「本体」与「高光」两层分别上色 —— 本体取 `currentColor`
  * （跟随导航行前景色，深色主题是浅色、浅色主题是深色），高光保留官方绿。于是两种主题下
  * 都与官方图一致，而形状与 alpha 一个像素都没改。
  *

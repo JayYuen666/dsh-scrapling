@@ -710,12 +710,15 @@ def _response_metadata(response: Any, redirects: int) -> dict[str, Any]:
     """只收安全子集：不返回 cookie、set-cookie 或任何鉴权头。"""
     headers = getattr(response, "headers", {}) or {}
     request = getattr(response, "request", None)
+    method = getattr(response, "method", None)
+    if not method:
+        method = getattr(request, "method", None) or "GET"
     return {
         "contentType": _header_value(headers, "content-type"),
         "encoding": str(getattr(response, "encoding", "") or ""),
         "reason": str(getattr(response, "reason", "") or ""),
         "redirects": redirects,
-        "method": str(getattr(request, "method", "GET")),
+        "method": str(method),
     }
 
 
@@ -1282,8 +1285,9 @@ FETCH_LEVEL_KEYS = frozenset(
 # （blocked_domains / disable_resources / google_search / load_dom / wait_selector_state）
 # 在构造期是会话默认值，在 fetch 层也认、可以逐次覆盖；两张表做交集是预期行为，不是漂移。
 #
-# 它也不是上游构造字段的全集。`max_pages` / `retries` / `retry_delay` 上游确实收，但本包一个
-# 都不发；`extra_flags`、`selector_config`、`wait_selector` 等同样不在本包的会话构造路径上。
+# 它也不是上游构造字段的全集。`retries`、`retry_delay`、`max_pages` 只在模型显式传入时
+# 进入会话构造参数，未传入时沿用上游默认值；`extra_flags`、`selector_config`、
+# `wait_selector` 等不在会话构造路径上。
 # 刻意排除的两项是 `proxy`（会话开场时在 `_make_session` 另按 `default_proxy()` 定一次）与
 # `proxy_rotator`（上游轮换模式每次 fetch 新建 context，会丢掉会话的 cookie 与登录态）。
 # `contract_probe` 只对照 `FETCH_LEVEL_KEYS` 与上游 `_fetch_params`，不拿本表与上游比全集。
@@ -1704,7 +1708,7 @@ def capture(args: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def _fake_response(html: str, url: str, status: int) -> Any:
+def _fake_response(html: str, url: str, status: int, method: str = "GET") -> Any:
     """造一个不带网络的 ``Response``，让已有 HTML 走与抓取同一条归一化路径。
 
     调用方是 :mod:`session_page`（读会话当前页的 DOM）与测试夹具：正文清洗与截断只写在
@@ -1720,6 +1724,7 @@ def _fake_response(html: str, url: str, status: int) -> Any:
         cookies={},
         headers={},
         request_headers={},
+        method=method,
     )
 
 
@@ -2326,6 +2331,21 @@ def _remote_reuse_login(args: dict[str, Any]) -> bool:
     return value
 
 
+def _align_sync_page_capacity(session: Any, max_pages: int | None) -> None:
+    """补齐 0.5.4 同步浏览器会话未转发的页池容量。
+
+    同步 ``StealthySession`` 和 ``RemoteSession`` 会校验 ``max_pages``，但调用
+    ``SyncSession`` 时没有传入该参数，导致 ``page_pool.max_pages`` 保持默认值。
+    ``start()`` 不会重建页池，因此在启动前同步实例与页池容量。
+    """
+    if max_pages is None:
+        return
+    session.max_pages = max_pages
+    page_pool = getattr(session, "page_pool", None)
+    if page_pool is not None:
+        page_pool.max_pages = max_pages
+
+
 def _make_session(kind: str, args: dict[str, Any]) -> Any:
     """按类型造一个**已启动**的会话对象。
 
@@ -2399,6 +2419,7 @@ def _make_session(kind: str, args: dict[str, Any]) -> Any:
         from scrapling.fetchers import StealthySession
 
         session = StealthySession(**common)
+    _align_sync_page_capacity(session, common.get("max_pages"))
     session.start()
     return session, session
 

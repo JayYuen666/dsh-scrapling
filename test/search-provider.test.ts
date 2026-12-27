@@ -1,7 +1,7 @@
 // dsh-scrapling/test/search-provider.test.ts —— ctx.web search provider（检索 + 按策略读取）。
 //
-// 检索由 sidecar 的 search.discover 完成（Tavily/Bing 两条已验证路径），Host 只负责过闸、
-// 按 webFetchStrategy 读取前 N 条与截断。覆盖重点：策略分支、错误码、key 不回显、闸门与正文失败的语义。
+// 检索由 sidecar 的 search.discover 完成；JS 层负责后端选择、凭据与模型路线判断、URL 过闸、
+// 按抓取策略读取结果页以及正文截断。覆盖重点：策略分支、错误码、密钥不回显、闸门与正文失败语义。
 
 import { describe, expect, it, vi } from "vitest";
 import {

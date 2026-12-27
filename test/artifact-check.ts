@@ -16,5 +16,5 @@ export function artifactDrift(generated: string, committed: string, file: string
   const differing = committed
     .split("\n")
     .findIndex((text, index) => text !== generatedLines[index]);
-  return `${file} 从第 ${String(differing + 1)} 行起与当前源码的构建结果不同：跑 \`npm run build\` 重建后再验`;
+  return `${file} 从第 ${String(differing + 1)} 行起与当前源码的构建结果不同：跑 \`pnpm run build\` 重建后再验`;
 }

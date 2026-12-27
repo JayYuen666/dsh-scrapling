@@ -117,15 +117,15 @@ async function main() {
     await writeFile(path.join(install, "package.json"), '{"type":"module","private":true}\n');
     // 显式装可选 peer，模拟宿主；其余必装 peer 由 npm 按 tarball 的 peerDependencies 自动装。
     // 版本取本仓的 devDependency（编译与测试所对的精确宿主），不取 peer 范围：npm 会把
-    // peer 范围解析成 registry 上的另一格，与 tarball 其余 peer 的解析结果互斥
-    //（实测 dsh-tools rc.3 与 dsh-web rc.4 各自要求不同的 dsh-llm）。
+    // peer 范围解析成 registry 上的另一格，与 tarball 其余 peer 的解析结果互斥；
+    // 不同宿主包还可能要求同一共享依赖的不同版本。
     const manifest = JSON.parse(await readFile(path.join(repo, "package.json"), "utf8"));
     const hostTools = manifest.devDependencies?.["@deepseek-ai/dsh-tools"];
     assert.equal(typeof hostTools, "string", "package.json 缺 dsh-tools 的 devDependency 精确钉版");
-    // 把同一宿主线的全部 dsh-* peer 一起按 devDependency 的精确版装：只装 dsh-tools 时，
-    // npm 会按各自的 peer 范围解析出 rc.3/rc.4 混排的树，而这些宿主包互相要求同一个精确
-    // dsh-llm，安装因此必冲突。`@deepseek-ai/dsh` 本体的 peer 范围不以 `dsh-` 收尾，
-    // 上面那条前缀判据已经把它排除在名单之外（host.js 不 import 它）。
+    // 把同一宿主线的全部 dsh-* peer 一起按 devDependency 的精确版装：只装部分宿主包时，
+    // npm 可能按各自的 peer 范围解析出混用版本，而这些宿主包会共同依赖同一组内部包。
+    // `@deepseek-ai/dsh` 本体的 peer 范围不以 `dsh-` 收尾，上面那条前缀判据已经把它排除
+    // 在名单之外（host.js 不 import 它）。
     // --legacy-peer-deps：peer 写的是支持窗口，dev 线的精确版落在窗口文本外——宿主自己
     // 按 engines.dsh 以 includePrerelease 单独判兼容、不比较 peer，npm 的严格 peer 解析
     // 不认 includePrerelease，会把这组钉版当成冲突拒装；探测脚本要验的是出货内容可装可载，

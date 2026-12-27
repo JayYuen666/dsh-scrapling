@@ -52,7 +52,7 @@
     <g transform="translate(628 366)"><rect width="472" height="36" rx="9" class="dsh-soft"/><circle cx="20" cy="18" r="12" class="dsh-step-dot"/><text x="20" y="23" class="dsh-num">5</text><text x="42" y="23" class="dsh-copy"><tspan class="dsh-mono">PATH python3</tspan>（win32 为 <tspan class="dsh-mono">python</tspan>）</text></g>
     <path d="M628 413.5H1100" fill="none" stroke="#fff" stroke-opacity=".08"/>
     <text x="628" y="430" font-size="12.5" class="dsh-muted">venv 安装走 暂存目录 → <tspan class="dsh-mono">rewriteShebangs</tspan> → 原子改名</text>
-    <text x="628" y="448" font-size="12.5" class="dsh-muted">能力包 <tspan class="dsh-mono">core / browser / search / media / documents / mcp</tspan></text>
+    <text x="628" y="448" font-size="12.5" class="dsh-muted">能力包 <tspan class="dsh-mono">core/browser/search/media/documents/mcp/adaptive-redis</tspan></text>
   </g>
 
   <g font-size="13.5">

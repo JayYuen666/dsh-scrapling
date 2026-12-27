@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Scrapling web scraping",
-    "description": "Fetches and extracts web pages with self-healing selectors, browser rendering, session state and background crawling, driven by one resident Python process.",
+    "description": "Fetches and extracts web pages with self-healing selectors, browser rendering, session state and background crawling, available as native tools or an MCP server.",
     "detail": "docs/DETAIL.md"
   }
 }

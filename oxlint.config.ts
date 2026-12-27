@@ -8,7 +8,7 @@ import type {
  * 包级 off 已清零：
  * - `typescript/dot-notation` 用 `allowIndexSignaturePropertyAccess` 打开
  *   （索引签名上的方括号访问是 TS4111 的要求）；
- * - `node/no-top-level-await`、两条 `promise/prefer-await-to-*`、`promise/prefer-catch`、
+ * - `node/no-top-level-await`、`promise/prefer-await-to-*`、`promise/prefer-catch`、
  *   `unicorn/prefer-spread` 改为命中处的行内 `oxlint-disable-next-line`，规则在其余位置仍生效。
  *
  * 保留空表，让 `test/lint-deviations.test.ts` 继续有稳定的导入面。
@@ -33,7 +33,7 @@ export const OFF_REASONS = {} satisfies Record<string, OffJustification>;
  * - `test/**`：夹具造现场要写到磁盘；同步写在这里没有并发问题，但也不许外溢到 lib/ 与 host.ts。
  * - `lib/runtime.ts`：用 accessSync 判「venv 解释器还能不能跑」——插件装载期的一次性探测，
  *   不在热路径上，而基线的只读组不含这一枚。
- * - 包根三个门禁脚本：py-launcher.mjs 用 accessSync 探解释器可执行位；deps-check.mjs 用
+ * - 包根门禁脚本：py-launcher.mjs 用 accessSync 探解释器可执行位；deps-check.mjs 用
  *   spawnSync 跑解释器探测；eol-gate.mjs 用 execFileSync 调 git check-attr/ls-files。
  */
 export const SYNC_IO_SCOPES = [

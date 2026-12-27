@@ -534,7 +534,7 @@ describe("测试架：展开器与 effect 时机", () => {
     const rendered = expand(renderProbe());
 
     // 渲染期一次都不执行：effect 里那句 setCount 若在此刻跑，drawCard 的 cursor 归零会让
-    // 后续槽位错位，而本卡 55 个控件的断言仍可能全绿。
+    // 后续槽位错位，而本卡 56 个控件的断言仍可能全绿。
     expect(seen).toStrictEqual([]);
     expect(hostNodes(rendered)[0]?.props.value).toBe(0);
 
@@ -616,7 +616,7 @@ describe("scrapling 设置卡：渲染结构", () => {
 
   afterEach(runCleanups);
 
-  it("page 视图按字段表渲染 7 组、55 个控件，组标题与说明取自字典", () => {
+  it("page 视图按字段表渲染 7 组、56 个控件，组标题与说明取自字典", () => {
     const { form } = formOf({});
     const card = mountCard({ ...PAGE, t, form });
     const tree = card.tree();

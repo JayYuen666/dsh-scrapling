@@ -13,10 +13,9 @@ import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 
 const ROOT = import.meta.dirname;
-// 下限不再是一个手写的魔术数字：它取 package.json.files 里登记了几份 `py/*.py`，也就是
-// 「随包发布的那几份源文件」。原先写死 6 时，py/ 下有 14 份（10 随包 + 4 用例），删掉 8 份
-// 这条门禁照样绿，而 bandit 只是安静地少扫几份 —— 正是这行下限想防的「量空气」的弱化版。
-// 取登记数之后，少一份随包源文件就红，不需要有人记得回来改这个常量。
+// 下限取 package.json.files 中登记的 `py/*.py` 份数。递归计数还包含 py/tests/，因此这里
+// 只判断实际扫描面是否低于随包源文件数，不验证每个登记文件是否存在；逐文件存在性由打包
+// 与发布产物检查覆盖。读取 package.json 失败时退回 FALLBACK_MIN。
 const FALLBACK_MIN = 6;
 
 /**

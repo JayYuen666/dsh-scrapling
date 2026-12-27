@@ -143,8 +143,8 @@ describe("registerGuidanceSkill（指引全文注册成虚拟 skill）", () => {
 
   it("取服务本身抛错时也不抛，只回 false", () => {
     // 装配期 `ctx.get` 打在正在卸载的 fiber 上会抛。穿出去的后果不是少一枚 skill，而是
-    // 整条 apply 落 failed、插件装不上。接住它的是 shared 0.3.3 的 `registerSkill`（`ctx.get`
-    // 在它自己的 try 里）；本仓的 `registerGuidanceSkill` 只是转发，不再多包一层 catch。
+    // 整条 apply 落 failed、插件装不上。共享的 `registerSkill` 在内部捕获读取与注册异常；
+    // 本仓的 `registerGuidanceSkill` 只负责传入名称、说明和正文，不再多包一层 catch。
     const ctx = {
       get: (): unknown => {
         throw new Error("service is being disposed");

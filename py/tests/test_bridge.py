@@ -150,8 +150,7 @@ BING_JUNK_HTML = b"""<!doctype html><html><body>
 # 形状不对的 Tavily 回包：一条不是对象、一条没有 url、一条 url 是空串，加一条正常的。
 TAVILY_JUNK_PAYLOAD = b'{"results":[{"url":"https://a.test/1","title":"A"},42,{"title":"no url"},{"url":""}]}'
 
-# POST 版本的接口调用：网络摘要的 method 缺陷就落在这种记录上 —— 上游记的是 POST，
-# 早先的实现却从别的字段读成 GET。
+# POST 版本的接口调用：网络摘要必须保留上游记录的 POST 方法，不能从其他字段推断。
 POST_PAGE = b"""<!doctype html><html><head><title>POST Page</title></head>
 <body><div id="app">LOADING_PLACEHOLDER</div>
 <script>fetch('/api/data', {method: 'POST'}).then(function(r){return r.text()}).then(function(t){
@@ -164,9 +163,8 @@ passes = 0
 # 留了余量就等于允许最小的两三节静默消失，而那时 failures 照旧是空的。
 # 多加一条不需要动这里（只禁下降）；少一条就必须显式改这个数，改的人得说自己为什么少跑了。
 #
-# 下限分两档，档位由「这台机器能不能真起一次浏览器」决定：没有二进制时，依赖浏览器的那几节
-# 整段不参与（实测差 57 条），那不是静默消失。只写一档的后果实测过——该仓 CI 刻意不装浏览器，
-# 于是门禁红在环境上，红完读者先去怀疑代码。两档各自钉死、都只禁下降。
+# 下限分两档，档位由能否启动浏览器决定；缺少浏览器时，依赖浏览器的测试整段不参与，
+# 避免把环境依赖缺失误判成功能回退。两档各自钉死，且只允许增加。
 MIN_CHECKS_WITH_BROWSER = 1066
 MIN_CHECKS_WITHOUT_BROWSER = 983
 
@@ -744,8 +742,8 @@ def run(sidecar: Sidecar, base: str, caps: dict[str, Any]) -> None:
     check("静态路径不执行 JS（只看到占位）", "LOADING_PLACEHOLDER" in content, repr(content)[:120])
     check("静态路径拿不到渲染后内容", "Server Price" not in content, "静态路径不该渲染")
 
-    # cssSelector 此前只在 markdown 路径生效，html/text 拿到它却悄悄返回整页 ——
-    # 三条路径现在同一种做法：命中 0 个元素就给空正文，不回退成整页。
+    # cssSelector 在 markdown、html、text 三条路径上采用同一契约：
+    # 命中 0 个元素时返回空正文，不回退成整页。
     answer = sidecar.call("fetch", {"url": f"{base}/", "cssSelector": "#app", "extractionType": "html"})
     html_content = answer.get("result", {}).get("content", "")
     check(
@@ -1247,7 +1245,7 @@ def run_guard() -> None:
 
 
 def run_guard_hardening() -> None:  # noqa: C901 —— 安全边界用例按主题平铺
-    """本轮加固的边界分支：NAT64 本地用途、多播、代理语法、context 路由与异常关闭。"""
+    """URL 守卫的边界分支：NAT64 本地用途、多播、代理语法、context 路由与异常关闭。"""
     sys.path.insert(0, str(PY_DIR))
     import ipaddress
     from unittest.mock import patch
@@ -4359,6 +4357,37 @@ def run_remote_session_units() -> None:
                 check(label, False, "放行")
             except adapters.AdapterError as error:
                 check(label, error.code == "BAD_ARGS", error.code)
+
+    class _PagePoolStub:
+        def __init__(self) -> None:
+            self.max_pages = 1
+
+    class _BareSession:
+        pass
+
+    class _PageLimitSession:
+        def __init__(self, **kwargs: Any) -> None:
+            self.max_pages = kwargs.get("max_pages", 1)
+            self.page_pool = _PagePoolStub()
+
+        def start(self) -> None:
+            return None
+
+    with patch.object(fetchers, "StealthySession", _PageLimitSession):
+        limited, _ = adapters._make_session("stealth", {"maxPages": 7})
+    check(
+        "同步浏览器会话在启动前补齐实例和页池容量",
+        limited.max_pages == 7 and limited.page_pool.max_pages == 7,
+        f"{limited.max_pages}/{limited.page_pool.max_pages}",
+    )
+
+    bare_session = _BareSession()
+    adapters._align_sync_page_capacity(bare_session, 4)
+    check(
+        "没有页池属性的会话只更新实例容量",
+        getattr(bare_session, "max_pages", None) == 4 and not hasattr(bare_session, "page_pool"),
+        repr(bare_session.__dict__),
+    )
 
     check("能力帧报告 remote", adapters.capabilities().get("remote") is True, repr(adapters.capabilities()))
 

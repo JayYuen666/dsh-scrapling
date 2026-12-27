@@ -211,7 +211,7 @@ export function createWebFetchProvider(deps: WebProviderDeps): WebFetchProvider 
      * 抓一个 URL。
      *
      * `ctx.web` 的请求里只有 url，所以读取策略来自 `webFetchStrategy`；
-     * 需要 cssSelector / render / stealth 的走本插件那七个工具，不要用这条路径。
+     * 需要 cssSelector、渲染或浏览器 stealth 配置的请求走对应的抓取工具，不要用这条路径。
      *
      * @param request - 请求
      * @param signal - 取消信号

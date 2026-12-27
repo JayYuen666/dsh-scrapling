@@ -84,8 +84,8 @@ function packFromLabel(label: string): RuntimePack | null {
 /**
  * 从作业元数据里取能力包。
  *
- * 钉版的 `@deepseek-ai/dsh-jobs` 0.4.0-alpha.2 的 `JobView` 只有 kind/label/description
- * 等字段，`JobSpec` 也没有可持久化的元数据槽（jobs-local 只登记固定字段），因此当前本包
+ * 钉版的 `@deepseek-ai/dsh-jobs` 0.4.0-rc.1 的 `JobView` 包含 kind/label/description
+ * 等字段，`JobSpec` 也没有可持久化的元数据槽，因此当前本包
  * 自建作业仍只能把 pack 写进 label。这里按可能的结构化位置做前向兼容：直接的 `pack`，
  * `meta`/`metadata` 里的 `pack`，以及结构化 `operation`（对象）里的 `pack`。
  * 取值不是已知能力包时返回 null，由 {@link packFromLabel} 兜底。

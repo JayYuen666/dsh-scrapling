@@ -160,9 +160,8 @@ def _download_dir(args: dict[str, Any]) -> Path:
 def _max_bytes(args: dict[str, Any]) -> int:
     """下载字节上限。
 
-    部署侧的 ``downloadMaxBytes`` 是**硬上限**：模型给的 ``maxBytes`` 只能在它下面
-    往下收，不能把它顶掉。早先只在 ``maxBytes`` 缺席时才读部署项，于是模型随手写一个
-    大数就绕过了运维定的那道闸。
+    部署侧的 ``downloadMaxBytes`` 是硬上限：模型给的 ``maxBytes`` 只能在它下面收窄，
+    不能把它顶掉。
     """
     deployment = args.get("deployment")
     configured = deployment.get("downloadMaxBytes") if isinstance(deployment, dict) else None

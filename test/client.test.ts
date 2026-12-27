@@ -351,7 +351,7 @@ const EXPECTED_SECTION_ORDER = 30;
 /**
  * 替身里渲染器的登记键。
  *
- * 只用 slot 名当键会把 20 个 key 各不相同的 toolview 压成同一格（后写的盖掉前面的），
+ * 只用 slot 名当键会把各工具 key 不同的 toolview 压成同一格（后写的盖掉前面的），
  * 于是「按具体工具取渲染器」这种断言写不出来。宿主本来就是按 name+key 登记的。
  */
 const rendererKey = (slot: string, key: string): string => `${slot}:${key}`;
@@ -539,7 +539,7 @@ function harness(names: readonly string[] = ["slots", "configForms", "locale"]):
  * 造替身、复位 HMR 幂等标记、跑一次 apply，把替身记下的东西交给用例断言。
  *
  * 入口只有一个：模块在本文件顶部就是静态导入的（幂等标记在每次调用前复位，动态 import
- * 不带任何必要性），所以「谁能跑 apply」不再散在九个用例里各写一遍。
+ * 不带任何必要性），所以「谁能跑 apply」不必在各用例中重复构造。
  *
  * @param names - 交给 ctx 的 inject 清单（默认交齐本包声明的三枚）
  * @returns 替身记下的注册、渲染器、字典与 configForms 取用记录
@@ -878,8 +878,8 @@ describe("apply", () => {
       `locale:${LOCALE_NS}/en`,
       `locale:${LOCALE_NS}/zh`,
     ]);
-    // 结果行的注销走的是 slots.register 交回的那一位：20 个工具一位都不能少，
-    // 少一位就是宿主重载后残留一个渲染器。
+    // 结果行的注销走的是 slots.register 交回的那一位：每个结果行工具都要能注销，
+    // 少一个就可能在宿主重载后残留渲染器。
     expect(disposed.filter((entry) => entry.startsWith("slot:scrapling_"))).toHaveLength(
       ROW_TOOLS.length,
     );
@@ -891,7 +891,7 @@ describe("apply", () => {
 
     // 先钉「第一次确实登记满了」：一次都没注册时（标记没复位、claimApply 认为已应用过），
     // 下面那句「长度没变」照样成立 —— 那是最严重的坏形状，不能被当成幂等。
-    // +5 = 设置卡 + 设置页一级分区 + 导航图标 + 会话侧栏小节 + 首页头条（本包在客户端一共贡献六个面）。
+    // 其余五项分别是设置卡、设置页一级分区、导航图标、会话侧栏小节和首页头条。
     expect(first).toBe(ROW_TOOLS.length + 5);
 
     apply(ctx as never);

@@ -254,9 +254,8 @@ def _redact_opaque_userinfo(text: str) -> str:
 def _urlsplit(raw: str) -> SplitResult:
     """调用 ``urlsplit``，随后清掉它的进程级缓存。
 
-    CPython 3.14 的 ``urlsplit`` 带 ``lru_cache``；原始 URL 会作为 key 留在进程里。用户
-    明确要求「调用后清缓存」，所以这里在 finally 里清，解析失败也清。3.9 没有这个属性，
-    直接跳过。
+    CPython 3.14 的 ``urlsplit`` 带 ``lru_cache``，原始 URL 可能作为缓存键留在进程内；
+    解析后在 finally 中清理，解析失败也清理。旧版本没有该属性时跳过。
 
     :param raw: 原始 URL
     :returns: ``urllib.parse.SplitResult``

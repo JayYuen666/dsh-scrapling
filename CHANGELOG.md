@@ -6,6 +6,20 @@
 标准六类之外的小节（本仓的 `Boundaries` 收各版本的验证范围与能力边界，即哪些平台/档位真跑过、
 哪些只到本地夹具为止）。
 
+## 0.3.4
+
+### dsh `0.4.0-rc.1` 与 Scrapling 0.5.4 契约修复
+
+#### Changed
+
+- **宿主线前移到 `0.4.0-rc.1`。** `engines.dsh`、dsh 家族 peer 与精确 devDependencies 统一到 `0.4.0-rc.1`；`@deepseek-ai/cordis` 到 `4.3.0`；`MCP_DEFAULT_CLIENT_PIN` 改为 `0.4.0-rc.1`，放行名单保留 `0.4.0-alpha.3`、`0.4.0-alpha.2`、`0.4.0-alpha.1` 与更早版本；两份 README 与 `THIRD_PARTY_NOTICES.md` 同步，`lib/runtime-remote.ts` 的宿主作业注释同步到 rc.1。
+
+#### Fixed
+
+- **静态 POST 响应的元数据方法。** `py/adapters.py` 的 `_response_metadata` 优先读取 `Response.method`，仅在该字段缺失或为空时回退 `response.request.method`，避免一次性静态抓取的 `Response.request` 为空时把 POST 报成 GET。
+- **同步浏览器会话的 `max_pages` 未进入页池。** 会话启动前把已校验的 `max_pages` 同步到实例与 `page_pool.max_pages`（存在时），本机 `StealthySession` 与 `RemoteSession` 共用；未传时不改变上游默认值。
+- **Python 测试新增元数据方法、无 `page_pool` 兼容分支、页池容量与无参数早退断言；测试数增至 2354 项，13 份发布源文件覆盖率保持 100%。**
+
 ## 0.3.3
 
 ### 审查修复：volatile 设置热更新、守卫与生命周期收口

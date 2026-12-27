@@ -1425,8 +1425,8 @@ function startCrawlJob(
   label: string,
   run: CrawlJobRunner,
 ): Promise<string> {
-  // jobs 是**可选服务**：并非每个 profile 都装了作业后端，而爬虫默认也是关的，因此它不在
-  // inject 里。文档的规则是可选服务一律用 ctx.get(name) 取 —— 属性代理 ctx.jobs 走的是
+  // jobs 是可选服务：并非每个 profile 都装了作业后端，因此它不在 inject 里。文档的规则是
+  // 可选服务一律用 ctx.get(name) 取 —— 属性代理 ctx.jobs 走的是
   // 只向祖先的 fiber 遍历（cordis vendor/cordis/src/reflect.ts），而 jobs 由兄弟 fiber 提供时
   // 那次遍历会一路走到 root 然后抛错；ctx.get 走全局 isolate store，与拓扑无关。
   // 在使用点取而不是 apply 时取一次：作业后端可能在插件装上之后才出现。
@@ -1631,7 +1631,7 @@ export function createUrlGate(config: Config): (url: string) => Promise<string> 
 /**
  * 两个 web provider 共用的热改项读取器。
  *
- * 十位 `.volatile()` 的部署项在这里各对应一枚取值函数：设置卡改值**不会重跑 `apply`**
+ * 下列 provider 相关的 `.volatile()` 设置各对应一枚取值函数：设置卡改值**不会重跑 `apply`**
  * （宿主只把新值提交给已装好的那份配置引用），所以任何在装配时抄下值的写法都会让旋钮
  * 失效而毫无征兆。抽成具名工厂有两个好处：两个 provider 只有一处口径，且「读取器真的每次
  * 现取」可以直接对着它测 —— 不必为了覆盖五个箭头去真起一个 sidecar。
@@ -1716,7 +1716,7 @@ function searchProviderOf(
 ): WebSearchProvider {
   return createWebSearchProvider({
     sidecar,
-    // 十位热改项一律传读取器，与非热改的部署值分开写（见 providerReadersOf）。
+    // provider 相关的热改项一律传读取器，与非热改的部署值分开写（见 providerReadersOf）。
     ...providerReadersOf(config),
     apiEndpoint: config.tavilyApiEndpoint,
     bingEndpoint: config.bingEndpoint,
@@ -2125,7 +2125,7 @@ type BaseSettings = Omit<ToolSettings, "maxOutputBytes">;
  * 而工具 builder 每个只被调用一次（`ctx.tools.register(spec.build(deps))`）。要交出去的
  * 必须是 {@link settingsViewOf} 包出来的活视图。
  *
- * 抽出来是为了让 apply() 只留「注册哪些、按什么顺序」这条主干；两百多行的注册循环里再夹一
+ * 抽出来是为了让 apply() 只留「注册哪些、按什么顺序」这条主干；较长的注册循环里再夹一
  * 整份字段表会把真正的分支淹没。
  *
  * @param config - 已解析的设置
@@ -2392,7 +2392,7 @@ function warnScraplingMissing(ctx: Context, plan: ToolPlan, python: PythonChoice
  *
  * 为什么挂在 `guidance` 上、不再自己注册一段：「这个 scope 能不能看见某个工具」在 alpha.3 有
  * 两个答案 —— `ctx.tools.get()` 答的是**根注册表**的入口，而原生根只列入口、PTC 根只列
- * `run_code`（程序里绑定的这二十个工具全都不在里面）。自己按 `get()` 判可见性，PTC 档会把
+ * `run_code`（程序里绑定的工具全都不在里面）。自己按 `get()` 判可见性，PTC 档会把
  * 摘要整段吞掉。`guidance` 判的是「查看方作用域的注册项是否解析到这个确切定义」，原生声明、
  * PTC 程序绑定、`restrict()` 与更近的同名定义四种情况一并覆盖 —— 宿主把这条通道留给
  * 「早于该规则的既有提示词文本」，本段正是其中之一。

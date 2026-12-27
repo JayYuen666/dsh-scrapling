@@ -449,9 +449,8 @@ describe("runCli", () => {
     expect(lines.join("\n")).toContain("dry-run");
   });
 
-  // --apply 只表示"允许落地"，--dry-run 表示"这一次仍然别落地"。两个一起给时后者胜：
-  // 修复前这一条会调 installPackFn（真跑就是下载 ~327MB 并改写 runtime），所以判据要看
-  // 安装入口有没有被调用 + dataDir 里有没有新东西，而不是只看退出码。
+  // --apply 只表示允许落地，--dry-run 表示这一次仍然别落地；两个一起给时后者生效。
+  // 判据要看安装入口有没有被调用以及 dataDir 里有没有新东西，不能只看退出码。
   it("--apply 与 --dry-run 同时给出时按 dry-run 走：不下载、也不写 runtime", async () => {
     const { deps, calls, lines, dataDir } = harness();
 

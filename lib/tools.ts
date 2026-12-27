@@ -117,10 +117,9 @@ export interface ToolDeps {
   readonly attachments?: AttachmentSaver | undefined;
   /** 当前语言的文案目录；缺省按中文。
    *
-   *  为什么是可选而不是必填：本仓 181 处测试夹具都在造 `ToolDeps` 字面量，把它们全部改成
-   *  带 `messages` 只会让夹具多一行噪音，而漏传在产品里**只有 host.ts 一处构造点**。
-   *  真实链路是否取到了英文由 `test/i18n.test.ts` 端到端钉住（按英文装配 20 个工具、断言
-   *  描述与参数说明里零中文字符），不靠这一位「必填」来保证。
+   *  为什么是可选而不是必填：测试夹具大量构造 `ToolDeps` 字面量，强制传入会增加重复设置；
+   *  产品代码的构造点集中在 `host.ts`。
+   *  英文文案链路由 `test/i18n.test.ts` 端到端覆盖，断言装配后工具的描述与参数说明不含中文字符。
    */
   readonly messages?: ScraplingMessages | undefined;
 }

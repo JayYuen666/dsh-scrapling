@@ -39,9 +39,11 @@ describe("mcpUrl", () => {
 
 describe("客户端钉版", () => {
   // 期望值逐字写死，不从 MCP_DEFAULT_CLIENT_PIN 派生：常量本身改坏时这一条必须红。
-  const DEV_LINE = "0.4.0-alpha.2";
+  const DEV_LINE = "0.4.0-rc.1";
   const RELEASED_LINES: readonly string[] = [
     DEV_LINE,
+    "0.4.0-alpha.3",
+    "0.4.0-alpha.2",
     "0.4.0-alpha.1",
     "0.3.0-rc.5",
     "0.3.0-rc.4",
@@ -57,7 +59,7 @@ describe("客户端钉版", () => {
     expect(MCP_DEFAULT_CLIENT_PIN).toBe(DEV_LINE);
   });
 
-  it("窗口内每个宿主预发布的同版都放行", () => {
+  it("放行名单中的每个钉版都能生成安装命令", () => {
     for (const pin of RELEASED_LINES) {
       expect(clientInstallCommand(pin as never)).toContain(`@deepseek-ai/dsh-mcp-client@${pin}`);
     }

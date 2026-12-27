@@ -1,9 +1,7 @@
-// lib/skill.ts —— 把十六段工具指引注册成一枚**虚拟 skill**（rc.2 的 `ctx.skills.register()`）。
+// lib/skill.ts —— 把工具指引注册成一枚虚拟 skill（`ctx.skills.register()`）。
 //
-// 为什么要有这一层：指引全文（`guidanceFor` 的产物）原本整段常驻 systemPrompt，全开时中文
-// 2.3KB、英文 2.9KB，每个会话都要背。而其中「选错抓取方式会白花时间或漏内容」的只有少数几条
-// （静态优先、渲染更慢更吃内存、整站走 crawl），其余是二十个工具各自「什么时候换到它」的细则，
-// 只在真要用的时候才需要。所以拆成两份：
+// 指引全文（`guidanceFor` 的产物）原本常驻 systemPrompt；静态优先、渲染成本、整站抓取等通用
+// 判断适合保留在摘要里，各工具的选用细则只在调用相关能力时加载。因此拆成两份：
 //   · systemPrompt 只留摘要（`messages.guidanceSummary`），逐条对应「不做就会走错路」；
 //   · 全文注册成 skill，模型按名加载（`skill({ name: "scrapling" })`）。
 //
@@ -11,9 +9,8 @@
 // `registerSkill(ctx, spec)` 承担「取可选服务 → 判形状 → 空正文不注册 → register → 回布尔」。
 // 本文件只剩两样本仓自己的东西：skill 名，与把正文收成 spec 的那一层。
 //
-// 与另外两个带 skill 的插件相比有一处关键差别：那两仓注册的是**静态规则全文**，而这里的
-// 全文依赖运行环境 —— 没装 Chromium 的机器上 render / capture_xhr 那几句本来就不该出现
-// （README 承诺「关掉某个工具时它的指引段一并消失」）。所以正文由调用点算好再传进来，
+// 指引全文依赖运行环境：未安装 Chromium 或关闭对应工具时，相关指引不应出现
+// （README 承诺关闭工具后其指引段一并消失）。正文由调用点计算后传入，
 // 本模块只负责注册，不自己去拼。
 //
 // 正文为空时不注册（**这条判据现在由 shared 承担**）：一句指引都没有时（全关，或 sidecar
@@ -43,8 +40,7 @@ export const SKILL_NAME = "scrapling";
  * （与工具描述、参数说明同源，三处各取一次就会出现「工具描述是中文、skill 正文是英文」的
  * 错位），可见性由装配时的注册状态决定（没装浏览器的机器不该读到 render 那几句）。
  *
- * @param ctx - 只需 `get`（读可选服务），不要求 skills 进 inject；带上 `effect` 时注册的
- *   撤销权交给插件 fiber（见文件头）
+ * @param ctx - 提供可选技能服务的读取入口；支持 effect 时，注册撤销权由插件 fiber 管理。
  * @param content - 指引全文（装配时 `guidanceFor` 的产物）
  * @param description - skill 目录里那行说明（模型据此决定要不要加载）
  * @returns 注册成功与否；未装载 skill 服务、或正文为空时为 false（不抛，摘要段照旧生效）
@@ -54,10 +50,6 @@ export function registerGuidanceSkill(
   content: string,
   description: string,
 ): boolean {
-  // 这里不再包 try：shared 0.3.3 起 `registerSkill` 自己接住「取服务」那一步的抛错（它的
-  // `ctx.get` 在 try 里），函数契约就是「任何失败形态都回 false、不抛」。本仓曾经在外面多包
-  // 一层 catch，那层从那一刻起就不可能命中——留着只会让 `get` 抛错的路径在覆盖率上显示成
-  // 「有分支保护」，而真正保护它的是 shared。宿主装配期 `ctx.get` 打在正在卸载的 fiber 上仍
-  // 会抛，但接住它的是 shared，不是这里。
+  // registerSkill 负责捕获可选服务读取和注册异常，并按契约返回 false；调用方无需再包 try/catch。
   return registerSkill(ctx, { name: SKILL_NAME, description, content });
 }

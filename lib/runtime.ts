@@ -70,7 +70,7 @@ const RUNTIME_ASSET_SCHEMA = z.object({
   arch: z.literal("arm64"),
   pythonVersion: z.string().regex(PYTHON_VERSION, "pythonVersion 必须是三段数字的版本号"),
   release: z.string(),
-  // `z.url()` 只校验形态，不限定协议与主机：`http://` 明文下载 25 MB 的可执行解释器，
+  // `z.url()` 只校验形态，不限定协议与主机：明文 HTTP 下载可执行解释器，
   // 或 `file:///…` 直接读本机文件都算「合法 URL」。安装器把这一位原样交给 curl / io.download，
   // 所以协议必须在清单这一层就收死（https 一个）。
   url: z

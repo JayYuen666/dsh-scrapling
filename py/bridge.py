@@ -31,8 +31,7 @@
 3. **读 stdin 要按字节自行切行。** 逐帧读取既不能等 ``read(n)`` 读满（管道上会一直
    空等），也不能让 ``readline()`` 把整行先吃进内存（超长残帧会先占住无界缓冲）；
    因此按块取字节、在自建的缓冲区里切行并增量判长。
-4. **worker 数与并发上限一致。** 浏览器抓取很吃内存（每个 Chromium 实例数百 MB），
-   无上限会让几个并行的工具调用把机器拖垮。
+4. **worker 数与并发上限一致。** 浏览器抓取的内存占用较高，无上限会让多个并行工具调用耗尽机器资源。
 
 用法（``-u`` 关缓冲、``-I`` 隔离，避免用户 site-packages 里的同名模块把 scrapling 顶掉）::
 
@@ -170,8 +169,7 @@ MAX_QUEUE_DEPTH = MAX_INFLIGHT * 4
 DEFAULT_SHUTDOWN_GRACE_SECONDS = 5.0
 # 单次关机的上限：再长也只是把「有界关机」变回无界。
 MAX_SHUTDOWN_GRACE_SECONDS = 600.0
-# 给定型收尾留的余量：ack 写帧与进程退出实测约 80ms（空转），取 10% 且不少于 150ms，
-# 免得小宽限下把预算算成负数。
+# 给收尾留余量，比例、下限与上限由下面的常量限定，避免小宽限下把预算算成负数。
 SHUTDOWN_RESERVE_RATIO = 0.1
 SHUTDOWN_RESERVE_FLOOR = 0.15
 SHUTDOWN_RESERVE_CEILING = 0.5

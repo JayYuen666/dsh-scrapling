@@ -53,8 +53,7 @@ const FIX_UP = [
 /**
  * 让整套件失败，并保证原因真的落到人眼前。
  *
- * 实测 vitest 5.0.5 + vite 8.3.5：从 globalSetup 抛出的 Error 到不了终端 —— vite 的 module-runner
- * 格式化这个栈时自己抛 `TypeError: code.charCodeAt is not a function`，日志里只剩那句
+ * 某些 vitest/vite 版本会在 globalSetup 抛错后格式化错误栈时再次抛错，日志只剩
  * 「No test files found」。所以先写 stderr 再抛：抛出保住「一个用例都不跑」的 fail-closed
  * （退出码 1），写出去的那几行保证读得到原因。
  *
@@ -293,8 +292,8 @@ function requireBridge(): void {
 /**
  * 用同一支解释器真跑一次，问出浏览器可执行文件的路径，再判那个路径本身。
  *
- * 为什么不用 existsSync 猜缓存目录：patchright 的缓存布局带版本号（chromium-1248 vs -1255），
- * 猜一个必然在干净机器上失效；而生产侧的 `_probe_browser` 也是问 patchright 要路径。探针读出
+ * 为什么不用 existsSync 猜缓存目录：patchright 的缓存目录名包含浏览器版本，固定路径会随
+ * 版本变化失效；而生产侧的 `_probe_browser` 也是问 patchright 要路径。探针读出
  * 来的那一行经过 `browserPathOf` 之后交给 `browserRefusal` 判，与生产读的是同一个字符串。
  *
  * @returns 无；探针跑不起来或路径不可用时抛出
@@ -317,7 +316,7 @@ async function requireBrowser(): Promise<void> {
   child.stderr.on("data", (chunk: string) => {
     stderr += chunk;
   });
-  // 探针只在配置阶段跑一次（实测 0.4s 量级），但驱动起不来时不能把整套件挂死在这里：
+  // 探针只在配置阶段执行一次；驱动起不来时不能把整套件挂死在这里。
   // 超时按「跑不起来」处理，理由与别的失败一样点名那一支解释器。
   //
   // 子进程只有事件式 API，没有现成 Promise 能 await（与 lib/installer.ts 的 runOnce 同一形态）。

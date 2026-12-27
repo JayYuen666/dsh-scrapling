@@ -1,13 +1,197 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="486" height="480" viewBox="0 0 486 480" role="img" aria-label="scrapling">
-<!-- scrapling 官方标记。图形来自 https://scrapling.readthedocs.io/zh-cn/latest/assets/logo.png
-     （486x480 PNG，BSD 3-Clause，Copyright (c) 2024 Karim shoair），形状与 alpha 未改动；
-     这里按 DSH 主题把它拆成「本体」与「高光」两张遮罩并各自上色 —— 本体取强调色、高光保留官方绿。
-     许可与出处见 THIRD_PARTY_NOTICES.md 的 “scrapling artwork” 一节。 -->
-<title>scrapling</title>
-<defs>
-<mask id="scr-body" maskUnits="userSpaceOnUse" x="0" y="0" width="486" height="480"><image width="486" height="480" href="data:image/png;base64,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"/></mask>
-<mask id="scr-accent" maskUnits="userSpaceOnUse" x="0" y="0" width="486" height="480"><image width="486" height="480" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAQAAAD41aSMAAAEpElEQVR42u2dwbWrIBCG00R2dmAF7mzCJtzZgRW4swmbyM4OrMCdTfAw18TkxRhRENCPf3ffeeck8w0zw0DgIi7IpjABAACAAAAABAAAIAAAAAEAAAgAAEAAAAACAAAQAACAAAAABAAAIAAAAAEAAAgAAEAHB5ALITpRSaUiAsD+KsU4WokhEyEA9tRNfI5azgYA7KRYJDIMVf+B6I4Xjnz4kIH0/Eoavx8JAOzNiUI0AEAAAAACAAAQAACAAAAABAAAIAAAAAEAAAgAAEAAAAACAAAQAACAAAAABAAAIAAAAAEAAAgAAEAAAAACAAAQAACAAAAAAGACAAAAAQAACAAAQAAAAAIAABAAAIAAAAAEAAAgAAAAuQUgut9mnmA8WwCK4S5/EFgCEDyfVQCBpRyQDgAqDGgrCRdHfVLEFwDR8KRIgQltlaEVQcgugHx44wsjWgUgMKEtAAkA7AKIAeDCDPArBzj4MOjWHOBPFRSL2sXPu/6/ll4BeLRPWtdeZd26DvCjG5S/PAga+wOgf72xGh5VDj7+NZR/byb+7pquIhtW7X8j9QNALCfr+4gnv5zr5g8/XibOfQAQTDyoHHuTbue/hwcAwsH7+12v6/1rJHIaX70zfy6mxs19AI8C8+qhz3+L/F4B6Kdt6fX6Mpp8k97JTaTpCr/1MuJ/LyC8ywGJx6GnEvMj34Q20b2QO1ZrKxjW53Njyzrgpj+EHcn886FHRzl907/6P475E7ku/z3qTbVd6T6A+F7oZTu3vJaEHqHhEIGBDrAJAP1o5FcNnUm840iODuB677o/Ris9M3Qi9OhZA5TuA7h8eGM/F2KDwacVy8fWTuhfEs78AjDOBf3bgamS+bc2V4JhrjleBWVfDaAbQvKl2zM9th+jTEwcxzQRk38ZQkd6DhQSr66T3IWJXpKJqPw7KW6tka7K5t/e232UF7nrAC6La/J6pVcGM71Ocw241MzGlJnTN8vjcrFiV7nY3ftHt6p175KY2YdtFQ0UKWaZ5ZV/o81jQ1le3PRXcmaqc1UfbWWQUJkJ8dtyby7I6Q0YBvYITS2PGqE+SiUIySyEbsdWiJPd0FKsGZki5nSyGjK79l4SrBwAcF0YJN4NF6z8wslTdr0+UD8vaLJJ1imHIN93JGr1prf9HaoxEYceG39cGioWFKZ9olu8IvD7R9/589RR5EYSHmdBs8j7Y6/Nn613oj22yuufydf3Kw+q9Q2Pvc4rFF+CUevlqdOp6melE+15aKR4a6J18kPnh7nqYLUTHetglofCBAAAAAIAABAAAIAAAAAEAAAgAAAAAcBo8zgT1XPHurF5F/w5AaQTe9KWIJwTQDWY/KHa0FFGAEwqkibP3kzdn7Gr7exPkwZfM8PfznUOAJvZod33jBIm/1/97292PKWHwT/VH6lMAWB3FsQA0OvTzt5veobaptr9+hAAvCh3+xTq8f2//xlT93ZtZQCA/XNA9nJM3qkbUc9U24y/L3ZoFpyvwndsFpxxnevUNfbnXOc6dIXxOdvRnTuvf5yz1VACwK5Cy5cZ0IxjHYAAAAAEAAAAABMAAAAIAABAAAAA2l//ANBt5HCfcxVrAAAAAElFTkSuQmCC"/></mask>
-</defs>
-<rect width="486" height="480" fill="#658EFF" mask="url(#scr-body)"/>
-<rect width="486" height="480" fill="#B3FB2A" mask="url(#scr-accent)"/>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="486"
+     height="486"
+     viewBox="0 0 486 486"
+     preserveAspectRatio="xMidYMid meet"
+     class="lime486"
+     data-theme="auto"
+     role="img"
+     aria-labelledby="mascot-title"
+     shape-rendering="geometricPrecision">
+
+  <title id="mascot-title">荧光绿眼睛的黑色八足小怪兽</title>
+
+  <style>
+    /* 浅色模式：保留原始黑色主体 */
+    .lime486 > #ink {
+      stroke: none;
+      stroke-width: 6;
+      stroke-linejoin: round;
+      stroke-linecap: round;
+      paint-order: stroke fill;
+    }
+
+    /* 手动指定深色模式 */
+    .lime486[data-theme="dark"] > #ink {
+      stroke: #F5F7FA;
+    }
+
+    /* 自动跟随系统深色模式 */
+    @media (prefers-color-scheme: dark) {
+      .lime486[data-theme="auto"] > #ink {
+        stroke: #F5F7FA;
+      }
+    }
+  </style>
+
+  <!-- 黑色主体及八个延伸肢体 -->
+  <path id="ink"
+        fill="#000000"
+        fill-rule="evenodd"
+        d="
+          M233.16 5.97
+          C243.15 5.97 249.81 9.89 249.81 15.92
+          C249.81 20.83 245.36 25.65 241.65 31.65
+          C232.16 47.09 227.32 70.16 230.28 94.05
+          L221.42 97.93
+          C221.90 105.38 223.12 112.60 225.02 118.82
+          C247.28 120.49 269.66 125.18 288.73 136.82
+          C299.49 123.57 306.28 103.33 306.05 87.55
+          C305.87 76.64 299.65 71.47 299.78 64.24
+          C299.93 56.07 310.18 51.83 320.67 52.47
+          C337.85 53.19 362.91 65.07 367.19 78.47
+          C370.67 89.87 355.46 86.65 342.16 84.57
+          C353.54 113.87 348.31 143.24 326.45 167.16
+          C333.93 175.81 339.26 186.61 340.59 197.84
+          C357.07 174.46 377.77 145.58 402.85 140.91
+          C425.46 136.69 441.75 154.33 448.37 182.52
+          C433.09 177.22 413.05 175.85 396.90 179.75
+          C416.74 181.40 431.66 194.76 438.56 215.13
+          C416.26 206.71 398.46 210.39 382.40 222.48
+          C370.76 231.25 365.78 237.61 347.47 237.02
+          C352.05 249.07 355.00 263.19 354.53 281.06
+          C364.08 284.68 372.60 288.79 383.94 289.60
+          L386.04 290.88
+          C401.22 287.33 413.44 293.09 420.84 304.65
+          C429.60 318.35 442.20 343.04 446.03 354.84
+          C450.04 367.36 446.79 378.66 439.70 382.16
+          C432.14 385.88 425.25 382.64 418.67 373.48
+          C404.75 354.11 377.83 333.80 340.23 330.11
+          C337.96 335.21 335.29 339.86 332.57 344.18
+          C349.31 358.85 359.74 376.71 361.52 392.58
+          L359.87 395.50
+          L361.13 400.85
+          C365.67 406.78 368.02 415.37 364.14 423.16
+          C356.22 436.46 337.14 453.94 314.19 464.14
+          C296.55 471.97 285.12 478.10 273.35 478.10
+          C257.62 478.10 248.32 469.99 248.32 456.63
+          C248.32 443.61 266.62 428.33 283.55 414.17
+          L302.23 402.60
+          C302.32 392.69 300.41 383.05 298.04 375.96
+          C273.19 393.33 240.58 403.75 204.10 403.75
+          C131.91 403.75 84.48 368.78 76.38 302.31
+          L75.55 291.94
+          C70.47 287.70 64.64 284.45 59.21 282.12
+          C62.21 293.08 64.05 305.00 64.05 313.30
+          C64.05 324.19 58.25 331.21 50.49 331.21
+          C30.78 331.21 8.37 298.02 8.37 268.03
+          C8.37 248.12 23.17 238.49 45.16 238.49
+          Q51.92 238.49 57.85 239.48
+          C67.87 232.29 76.56 232.55 85.67 237.05
+          C95.91 226.98 104.40 214.14 121.49 205.51
+          L123.96 193.31
+          C102.02 199.12 75.53 202.64 58.33 191.56
+          C40.36 180.66 28.15 149.81 28.62 126.33
+          C29.08 111.65 33.78 103.78 44.50 102.39
+          C56.97 100.73 64.29 110.53 69.10 123.66
+          C77.03 145.98 80.12 159.34 122.75 159.39
+          C128.78 157.91 134.72 156.12 140.10 153.68
+          L142.05 150.69
+          C108.41 148.18 88.44 132.54 89.61 96.75
+          C90.33 74.29 97.61 49.98 111.21 49.98
+          C125.58 49.98 128.29 63.21 129.49 78.74
+          C130.79 101.05 144.29 115.63 177.89 125.93
+          C180.42 120.46 183.64 115.28 187.03 110.26
+          L185.52 104.32
+          L187.79 103.51
+          L177.45 89.59
+          C182.66 47.49 204.09 5.97 233.16 5.97
+          Z"/>
+
+  <!-- 荧光绿色眼睛 -->
+  <g id="eyes" fill="#B3FA2A">
+
+    <!-- 左眼：保留倾斜上边缘及圆润的下眼缘 -->
+    <path id="eye-left" d="
+      M101.16 304.08
+      C128.20 314.25 149.05 321.55 179.12 337.87
+      C174.34 351.75 162.55 360.42 147.42 360.42
+      C118.83 360.42 101.65 338.57 101.16 304.08
+      Z"/>
+
+    <!-- 右眼：保留原图更高、更大的非对称结构 -->
+    <path id="eye-right" d="
+      M224.73 329.47
+      C246.26 309.11 273.31 289.75 301.38 267.31
+      C304.22 274.16 305.62 281.77 305.62 289.31
+      C305.62 318.82 282.83 341.30 254.21 341.30
+      C243.61 341.30 233.52 337.40 224.73 329.47
+      Z"/>
+
+  </g>
+
+  <!-- 七处荧光绿色装饰弧纹 -->
+  <g id="bands" fill="#B3FA2A">
+
+    <!-- 01 顶部 -->
+    <path id="band-top" d="
+      M191.32 74.93
+      C202.03 75.87 212.09 78.90 220.65 82.36
+      L221.06 90.59
+      C211.66 86.52 201.30 83.95 190.24 83.07
+      Z"/>
+
+    <!-- 02 左侧上部 -->
+    <path id="band-left-upper" d="
+      M62.55 242.84
+      Q66.52 241.20 70.57 241.08
+      C81.43 244.92 84.16 267.92 77.17 281.15
+      L71.12 276.88
+      C74.50 264.83 72.85 249.93 62.55 242.84
+      Z"/>
+
+    <!-- 03 左侧下部 -->
+    <path id="band-left-lower" d="
+      M22.45 290.92
+      C26.31 279.50 38.89 274.23 50.80 280.10
+      L50.80 287.63
+      C40.36 281.80 30.21 286.25 25.54 297.76
+      Z"/>
+
+    <!-- 04 右侧内部 -->
+    <path id="band-right-inner" d="
+      M379.14 296.82
+      C382.51 309.03 380.51 318.94 374.66 329.57
+      L381.53 332.80
+      C388.66 322.10 391.26 306.72 386.25 297.58
+      Z"/>
+
+    <!-- 05 右侧末端 -->
+    <path id="band-right-outer" d="
+      M410.03 353.87
+      C414.01 346.68 421.46 341.19 430.06 338.65
+      L433.00 345.31
+      C425.86 347.70 418.04 352.42 414.20 358.46
+      Z"/>
+
+    <!-- 06 底部上方 -->
+    <path id="band-bottom-upper" d="
+      M307.09 405.39
+      L310.80 397.58
+      C325.11 390.93 343.63 397.73 353.46 413.26
+      C353.25 414.98 352.66 416.49 351.69 418.06
+      C341.02 403.45 323.10 397.86 307.09 405.39
+      Z"/>
+
+    <!-- 07 底部末端 -->
+    <path id="band-bottom-lower" d="
+      M281.71 425.96
+      L289.11 418.94
+      C304.48 422.14 314.12 430.59 318.36 444.45
+      L311.66 447.27
+      C306.34 434.47 295.32 427.74 281.71 425.96
+      Z"/>
+
+  </g>
 </svg>

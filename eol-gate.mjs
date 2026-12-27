@@ -129,12 +129,6 @@ function isDirectory(file) {
 }
 
 /**
- * 按名排序读目录，让两个平台的回执逐字节可比。
- *
- * @param dir - 目录
- * @returns 条目
- */
-/**
  * 是不是普通文件。只吞「不存在 / 不是文件」，其余错误照抛。
  *
  * @param file - 路径
@@ -151,6 +145,12 @@ function isFile(file) {
   }
 }
 
+/**
+ * 按名排序读目录，让两个平台的回执逐字节可比。
+ *
+ * @param dir - 目录
+ * @returns 条目
+ */
 function readdirSorted(dir) {
   return readdirSync(dir, { withFileTypes: true }).toSorted((left, right) =>
     left.name < right.name ? -1 : 1,

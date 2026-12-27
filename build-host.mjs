@@ -12,21 +12,18 @@
 //   理由是"shared 把 cordis / dsh-tools / dsh-jobs 声明成 dependencies，hoisted profile 会
 //   物化第二份，TOOL_RUNTIME_SCHEDULER 是普通 Symbol，身份按模块实例计算"。那条理由在
 //   shared 0.1.3 起就不成立了：它的 dependencies 只剩 `@deepseek-ai/dsh-fs-patch`（无状态
-//   纯解析器），其余宿主包全部移到 peer/dev。八仓 external shared 后已在宿主 0.2.3-alpha.3
-//   实测跑通，本仓随之对齐。
+//   纯解析器），其余宿主包全部移到 peer/dev。各消费仓 external shared 后已在宿主
+//   0.2.3-alpha.3 实测跑通，本仓随之对齐。
 // · **`/tool` 按具名外部导入拆开**。shared 的 `./tool` 是给源码用的 barrel，运行期由
 //   toolImportTransform 改写成 `internal/tool/<module>` 的具名导入（`dist/tool-map.json`
 //   是改名表）：各插件不再各自打包 shared（同一版本时 Node 只加载一次），同时产物里不出现
 //   `/tool` 子路径。
-// · **压缩 + 标识符压缩，但 wire 名留在保留名单里**（`{ compress: true, mangle: { reserved:
+// · **压缩与标识符压缩，但 wire 名留在保留名单里**（`{ compress: true, mangle: { reserved:
 //   ["request", "_request"] } }`）。宿主 Typert 网关在没有 strict 定义时按
 //   `Function.prototype.toString` 读 Remote 方法的参数名当 wire 名（deepseek-harness 的
 //   api/gateway/src/index.ts 里 methodParameterNames），而客户端描述符写的就是参数名本身。
-//   所以 mangle 必须能把 `installPack` 的 `request` 保住；`reserved` 正是这个粒度：它只挡
-//   「不许改名」，其余标识符照压。实测同一份源码：不压缩 431 KB / gzip 139 KB，compress-only
-//   250 KB / 71 KB，mangle + reserved 206 KB / 63 KB —— 与不保留名单（206 KB / 64 KB）只差
-//   253 字节，等于免费拿到 mangle 的收益。`test/build-signature.test.ts` 钉住四个方法的名字；
-//   新增带参 Remote 方法时必须把它的形参名补进 reserved，否则那条测试先红。
+//   保留名单只阻止指定参数名被改写，其余标识符仍可压缩。`test/build-signature.test.ts`
+//   钉住四个方法的名字；新增带参 Remote 方法时必须把它的形参名补进 reserved，否则那条测试先红。
 //
 // 外置规则里多一项 `externalizeDevDependencies: true`：本仓 import 的 cordis / dsh-jobs /
 // dsh-subprocess 只写在 devDependencies（宿主保证在场，但没有 peer 声明）。不外部化就会把

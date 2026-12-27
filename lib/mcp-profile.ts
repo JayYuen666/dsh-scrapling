@@ -272,10 +272,9 @@ function modeFindings(input: ProfileInspection, scrapling: readonly ProfileEntry
 /**
  * 端口一致性与「读得出端口」两条判据。
  *
- * 少了后半条时有一段静默盲区：给了 `--port`、条目也在，但 `url` 读不出端口（空值、
- * `${PORT}` 占位符、被引号或注释截断的手写值）—— 那时一条端口都收不到，旧实现直接返回空数组，
- * 于是**比对根本没发生**却打成一致。这种状态下客户端连的是 patch 里写死的端口，而部署项
- * `mcpPort` 可能早已改成别的值，症状是「MCP 连不上」而 doctor 一切正常。
+ * 端口无法解析时不能视为一致：给了 `--port`、存在 HTTP 条目但读不出端口（空值、占位符、
+ * 被引号或注释截断的手写值）时，应报 MCP_PORT_UNREADABLE。否则 doctor 无法比对实际连接端口，
+ * 而客户端可能仍连接 patch 中写死的旧端口。
  *
  * 官方 stdio 条目本来就没有 url，按 `isOfficial` 排除：否则 official-mcp 模式会凭空报一条。
  *

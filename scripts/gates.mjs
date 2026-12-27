@@ -71,7 +71,7 @@ process.exitCode = await gatesCli({
     {
       pattern: ".gitattributes",
       checkedBy: "本引擎的摘要锁（.gates/baseline.json 的 unchecked 表）",
-      reason: "十仓同形的 eol 属性声明，没有任何活跃第三方检查器能判语法；字节一变摘要锁即红",
+      reason: "各消费仓共用的 eol 属性声明，没有活跃第三方检查器能判语法；字节变化由摘要锁判红",
     },
     {
       pattern: ".gitignore",

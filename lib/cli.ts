@@ -223,7 +223,7 @@ function modeHint(flags: FlagMap): string {
   return choiceHint("mode", MCP_MODES, flags.get("mode"));
 }
 
-/** `--feature` / `--uninstall` 取不到合法值时点名七个能力包，而不是静默退 2。 */
+/** `--feature` / `--uninstall` 取不到合法值时点名能力包，而不是静默退 2。 */
 function featureHint(flag: string, flags: FlagMap): string {
   return choiceHint(flag, FEATURES, flags.get(flag));
 }
@@ -232,7 +232,7 @@ function featureHint(flag: string, flags: FlagMap): string {
  * 这次是否允许真的落地。
  *
  * `--apply` 是「允许写」，`--dry-run` 是「这一次仍然只打印」，两者同时出现时后者胜
- * —— 否则 `setup --feature core --apply --dry-run` 会真下载几百 MB 并改写 runtime，
+ * —— 否则 `setup --feature core --apply --dry-run` 会下载运行时资产并改写 runtime，
  * 而命令行上明写着 dry-run。
  */
 function shouldApply(flags: FlagMap): boolean {
@@ -399,7 +399,7 @@ async function setupMode(flags: FlagMap, deps: CliDeps): Promise<number> {
   if (out.install !== "") {
     deps.log(`客户端没装就先跑：${out.install}`);
     deps.log(
-      `只接受 ${MCP_CLIENT_PINS.join(" 或 ")}：npm 的 latest 比宿主线旧，宿主拒绝装载不匹配的对端。`,
+      `只接受 ${MCP_CLIENT_PINS.join(" 或 ")}；版本不在允许列表内时，宿主可能因 peer 版本不匹配而拒绝装载。`,
     );
   }
   const target = path.join(deps.dataDir, "mcp", modePatchFile(mode));
@@ -781,7 +781,7 @@ function installPlan(feature: Feature, deps: CliDeps): string {
   const lines = [
     `python ${asset.pythonVersion}（清单声明 ${String(asset.sizeBytes)} 字节，sha256 前 12 位 ${asset.sha256.slice(0, 12)}）`,
     // browser 是 core 之上的增量：先建 venv 装依赖，再用 patchright 拉一份完整 Chromium。
-    // 其余五包都只是 core venv 里的依赖（各自的 wheel 与入口钉在同一份 requirements 里）。
+    // 其他能力的依赖装入 core venv；documents 另装自己的依赖，各能力版本与入口钉在对应 requirements 中。
     feature === "browser"
       ? `core venv 依赖：${requirements}，再装一份完整 Chromium（patchright）`
       : `core venv 依赖：${requirements}`,
@@ -829,7 +829,7 @@ async function installPack(flags: FlagMap, deps: CliDeps): Promise<number> {
   }
   // 干跑判据与 setupMode / uninstallPack 同源（同一个 shouldApply）：--apply 是"允许落地"，
   // --dry-run 是"仍然只打印"，两者同时出现时后者胜——否则 `setup --feature core --apply --dry-run`
-  // 会真下载几百 MB 并改写 runtime，而命令行上明写着 dry-run。
+  // 会下载运行时资产并改写 runtime，而命令行上明写着 dry-run。
   if (!shouldApply(flags)) {
     deps.log(
       dryRunNotice(flags, {

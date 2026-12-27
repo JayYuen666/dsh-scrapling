@@ -1,21 +1,15 @@
-// 设置页导航图标用的 scrapling 官方标记（取自官方 486×480 PNG，拆成「本体」与「高光」两张遮罩）。
-//
-// 为什么是官方图形而不是自绘：用户明确要求三个仓都换成官方标记（rtk 那一轮之后
-// 「如果可以的话，把 scrapling 和 OCR 都替换成官方的吧」）。图形形状与 alpha 完全来自官方
-// 资产；这里只按 DSH 的主题能力把它拆成两层 —— 本体取 currentColor（跟随导航行的前景色，
-// 深色主题是浅色、浅色主题是深色），高光保留官方绿，于是两种主题下都与官方图一致。
+// 设置页导航图标使用的官方标记取自 486×480 PNG，并拆成「本体」与「高光」两张遮罩。
+// 本体取 currentColor，跟随导航行前景色；高光保留官方绿，使明暗主题使用同一组形状。
 //
 // 来源与许可：https://scrapling.readthedocs.io/zh-cn/latest/assets/logo.png，
-// BSD 3-Clause，Copyright (c) 2024 Karim shoair。本文件只内联这两张遮罩位图，
-// 不包含 Scrapling 的任何代码；声明见 THIRD_PARTY_NOTICES.md 的「图标：Scrapling 官方标记」
-// 一节。
+// BSD 3-Clause，Copyright (c) 2024 Karim shoair。本文件只内联遮罩位图，不包含 Scrapling 代码；
+// 声明见 THIRD_PARTY_NOTICES.md 的「图标：Scrapling 官方标记」一节。
 //
-// **同步义务**：这两张 base64 遮罩与本仓的 icon.svg 是同一份官方美术资源的两份拷贝，而
-// 没有任何 gate 把它们的字节绑在一起（eol-gate.mjs 只校验 icon.svg 的换行符，
-// SCRAPLING_LOGO_BODY_URI 只有 src/client-styles.ts 一个消费点）。上游图形更新时两处会
-// 静默分叉 —— 换图必须同时重新生成这里的遮罩。
+// 两张 base64 遮罩与 icon.svg 是同一美术资源的两份拷贝，现有检查不会比对图像内容。
+// eol-gate.mjs 校验包含 icon.svg 在内的源码换行符；SCRAPLING_LOGO_BODY_URI 由
+// src/client-styles.ts 消费。更新图形时必须同步重新生成两处资源。
 //
-// 为什么拆成数组再 join：data URI 里不能有换行，而单行 7 KB 的字面量会让 diff 变成一堵墙。
+// 为什么拆成数组再 join：data URI 里不能有换行，单行字面量过长也会让 diff 难以阅读。
 const BODY_BASE64: string = [
   "iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAQAAAD41aSMAAATrElEQVR42u1dC3hVxbWGEN4PUUR8hFsvChbSFnsVBUWltiBy",
   "BVtqbHn12vKS9KIEfCGvUKFUxSBCwAflYQVtBIVWRUQarw9oEVRKg6AUhFCEgMLlYSCB83ed5ORk55y9Z9bM3mefvU/2mk8k",

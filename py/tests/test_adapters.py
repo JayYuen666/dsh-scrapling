@@ -61,7 +61,12 @@ class _RecordingFetcher:
         from adapters import _fake_response
 
         cls.calls.append(_Recorded(method, url, dict(params)))
-        return _fake_response("<html><body><h1>unit</h1></body></html>", url, 200)
+        return _fake_response(
+            "<html><body><h1>unit</h1></body></html>",
+            url,
+            200,
+            method=method,
+        )
 
     @classmethod
     def get(cls, url: str, **params: Any) -> Any:
@@ -401,6 +406,38 @@ def _run_p1(adapters: Any, guard: Any, check: Any) -> None:
     _RecordingFetcher.calls.clear()
     adapters.fetch({"url": "https://unit.test/"})
     check("不带请求体仍是 GET", _RecordingFetcher.calls[0].method == "GET", _RecordingFetcher.calls[0].method)
+
+    _RecordingFetcher.calls.clear()
+    post_metadata = adapters.fetch(
+        {
+            "url": "https://unit.test/post",
+            "form": {"a": "1"},
+            "includeMetadata": True,
+        }
+    )
+    check(
+        "静态 POST 的元数据读取 Response.method，不依赖为空的 request",
+        post_metadata["metadata"]["method"] == "POST",
+        repr(post_metadata.get("metadata")),
+    )
+
+    response_without_method = adapters._fake_response("<html></html>", "https://unit.test/", 200)
+    response_without_method.method = None
+    response_without_method.request = None
+    check(
+        "Response.method 与 request.method 都缺失时回退 GET",
+        adapters._response_metadata(response_without_method, 0)["method"] == "GET",
+        repr(adapters._response_metadata(response_without_method, 0)),
+    )
+
+    response_with_request_method = adapters._fake_response("<html></html>", "https://unit.test/", 200)
+    response_with_request_method.method = None
+    response_with_request_method.request = _Recorded("PUT", "https://unit.test/", {})
+    check(
+        "Response.method 缺失时仍可从请求对象取方法",
+        adapters._response_metadata(response_with_request_method, 0)["method"] == "PUT",
+        repr(adapters._response_metadata(response_with_request_method, 0)),
+    )
 
     for payload in ({"form": {"a": "1"}}, {"json": {"a": "1"}}, {"body": "raw"}):
         error = _expect(

@@ -278,7 +278,7 @@ async function readAll(names: readonly string[]): Promise<string[]> {
   return Promise.all(names.map((name) => readFile(path.join(REPO, name), "utf8")));
 }
 
-/** Host 侧的全部实现文件（apply 与它交给的 lib）。 */
+/** 宿主核心路由、工具注册和问答、网页、搜索相关实现文件。 */
 const HOST_FILES = [
   "host.ts",
   "lib/sidecar.ts",

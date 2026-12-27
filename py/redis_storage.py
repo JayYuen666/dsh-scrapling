@@ -55,11 +55,8 @@ class RedisUnavailable(RuntimeError):
 def redacted_redis_url(raw: str) -> str:
     """去掉 userinfo 的展示形式：口令不进日志、不进错误消息。
 
-    urlsplit 对非法端口**不报错**，真正抛 ValueError 的是惰性解析的 .port；本函数恰好只在
-    构造异常消息时被调用（__init__ 与 save/retrieve 的 except 分支），早先那版会让「非法
-    redisUrl」以 ValueError: Port could not be cast to integer value 顶替本函数该给的可读
-    文本，把排障引去看代码而不是看配置。所以端口解析也收进 try，解不开就写 <invalid-port>
-    ——主机仍要留着，那正是要看的那一位。
+    urlsplit 不会因非法端口报错，访问 `.port` 时才抛 ValueError。构造异常消息的路径同样
+    要解析端口；无法解析时使用 `<invalid-port>`，同时保留主机，便于定位配置中的地址。
 
     IPv6 字面量的方括号由 urlsplit 去掉（hostname 是不带方括号的 ::1），重建成 redis://::1:6379/0 就
     不再是可复用的连接串，这里补回方括号。
@@ -105,8 +102,7 @@ def _client_entry(redis_url: str, *, timeout_seconds: float = DEFAULT_TIMEOUT_SE
             raise RedisUnavailable(
                 "the redis client is missing; install the adaptive-redis pack (pip install redis)"
             ) from error
-        # 超时要真的交给客户端：早先它只落在 self.timeout_seconds 上、全文件没有使用点，于是
-        # socket 超时一直是客户端自己的默认值（连接卡住时表现为整场抓取挂死）。
+        # socket 超时必须显式传给客户端；否则连接卡住时可能使用客户端默认超时并拖长整次抓取。
         client = Redis.from_url(
             redis_url,
             decode_responses=True,
