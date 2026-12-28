@@ -55,7 +55,7 @@ dsh plugin --profile web add @jayyuen66/dsh-scrapling
 
 - **需要 Node.js `^24.22.3 || >=26.13.1`。** 这条声明的范围与宿主 Node 支持范围一致（24.x 线为 24.22.3 及以上，或 26.13.1 及以上），不是 Node 22.18 的类型剥离线；宿主能否启动仍由宿主自己的 `engines.node` 决定。
 - **需要宿主 `dsh` 在 `0.4.0-rc.1` 这条线上或更晚。** 宿主真正读的是 `engines.dsh`（`^0.4.0-rc.1`），且它单独决定；窗口外的宿主会被拒，需要显式风险授权 `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`。支持窗口是滚动的，这一句里的版本号不是长期承诺。
-- **需要 Python 3.14+ 且装了 Scrapling**——由 `pythonBin` 指定，或按固定链找到（macOS arm64 的托管 venv → 源码检出的仓内 `_env/.venv` → `PATH` 上的 `python3`/`python`）。选中的是哪一支，装载时会打进日志；缺 Scrapling 时报错里带着可照抄的安装行：
+- **需要 Python 3.14+ 且装了 Scrapling**——由 `pythonBin` 指定，或按固定链找到（macOS arm64 / Windows x64 的托管 venv → 源码检出的仓内 `_env/.venv` → `PATH` 上的 `python3`/`python`）。选中的是哪一支，装载时会打进日志；缺 Scrapling 时报错里带着可照抄的安装行：
 
 ```sh
 pip install "scrapling[rag]>=0.5.4,<0.6"
@@ -64,7 +64,7 @@ python -m patchright install chromium
 
 - **为什么是 `rag` 不是 `fetchers`：** `rag` 是 `fetchers` 加 `markdownify`，而默认抽取形态就是 `markdown`——只装 `fetchers` 时第一次抓取会在 Markdown 转换处抛 `ModuleNotFoundError`。
 - **版本范围：** 对照 Scrapling **0.5.4** 开发并验证，途经的接口不是稳定 API 面（`Selector`、`Spider`、`SessionManager` 与转换器的去噪辅助）。上界钉在 `0.6` 以下。
-- **不用安装器，浏览器引擎就归你管。** 可选 CLI 能装好 macOS arm64 的经验证组合；插件装载时什么都不下载。没有浏览器时它只是不注册依赖浏览器的工具。
+- **不用安装器，浏览器引擎就归你管。** 可选 CLI 能装好 macOS arm64 / Windows x64 的经验证组合；插件装载时什么都不下载。没有浏览器时它只是不注册依赖浏览器的工具。
 - **`dependencies` 下没有任何 `@deepseek-ai/*`。** 消费 profile 以 `nodeLinker: hoisted` 加 `autoInstallPeers: false` 安装，宿主包在那里会物化成真正的第二份副本，模块级状态与运行中的宿主分家。产物运行期要用的宿主包一律是必需 peer 并保持外部化；`test/publish-manifest.test.ts` 断言没有宿主包正文被打进产物。若某个已加载的运行期包把另一枚宿主包声明为 peer（例如 `dsh-llm` 是 `dsh-auxiliary-model` 的 peer），该传递 peer 同样保留；仅用于类型、测试、本地 CLI 或装配校验的宿主包继续精确钉在 `devDependencies`。
 - **产物是 ESM-only 且不入库**——`prepack` 重建，发出去的字节永远是当前源码的产物。
 
@@ -74,7 +74,7 @@ python -m patchright install chromium
 
 bundle 顺序也会决定这件事：多个 bundle 插入同名 `dsh-plugin-shared` 行时，由 `dsh.profile.bundles` 里最靠前且声明该依赖的 bundle 决定加载哪份。请让最终拿到的那份不低于本包声明的版本；混装新旧插件时先统一升级。本版起的客户端样式表（`meta.stylesheets`）、`ProgressBar` 与保存回路的 `useInvalidFields.clear({ guard })` 需要 `0.3.4` 或更晚，`scripts/gates.mjs` 用的 `./tool/gates` 也不在 `0.3.3` 里。
 
-## 能力包（macOS arm64）
+## 能力包（macOS arm64、Windows x64）
 
 包内自带 `bin/dsh-scrapling.mjs`。它把能力包装进 `dataDir/runtime`（默认 `~/.dsh-scrapling`）——绝不碰系统 Python，也不碰用户的 Playwright 缓存。**没有 `postinstall`**；插件装载时什么都不下载。
 
@@ -88,7 +88,7 @@ dsh-scrapling setup --status
 - `--feature` 默认是干跑；`--apply` 才落笔。`--repair` 原地重装、不动用户数据；`--uninstall <pack> [--purge]` 移除运行时文件。
 - **从旧版插件升级后先修复 `core` 包**（`dsh-scrapling setup --feature core --repair --apply`）：已有 venv 会保留建它时的 Scrapling 与 `lxml` 版本。状态会检查可执行解释器和钉版分发包目录；ready 标记对应的固定元数据缺失或变化时报 `corrupt`。状态检查不会实际启动 sidecar，也不会在安装后复验 wheel 哈希。
 - `--offline <dir>` 全程离线安装（Python 归档 + 带哈希钉版的 `wheels/` 目录）；缺资产报 `INSTALL_OFFLINE_ASSETS`，不会悄悄上线。`setup --status --profile <dir>` 读该 profile 的 `pythonBin` / `dataDir` 并按那个目录报包状态。
-- 只有 **macOS arm64** 自带托管解释器。Windows 在插件层已支持，回落到 PATH 上的解释器，托管包待 CI 验证；Linux 与 macOS x64 仍是 blocked：每个包都报 `blocked`，安装器拒绝猜测资产路径。
+- **macOS arm64 与 Windows x64** 自带托管解释器，清单收录经验证的 Python 3.14.11 资产。Linux 与 macOS x64 仍是 blocked：每个包都报 `blocked`，安装器拒绝猜测资产路径。
 
 ## 验证装好了
 
@@ -326,7 +326,7 @@ dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.4.0-rc.1
 - **TLS 信任来自 certifi，不是裸托管解释器的 OpenSSL 默认**（`SSL_CERT_FILE` / `CURL_CA_BUNDLE` 只在两者都未设置时才指向 `certifi.where()`，企业 MITM 代理或你自钉的私有根仍然优先）。
 - **`maxPages` 封的是收集到的页数，不是爬虫发出的请求数**；对目标站的礼貌由部署旋钮管（`crawlRespectRobots`、`crawlDownloadDelayMs`、`crawlConcurrentRequests`、`crawlAutothrottle`）。
 - **重页面可能让浏览器路径永远等不完**；缓解参数按次传（`waitSelector`、`disableResources`）。
-- **能力包只在 macOS arm64 验证**；其他平台每个包都报 `blocked`。
+- **能力包只在 macOS arm64 与 Windows x64 验证**；其他平台每个包都报 `blocked`。
 
 ## 开发
 

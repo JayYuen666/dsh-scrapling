@@ -55,7 +55,7 @@ Remove with `dsh plugin --profile web remove @jayyuen66/dsh-scrapling`. The pack
 
 - **Requires Node.js `^24.22.3 || >=26.13.1`.** The declared range matches the host's Node support range (24.22.3 or newer in the 24.x line, or 26.13.1 or newer), not the Node 22.18 type-stripping line; a runtime outside it is outside the support window. The host's own range still governs whether the host starts.
 - **Requires host `dsh` at the `0.4.0-rc.1` line or later.** The requirement the host actually reads is `engines.dsh` (`^0.4.0-rc.1`), and it decides alone; a host outside that window is refused and needs the explicit risk grant `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`. The support window rolls, so the version number in this bullet is not a standing promise.
-- **Requires Python 3.14+ with Scrapling installed** — named by `pythonBin`, or found by the fixed chain (managed venv on macOS arm64 → repository `_env/.venv` in a source checkout → `python3`/`python` on `PATH`). Whichever one is chosen is logged at load time, and a missing Scrapling reports an error carrying the install line to copy:
+- **Requires Python 3.14+ with Scrapling installed** — named by `pythonBin`, or found by the fixed chain (managed venv on macOS arm64 / Windows x64 → repository `_env/.venv` in a source checkout → `python3`/`python` on `PATH`). Whichever one is chosen is logged at load time, and a missing Scrapling reports an error carrying the install line to copy:
 
 ```sh
 pip install "scrapling[rag]>=0.5.4,<0.6"
@@ -64,7 +64,7 @@ python -m patchright install chromium
 
 - **Why `rag` and not `fetchers`:** `rag` is `fetchers` plus `markdownify`, and the default `extractionType` is `markdown` — with plain `fetchers` the first fetch raises `ModuleNotFoundError` at the Markdown conversion.
 - **Version range:** developed and verified against Scrapling **0.5.4**, through interfaces that are not stable API surface (`Selector`, `Spider`, `SessionManager`, and the converter's noise-stripping helpers). The upper bound is pinned below `0.6`.
-- **Without the installer, the browser engine is yours.** The optional CLI can install the verified macOS arm64 set; the plugin itself downloads nothing at load time. Without a browser it simply does not register the browser-dependent tools.
+- **Without the installer, the browser engine is yours.** The optional CLI can install the verified macOS arm64 / Windows x64 set; the plugin itself downloads nothing at load time. Without a browser it simply does not register the browser-dependent tools.
 - **No `@deepseek-ai/*` under `dependencies`.** Consumer profiles install with `nodeLinker: hoisted` and `autoInstallPeers: false`, so a host package there becomes a real second copy whose module-level state splits from the running host's. The host packages the artifact imports for value are required peers and stay externalized; `test/publish-manifest.test.ts` asserts that no host package body is inlined. A peer is also kept when a loaded runtime package declares it (for example `@deepseek-ai/dsh-llm` is a peer of `@deepseek-ai/dsh-auxiliary-model`); packages used only for types, tests, the local CLI or assembly checks stay pinned in `devDependencies`.
 - **The artifact is ESM-only and never committed** — `prepack` rebuilds it, so what ships is always what the current source produces.
 
@@ -74,7 +74,7 @@ This package declares `^0.3.10` (shared `0.3.10` is the first release on the hos
 
 Bundle order decides it too: when several bundles insert the same `dsh-plugin-shared` row, the first bundle in `dsh.profile.bundles` that declares the dependency decides which copy loads. Keep that copy at or above the declared version, and upgrade mixed old/new plugin sets together. From this release on, the client stylesheets (`meta.stylesheets`), `ProgressBar` and the save-path `useInvalidFields.clear({ guard })` need `0.3.4` or later, and `./tool/gates` used by `scripts/gates.mjs` is not in `0.3.3`.
 
-## Runtime packs (macOS arm64)
+## Runtime packs (macOS arm64, Windows x64)
 
 The package ships `bin/dsh-scrapling.mjs`. It installs the ability packs into `dataDir/runtime` (default `~/.dsh-scrapling`) — never into system Python and never into the user's Playwright cache. There is **no `postinstall`**; nothing is downloaded when the plugin loads.
 
@@ -88,7 +88,7 @@ dsh-scrapling setup --status
 - `--feature` is a dry run by default; `--apply` writes. `--repair` re-installs without touching user data, and `--uninstall <pack> [--purge]` removes runtime files.
 - **After upgrading this plugin from an older release, repair the `core` pack** (`dsh-scrapling setup --feature core --repair --apply`): an existing venv keeps the Scrapling and `lxml` versions it was built with. Status checks the executable interpreter and the pinned distribution directories; a ready marker whose pinned metadata is missing or changed is reported as `corrupt`. Status does not execute the sidecar or recheck wheel hashes after installation.
 - `--offline <dir>` installs with no network at all (Python archive + a hash-locked `wheels/` directory); a missing asset fails as `INSTALL_OFFLINE_ASSETS` instead of silently going online. `setup --status --profile <dir>` reads that profile's `pythonBin` / `dataDir` and reports the packs for that directory.
-- Only **macOS arm64** ships a managed interpreter. Windows is supported at the plugin level and falls back to the PATH interpreter; its managed pack is pending CI verification. Linux and macOS x64 are still blocked: every pack reports `blocked` and the installer refuses rather than guessing an asset path.
+- **macOS arm64 and Windows x64** ship managed interpreters with verified Python 3.14.11 assets. Linux and macOS x64 are still blocked: every pack reports `blocked` and the installer refuses rather than guessing an asset path.
 
 ## Verify it is live
 
@@ -326,7 +326,7 @@ Registered honestly, one entry per class.
 - **TLS trust comes from certifi, not the bare managed interpreter's OpenSSL defaults** (`SSL_CERT_FILE` / `CURL_CA_BUNDLE` are pointed at `certifi.where()` only when neither is already set, so a corporate MITM proxy or a private root you pin yourself still wins).
 - **`maxPages` caps the pages collected, not the requests the spider makes**; politeness toward the target site is governed by the deployment knobs (`crawlRespectRobots`, `crawlDownloadDelayMs`, `crawlConcurrentRequests`, `crawlAutothrottle`).
 - **Heavy pages can keep the browser path from ever settling**; mitigations are per-call parameters (`waitSelector`, `disableResources`).
-- **Runtime packs are verified on macOS arm64 only**; other platforms report every pack as `blocked`.
+- **Runtime packs are verified on macOS arm64 and Windows x64**; other platforms report every pack as `blocked`.
 
 ## Development
 

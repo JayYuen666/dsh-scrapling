@@ -149,13 +149,14 @@ THE SOFTWARE.
 ## 运行时下载的资产（不随 npm 分发）
 
 安装器按需下载下面两项到 `dataDir/runtime`，它们**不在 npm tarball 内**，因此不属于本包
-分发的第三方内容。这条下载路径只在 macOS arm64 上走到：`lib/installer.ts` 的
-`installCapabilityPack` 先判平台，其余平台在任何下载之前抛 `INSTALL_PACK_BLOCKED`；
-`runtime-manifest.json` 也只收录 `darwinArm64` 一份资产，另列出不支持的三种平台。
+分发的第三方内容。这条下载路径只在 macOS arm64 与 Windows x64 上走到：`lib/installer.ts`
+的 `installCapabilityPack` 先判平台，其余平台在任何下载之前抛 `INSTALL_PACK_BLOCKED`；
+`runtime-manifest.json` 收录 `darwinArm64` 与 `win32X64` 两份资产，另列出未验证的平台。
 
 - **Python 3.14.11**：来自 `astral-sh/python-build-standalone` 的
-  `cpython-3.14.11+20261215-aarch64-apple-darwin-install_only.tar.gz`；URL、体积与 SHA256
-  钉在 `runtime-manifest.json`，下载后先校验再解压。
+  `cpython-3.14.11+20261215-aarch64-apple-darwin-install_only.tar.gz`（macOS arm64）与
+  `cpython-3.14.11+20261215-x86_64-pc-windows-msvc-install_only.tar.gz`（Windows x64）；
+  URL、体积与 SHA256 钉在 `runtime-manifest.json`，下载后先校验再解压。
 - **完整 Chromium**：由 `patchright install chromium` 从 Playwright 的 CDN 下载；不含
   `--only-shell`，因为 headless shell 的组件不足以跑 `StealthyFetcher`（V2）。
 

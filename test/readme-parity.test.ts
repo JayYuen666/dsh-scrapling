@@ -328,13 +328,14 @@ describe("中英文文档对等", () => {
     expect(zh, `${ZH} 没写清 adaptive 重定位只是线索`).toContain(BEST_EFFORT.zh);
   });
 
-  it("发布范围写明 macOS arm64、安装器与 blocked 项", async () => {
+  it("发布范围写明 macOS arm64、Windows x64、安装器与 blocked 项", async () => {
     const { en, zh } = await readPair();
     for (const [label, text] of [
       [EN, en],
       [ZH, zh],
     ] as const) {
       expect(text, `${label} 没写 macOS arm64`).toContain("macOS arm64");
+      expect(text, `${label} 没写 Windows x64`).toContain("Windows x64");
       expect(text, `${label} 没写 blocked 项`).toContain("blocked");
       expect(text, `${label} 没写 integrationMode`).toContain("integrationMode");
       expect(text, `${label} 没写 CLI 安装器`).toContain("dsh-scrapling setup");
