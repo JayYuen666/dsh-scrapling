@@ -866,7 +866,9 @@ export async function installPython(
       const layout = path.join(extractDir, "python");
       // 判「归档里有没有解释器」用 `executable` 而不是 `exists`：同名目录也能过 F_OK，
       // 而它装过去之后 `resolveRuntime` 会拒绝使用 —— 那时报出来的错与「归档不全」无关。
-      const source = executable(path.join(layout, pythonArchiveBinary(asset))) ? layout : extractDir;
+      const source = executable(path.join(layout, pythonArchiveBinary(asset)))
+        ? layout
+        : extractDir;
       // 落盘位置与校验都归 `managedPythonPath`（它读的是清单里的版本号）。`asset` 是入参，
       // 与清单可以脱钩：装了别的版本时归档会被解到**清单版本**的目录，而返回值却报
       // `asset.pythonVersion` ⇒ 版本说一套、文件在另一套，`ensurePython` 再查清单路径
@@ -1382,14 +1384,15 @@ export async function installCapabilityPack(
   pack: RuntimePack,
   options: PackInstallOptions,
 ): Promise<void> {
-  if (!installerSupported()) {
+  const supportedAsset = runtimeAssetFor();
+  if (supportedAsset === undefined) {
     throw new InstallError(
       "INSTALL_PACK_BLOCKED",
       `runtime packs are verified on darwin/arm64 and win32/x64 only; this host is ${process.platform}/${process.arch}`,
     );
   }
   const { dataDir, repoRoot, io, signal, onProgress, assets } = options;
-  const asset = options.asset ?? runtimeAssetFor() ?? runtimeManifest.darwinArm64;
+  const asset = options.asset ?? supportedAsset;
   if (assets !== undefined && !(await exists(path.join(assets, "wheels")))) {
     throw new InstallError(
       "INSTALL_OFFLINE_ASSETS",

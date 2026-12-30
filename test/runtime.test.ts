@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { mockPlatform } from "./managed-host.ts";
 import {
+  managedPythonDir,
   managedPythonPath,
   managedVenvPythonPath,
   parseRuntimeManifest,
@@ -308,6 +309,25 @@ describe("resolveRuntime", () => {
     expect(runtimeAssetFor("darwin", "x64")).toBeUndefined();
   });
 
+  it("缺省资产的托管路径跟随平台，未验证平台回落 darwinArm64", () => {
+    const dataDir = tempDir();
+    const darwinDir = path.join(dataDir, "runtime", "python", "3.14.11");
+    const win32 = mockPlatform("win32", "x64");
+    try {
+      expect(managedPythonDir(dataDir)).toBe(darwinDir);
+      expect(managedPythonPath(dataDir)).toBe(path.join(darwinDir, "python.exe"));
+    } finally {
+      win32();
+    }
+    const linux = mockPlatform("linux", "x64");
+    try {
+      expect(managedPythonDir(dataDir)).toBe(darwinDir);
+      expect(managedPythonPath(dataDir)).toBe(path.join(darwinDir, "bin", "python3"));
+    } finally {
+      linux();
+    }
+  });
+
   it("win32 上仓内 venv 落在 Scripts/python.exe", () => {
     const repoRoot = tempDir();
     const python = path.join(repoRoot, "_env", ".venv", "Scripts", WIN32_PYTHON);
@@ -408,7 +428,9 @@ describe("resolveRuntime", () => {
 
   it("win32X64 资产的 platform / arch 只认 win32 与 x64", () => {
     for (const patch of [{ platform: "linux" }, { arch: "arm64" }, { platform: "" }]) {
-      expect(() => parseRuntimeManifest(win32ManifestWith(patch))).toThrow(/win32X64|platform|arch/u);
+      expect(() => parseRuntimeManifest(win32ManifestWith(patch))).toThrow(
+        /win32X64|platform|arch/u,
+      );
     }
   });
 

@@ -6,7 +6,7 @@
 标准六类之外的小节（本仓的 `Boundaries` 收各版本的验证范围与能力边界，即哪些平台/档位真跑过、
 哪些只到本地夹具为止）。
 
-## 0.3.4
+## 0.3.5
 
 ### Windows x64 托管能力包
 
@@ -14,6 +14,17 @@
 
 - **Windows x64 进入已验托管平台。** `runtime-manifest.json` 新增 `win32X64` 资产（CPython 3.14.11 / release 20261215，URL、体积与 SHA256 钉死），安装器、解释器解析、CLI 安装计划与设置卡文案按平台选资产；Windows 归档根部是 `python.exe`、venv 是 `Scripts/python.exe`，跳过 POSIX shebang 重写，`py/runtime-requirements.txt` 为 `mcp` 补上 `pywin32` 的环境标记钉版 wheel。
 - **两份 README 与 `THIRD_PARTY_NOTICES.md` 同步；Windows x64 真机离线冒烟通过**（托管 Python + `core` 包 + 51 个钉版 wheel），单测补 Windows 布局、资产解析与平台白名单用例。
+
+### dsh `0.4.1-alpha.1` 宿主线适配
+
+#### Changed
+
+- **宿主线前移到 `0.4.1-alpha.1`。** `engines.dsh`、dsh 家族 peer 与精确 devDependencies 统一到 `0.4.1-alpha.1`；`@deepseek-ai/cordis` 到 `4.3.1-alpha.1`、`@deepseek-ai/schemastery` 到 `3.21.1-alpha.1`；`MCP_DEFAULT_CLIENT_PIN` 改为 `0.4.1-alpha.1`，放行名单保留 `0.4.0-rc.2`、`0.4.0-rc.1` 与更早版本；两份 README 与 `THIRD_PARTY_NOTICES.md` 同步，`lib/runtime-remote.ts` 的宿主作业注释同步到 alpha.1。
+- **shared 下限抬到 `^0.3.11`。** 两份 README 与 `THIRD_PARTY_NOTICES.md` 声明 shared `0.3.11` 为对齐 `0.4.1-alpha.1` 宿主线的版本。
+- **测试迁移到 Cordis `ctx.use()`。** `test/answer-slot.test.ts`、`test/contract-plugin-surface.test.ts`、`test/host.test.ts`、`test/loader-composition.test.ts` 中的 `ctx.plugin()` 改为 `ctx.use()`。
+- **MCP 服务版本与包版本同步到 `0.3.5`。** `lib/mcp-server.ts` 的 `MCP_SERVER_VERSION` 与 `package.json` 版本一致。
+
+## 0.3.4
 
 ### dsh `0.4.0-rc.1` 与 Scrapling 0.5.4 契约修复
 

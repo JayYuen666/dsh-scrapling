@@ -449,6 +449,19 @@ describe("runCli", () => {
     expect(lines.join("\n")).toContain("dry-run");
   });
 
+  it("未验证平台的安装计划使用 macOS arm64 清单资产", async () => {
+    const { deps, calls, lines } = harness();
+    const restore = mockPlatform("linux", "x64");
+    try {
+      await expect(runCli([SETUP, FEATURE, CORE], deps)).resolves.toBe(0);
+    } finally {
+      restore();
+    }
+
+    expect(calls).toStrictEqual([]);
+    expect(lines.join("\n")).toContain("python 3.14.11（清单声明 24283713 字节");
+  });
+
   // --apply 只表示允许落地，--dry-run 表示这一次仍然别落地；两个一起给时后者生效。
   // 判据要看安装入口有没有被调用以及 dataDir 里有没有新东西，不能只看退出码。
   it("--apply 与 --dry-run 同时给出时按 dry-run 走：不下载、也不写 runtime", async () => {

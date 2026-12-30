@@ -12,7 +12,7 @@
   <a href="https://github.com/JayYuen666/dsh-scrapling/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/JayYuen666/dsh-scrapling/ci.yml?branch=main&style=flat-square&label=ci" alt="ci" /></a>
   <img src="https://img.shields.io/badge/license-MIT-4c1?style=flat-square" alt="MIT" />
   <img src="https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-4c1?style=flat-square&logo=nodedotjs&logoColor=white" alt="node" />
-  <img src="https://img.shields.io/badge/dsh-%5E0.4.0--rc.1-658EFF?style=flat-square" alt="dsh" />
+  <img src="https://img.shields.io/badge/dsh-%5E0.4.1--alpha.1-658EFF?style=flat-square" alt="dsh" />
   <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/powered_by_dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white" alt="powered by dsh" /></a>
 </p>
 
@@ -54,7 +54,7 @@ dsh plugin --profile web add @jayyuen66/dsh-scrapling
 卸载用 `dsh plugin --profile web remove @jayyuen66/dsh-scrapling`。包在公共 npm registry 上，安装不需要凭据，也不需要 scoped-registry 配置。
 
 - **需要 Node.js `^24.22.3 || >=26.13.1`。** 这条声明的范围与宿主 Node 支持范围一致（24.x 线为 24.22.3 及以上，或 26.13.1 及以上），不是 Node 22.18 的类型剥离线；宿主能否启动仍由宿主自己的 `engines.node` 决定。
-- **需要宿主 `dsh` 在 `0.4.0-rc.1` 这条线上或更晚。** 宿主真正读的是 `engines.dsh`（`^0.4.0-rc.1`），且它单独决定；窗口外的宿主会被拒，需要显式风险授权 `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`。支持窗口是滚动的，这一句里的版本号不是长期承诺。
+- **需要宿主 `dsh` 在 `0.4.1-alpha.1` 这条线上或更晚。** 宿主真正读的是 `engines.dsh`（`^0.4.1-alpha.1`），且它单独决定；窗口外的宿主会被拒，需要显式风险授权 `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`。支持窗口是滚动的，这一句里的版本号不是长期承诺。
 - **需要 Python 3.14+ 且装了 Scrapling**——由 `pythonBin` 指定，或按固定链找到（macOS arm64 / Windows x64 的托管 venv → 源码检出的仓内 `_env/.venv` → `PATH` 上的 `python3`/`python`）。选中的是哪一支，装载时会打进日志；缺 Scrapling 时报错里带着可照抄的安装行：
 
 ```sh
@@ -70,7 +70,7 @@ python -m patchright install chromium
 
 ### shared 的版本下限
 
-本包声明 `^0.3.10`（shared `0.3.10` 是首个对齐宿主 `0.4.0-rc.1` 线的版本）。本版从 `./client` 导入 `remoteServiceKey`，该导出自 shared `0.3.8` 起提供；shared `0.3.10` 已发布，伞根 catalog 现为 `^0.3.10`。profile 用 pnpm `overrides` 钉得更低时，会装到一份缺少运行期所导入名字的副本，宿主启动时报 `N entries did not activate` 加 `does not provide an export named ...`——装得上、永不加载，而单仓 CI 看不见这一类。
+本包声明 `^0.3.11`（shared `0.3.11` 是首个对齐宿主 `0.4.1-alpha.1` 线的版本）。本版从 `./client` 导入 `remoteServiceKey`，该导出自 shared `0.3.8` 起提供；shared `0.3.11` 已发布，伞根 catalog 现为 `^0.3.11`。profile 用 pnpm `overrides` 钉得更低时，会装到一份缺少运行期所导入名字的副本，宿主启动时报 `N entries did not activate` 加 `does not provide an export named ...`——装得上、永不加载，而单仓 CI 看不见这一类。
 
 bundle 顺序也会决定这件事：多个 bundle 插入同名 `dsh-plugin-shared` 行时，由 `dsh.profile.bundles` 里最靠前且声明该依赖的 bundle 决定加载哪份。请让最终拿到的那份不低于本包声明的版本；混装新旧插件时先统一升级。本版起的客户端样式表（`meta.stylesheets`）、`ProgressBar` 与保存回路的 `useInvalidFields.clear({ guard })` 需要 `0.3.4` 或更晚，`scripts/gates.mjs` 用的 `./tool/gates` 也不在 `0.3.3` 里。
 
@@ -203,10 +203,10 @@ dsh-scrapling setup --status
 
 - **`mcp` 模式**的 server 跑在插件自己的宿主进程里、调同一个 sidecar——URL 闸门、会话、作业与 adaptive 存储与原生工具同一套。端点 `http://127.0.0.1:<mcpPort>/mcp`（默认 `39217`），只绑回环；声明体积超 1 MiB 得 `413`，其余路径 `404`。鉴权：设 `DSH_SCRAPLING_MCP_TOKEN` 后每个请求必须带 `Authorization: Bearer <token>`；token 只从环境读。工具就是原生注册的那批 `ToolDefinition`；`scrapling_answer` 不外供（外部客户端没有会话模型），`search` 工具只存在于这个面上。MCP 裸名去掉 `scrapling_` 前缀（`mcp__scrapling__fetch`，依此类推）。
 - **宿主有 `mcpManager` 时**（`web-app` 与 `sdk-app` 组合包挂载）插件装载即注册 server：不需要装 `dsh-mcp-client`、也不需要 profile 条目。升级后仍留着手工条目的，改用动态注册时要把它删掉——否则 manager 拒收重名的 server。
-- **手工接入（CLI/headless）** 需要 `@deepseek-ai/dsh-mcp-client` 钉与宿主逐字同版的构建（默认 `0.4.0-rc.1`；被豁免的旧宿主用 `0.4.0-alpha.3` / `0.4.0-alpha.2` / `0.4.0-alpha.1` / `0.3.0-rc.5` / `0.3.0-rc.4` / `0.3.0-rc.2` / `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1`；`alpha` dist-tag 当前指向 `0.4.0-alpha.3`）：
+- **手工接入（CLI/headless）** 需要 `@deepseek-ai/dsh-mcp-client` 钉与宿主逐字同版的构建（默认 `0.4.1-alpha.1`；被豁免的旧宿主用 `0.4.0-rc.2` / `0.4.0-rc.1` / `0.4.0-alpha.3` / `0.4.0-alpha.2` / `0.4.0-alpha.1` / `0.3.0-rc.5` / `0.3.0-rc.4` / `0.3.0-rc.2` / `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1`；`alpha` dist-tag 当前指向 `0.4.1-alpha.1`）：
 
 ```bash
-dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.4.0-rc.1
+dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.4.1-alpha.1
 ```
 
 ```yaml

@@ -35,10 +35,10 @@ describe("bindAnswerModelSlot", () => {
   it("服务存在时登记 scrapling-answer 任务及八语种标签", async () => {
     const ctx = new Context();
     onTestFinished(() => ctx.fiber.dispose());
-    await ctx.plugin(LlmRuntime);
-    await ctx.plugin(AuxiliaryModel);
+    await ctx.use(LlmRuntime);
+    await ctx.use(AuxiliaryModel);
     let slot: AnswerModelSlot | undefined;
-    await ctx.plugin({
+    await ctx.use({
       name: "scrapling",
       apply(child: Context): void {
         slot = bindAnswerModelSlot(child);

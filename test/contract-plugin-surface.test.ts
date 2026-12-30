@@ -427,7 +427,7 @@ async function readWith(options: {
     root.provide("svc", { marker: "provided" });
   }
   let outcome = "";
-  await root.plugin({
+  await root.use({
     name: "probe-reader",
     inject: options.inject,
     apply: (ctx: Context) => {

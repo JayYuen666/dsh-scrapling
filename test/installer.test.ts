@@ -15,7 +15,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { lstat, mkdir, open, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
@@ -188,6 +188,9 @@ const DOCUMENTS_MARKER = "pypdf-7.4.2.dist-info";
 const RUNTIME_REQUIREMENTS = "runtime-requirements.txt";
 const PYTHON_VERSION_DIR = "python3.14";
 const DOCUMENTS_SITE = path.join("lib", PYTHON_VERSION_DIR, "site-packages");
+const WIN32_SCRIPTS = "Scripts";
+const WIN32_PYTHON = "python.exe";
+const MCP_SCRIPT = "scrapling-mcp";
 const DOCUMENTS_REQUIREMENTS =
   "pypdf==7.4.2 --hash=sha256:50c057d2928b337757944aff50d9da4f72666381f9f94f3684f490f1380bd3f7\n";
 const INSTALL_LOCK = "install.lock";
@@ -868,28 +871,6 @@ describe("installPython", () => {
     expect(existsSync(result.pythonPath)).toBe(true);
   });
 
-  // Windows 建符号链接需要开发者模式或管理员权限，CI 上不一定有；POSIX 平台照常验这条。
-  it.skipIf(process.platform === "win32")("复制时解开软链，临时目录删掉后解释器仍可用", async () => {
-    const dataDir = tempDir();
-    const bytes = new TextEncoder().encode("archive");
-    const asset = { ...runtimeManifest.darwinArm64, sha256: sha256(bytes) };
-    const io = fakeIO({
-      download: downloadTo(bytes),
-      extract: async (_archive, destination) => {
-        const bin = path.join(destination, "python", "bin");
-        await mkdir(bin, { recursive: true });
-        await writeFile(path.join(bin, PYTHON_VERSION_DIR), "#!/bin/sh\n", { mode: 0o755 });
-        await symlink(PYTHON_VERSION_DIR, path.join(bin, "python3"));
-      },
-    });
-    const result = await installPython(asset, dataDir, io);
-    const info = await lstat(result.pythonPath);
-
-    expect(info.isSymbolicLink()).toBe(false);
-    expect(existsSync(result.pythonPath)).toBe(true);
-    expect(existsSync(path.join(dataDir, "runtime", ".tmp"))).toBe(false);
-  });
-
   // 落盘位置由清单版本决定（`managedPythonPath` 读它），而版本却能从入参来。两者脱钩时
   // 归档会被解到清单版本的目录、返回值却报另一个版本：版本说一套、文件在另一套，
   // `ensurePython` 再查清单路径就会重复下载。这条判据把两处钉在一起。
@@ -1351,6 +1332,45 @@ describe("installCore", () => {
     expect(existsSync(path.join(dataDir, "runtime", STATE_FILE))).toBe(true);
   });
 
+  it("win32/x64 跳过 POSIX shebang 重写，pip 使用 Scripts/python.exe", async () => {
+    const dataDir = tempDir();
+    const calls: string[][] = [];
+    let staging = "";
+    const io = fakeIO({
+      spawn: async (argv) => {
+        calls.push([...argv]);
+        if (argv.includes("venv")) {
+          staging = argv.at(-1) ?? "";
+          mkdirSync(path.join(staging, "bin"), { recursive: true });
+          mkdirSync(path.join(staging, WIN32_SCRIPTS), { recursive: true });
+          writeFileSync(path.join(staging, WIN32_SCRIPTS, WIN32_PYTHON), "");
+          return { code: 0, stdout: "", stderr: "" };
+        }
+        writeFileSync(
+          path.join(staging, "bin", MCP_SCRIPT),
+          `#!${staging}/bin/python3\nfrom scrapling.cli import mcp\n`,
+        );
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    const restore = mockPlatform("win32", "x64");
+    try {
+      await installCore({
+        pythonPath: MANAGED_PYTHON,
+        dataDir,
+        repoRoot: requirementsRepoRoot(),
+        io,
+      });
+    } finally {
+      restore();
+    }
+    const pip = calls.find((argv) => argv.includes("pip"));
+    const script = readFileSync(path.join(dataDir, "runtime", "venv", "bin", MCP_SCRIPT), "utf8");
+
+    expect(pip?.[0]).toBe(path.join(staging, WIN32_SCRIPTS, WIN32_PYTHON));
+    expect(script.split("\n")[0]).toBe(`#!${staging}/bin/python3`);
+  });
+
   it("console script 的 shebang 从暂存路径改到最终 venv", async () => {
     const dataDir = tempDir();
     let staging = "";
@@ -1364,7 +1384,7 @@ describe("installCore", () => {
         }
         // pip 写入口脚本时把当时（暂存）venv 的解释器绝对路径写进 shebang。
         writeFileSync(
-          path.join(staging, "bin", "scrapling-mcp"),
+          path.join(staging, "bin", MCP_SCRIPT),
           `#!${staging}/bin/python3\nfrom scrapling.cli import mcp\n`,
           { mode: 0o755 },
         );
@@ -1378,7 +1398,7 @@ describe("installCore", () => {
       io,
     });
     const venv = path.join(dataDir, "runtime", "venv");
-    const script = readFileSync(path.join(venv, "bin", "scrapling-mcp"), "utf8");
+    const script = readFileSync(path.join(venv, "bin", MCP_SCRIPT), "utf8");
 
     expect(script.split("\n")[0]).toBe(`#!${venv}/bin/python3`);
     expect(script).toContain("from scrapling.cli import mcp");

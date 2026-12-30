@@ -12,7 +12,7 @@
   <a href="https://github.com/JayYuen666/dsh-scrapling/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/JayYuen666/dsh-scrapling/ci.yml?branch=main&style=flat-square&label=ci" alt="ci" /></a>
   <img src="https://img.shields.io/badge/license-MIT-4c1?style=flat-square" alt="MIT" />
   <img src="https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-4c1?style=flat-square&logo=nodedotjs&logoColor=white" alt="node" />
-  <img src="https://img.shields.io/badge/dsh-%5E0.4.0--rc.1-658EFF?style=flat-square" alt="dsh" />
+  <img src="https://img.shields.io/badge/dsh-%5E0.4.1--alpha.1-658EFF?style=flat-square" alt="dsh" />
   <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/powered_by_dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white" alt="powered by dsh" /></a>
 </p>
 
@@ -54,7 +54,7 @@ dsh plugin --profile web add @jayyuen66/dsh-scrapling
 Remove with `dsh plugin --profile web remove @jayyuen66/dsh-scrapling`. The package is on the public npm registry, so installation needs no credentials and no scoped-registry line.
 
 - **Requires Node.js `^24.22.3 || >=26.13.1`.** The declared range matches the host's Node support range (24.22.3 or newer in the 24.x line, or 26.13.1 or newer), not the Node 22.18 type-stripping line; a runtime outside it is outside the support window. The host's own range still governs whether the host starts.
-- **Requires host `dsh` at the `0.4.0-rc.1` line or later.** The requirement the host actually reads is `engines.dsh` (`^0.4.0-rc.1`), and it decides alone; a host outside that window is refused and needs the explicit risk grant `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`. The support window rolls, so the version number in this bullet is not a standing promise.
+- **Requires host `dsh` at the `0.4.1-alpha.1` line or later.** The requirement the host actually reads is `engines.dsh` (`^0.4.1-alpha.1`), and it decides alone; a host outside that window is refused and needs the explicit risk grant `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`. The support window rolls, so the version number in this bullet is not a standing promise.
 - **Requires Python 3.14+ with Scrapling installed** — named by `pythonBin`, or found by the fixed chain (managed venv on macOS arm64 / Windows x64 → repository `_env/.venv` in a source checkout → `python3`/`python` on `PATH`). Whichever one is chosen is logged at load time, and a missing Scrapling reports an error carrying the install line to copy:
 
 ```sh
@@ -70,7 +70,7 @@ python -m patchright install chromium
 
 ### Shared version floor
 
-This package declares `^0.3.10` (shared `0.3.10` is the first release on the host `0.4.0-rc.1` line). This release imports `remoteServiceKey` from `./client`, first exported in shared `0.3.8`; shared `0.3.10` is published and the umbrella catalog carries `^0.3.10`. A lower `overrides` pin installs a copy without the names the sources import, and the host reports `N entries did not activate` with `does not provide an export named ...` at boot — the package installs fine and never loads, and single-repository CI cannot see it.
+This package declares `^0.3.11` (shared `0.3.11` is the first release on the host `0.4.1-alpha.1` line). This release imports `remoteServiceKey` from `./client`, first exported in shared `0.3.8`; shared `0.3.11` is published and the umbrella catalog carries `^0.3.11`. A lower `overrides` pin installs a copy without the names the sources import, and the host reports `N entries did not activate` with `does not provide an export named ...` at boot — the package installs fine and never loads, and single-repository CI cannot see it.
 
 Bundle order decides it too: when several bundles insert the same `dsh-plugin-shared` row, the first bundle in `dsh.profile.bundles` that declares the dependency decides which copy loads. Keep that copy at or above the declared version, and upgrade mixed old/new plugin sets together. From this release on, the client stylesheets (`meta.stylesheets`), `ProgressBar` and the save-path `useInvalidFields.clear({ guard })` need `0.3.4` or later, and `./tool/gates` used by `scripts/gates.mjs` is not in `0.3.3`.
 
@@ -203,10 +203,10 @@ Search is split in two: **discovery** uses `searchBackend` (Tavily, Bing HTML, B
 
 - **`mcp` mode** runs the server inside the plugin's own host process and calls the same sidecar — the URL guard, sessions, jobs and adaptive storage are the same ones the native tools use. Endpoint `http://127.0.0.1:<mcpPort>/mcp` (default `39217`), loopback only; a declared body over 1 MiB gets `413`, any other path gets `404`. Auth: set `DSH_SCRAPLING_MCP_TOKEN` and every request must carry `Authorization: Bearer <token>`; the token is only ever read from the environment. Tools are the same `ToolDefinition` objects native registers; `scrapling_answer` is not served (an external client has no session model), and a `search` tool exists only on this surface. MCP raw names drop the `scrapling_` prefix (`mcp__scrapling__fetch`, …).
 - **On a host exposing `mcpManager`** (mounted by the `web-app` and `sdk-app` bundles) the plugin registers its server at load: no `dsh-mcp-client` install and no profile entry needed. If an upgraded profile still carries a manual entry, remove it when relying on dynamic registration — otherwise the manager refuses the duplicate server name.
-- **Manual hookup (CLI/headless)** needs `@deepseek-ai/dsh-mcp-client` pinned to the host's exact build (`0.4.0-rc.1` by default; `0.4.0-alpha.3` / `0.4.0-alpha.2` / `0.4.0-alpha.1` / `0.3.0-rc.5` / `0.3.0-rc.4` / `0.3.0-rc.2` / `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1` for exempted old hosts; the `alpha` dist-tag currently tracks `0.4.0-alpha.3`):
+- **Manual hookup (CLI/headless)** needs `@deepseek-ai/dsh-mcp-client` pinned to the host's exact build (`0.4.1-alpha.1` by default; `0.4.0-rc.2` / `0.4.0-rc.1` / `0.4.0-alpha.3` / `0.4.0-alpha.2` / `0.4.0-alpha.1` / `0.3.0-rc.5` / `0.3.0-rc.4` / `0.3.0-rc.2` / `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1` for exempted old hosts; the `alpha` dist-tag currently tracks `0.4.1-alpha.1`):
 
 ```bash
-dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.4.0-rc.1
+dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.4.1-alpha.1
 ```
 
 ```yaml

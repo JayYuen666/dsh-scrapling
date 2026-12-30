@@ -254,7 +254,7 @@ promptContext.provide("sessionProjections", {
     void 0;
   },
 });
-await promptContext.plugin(SystemPrompt, {});
+await promptContext.use(SystemPrompt, {});
 const officialPrompt = promptContext.systemPrompt;
 
 /**

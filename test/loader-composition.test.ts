@@ -1,6 +1,6 @@
 // dsh-scrapling/test/loader-composition.test.ts —— 经真实 Loader 装载本插件（不是 ctx.plugin）。
 //
-// 为什么必须有这一层：cordis 的 `ctx.plugin({name, inject, apply})` 直接吃我们给的命名空间，
+// 为什么必须有这一层：cordis 的 `ctx.use({name, inject, apply})` 直接吃我们给的命名空间，
 // **永远不会经过 `Loader.unwrapExports`**。而本包真实的上载入入口是「ESM 命名空间导出」
 // （host.ts 顶层 export name/inject/Config/apply，且刻意没有 default 导出）——上游那份
 // postmortem 记的正是这件事：`.default` 一旦存在就会赢，命名空间被丢掉，`inject` 跟着没，
@@ -254,19 +254,19 @@ async function load(dataDir: string, options: { readonly root?: RootKind } = {})
   // 顺序要紧：baseUrl 必须在 plugin(Loader) 之前设 —— Loader 在 super(ctx) 之后就抓住
   // ctx 了，之后再改不会传进去（app-boot 也是这个次序）。
   ctx.baseUrl = `${pathToFileHref()}/`;
-  await ctx.plugin(Loader);
+  await ctx.use(Loader);
   ctx.provide("sessionProjections", {
     register: (): (() => void) => () => {
       void 0;
     },
   });
-  await ctx.plugin(SystemPrompt, {});
-  await ctx.plugin(WebRuntime, {});
-  await ctx.plugin(ToolRuntime, {});
+  await ctx.use(SystemPrompt, {});
+  await ctx.use(WebRuntime, {});
+  await ctx.use(ToolRuntime, {});
   if (root === "native") {
     // alpha.2 起批次与工具声明都经组合里显式提供的执行器；不装这一枚，提示词组装会以
     // TOOL_REGISTRY_UNAVAILABLE 拒绝。用官方原生执行器，不在台架里复述它的实现。
-    await ctx.plugin({ inject: nativeRegistryInject, apply: applyNativeRegistry });
+    await ctx.use({ inject: nativeRegistryInject, apply: applyNativeRegistry });
   } else {
     // PTC 形状的根：`get()` 只认 `run_code`、`getAll()` 只列它，注册项一律不经它回答。
     // 真 PTC 根还要 `ptcRuntime`（未装进台架），这里只要它的**可见性形状** —— 本包
