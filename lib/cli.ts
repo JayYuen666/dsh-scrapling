@@ -36,7 +36,7 @@ import {
   uninstallCapabilityPack,
   withInstallLock,
 } from "./installer.ts";
-import { resolveRuntime, runtimeManifest } from "./runtime.ts";
+import { resolveRuntime, runtimeAssetFor, runtimeManifest } from "./runtime.ts";
 import { RUNTIME_PACKS } from "./runtime-shape.ts";
 import type { PackState } from "./runtime-shape.ts";
 
@@ -604,7 +604,7 @@ function backendConfigFinding(backendRaw: string | undefined): SearchFinding[] {
  * 搜索侧的 doctor 判据需要一个比「ready 不 ready」更细的输入。
  *
  * `blocked` 与 `missing` 不是同一件事：`packStates` 在 `installerSupported()` 为假
- * （非 macOS arm64）时无条件报全 `blocked`，而那些平台上 `resolveRuntime` 仍可回落到
+ * （不在 macOS arm64 / Windows x64 这两档已验平台）时无条件报全 `blocked`，而那些平台上 `resolveRuntime` 仍可回落到
  * PATH 的 python3 —— 也就是说「装不了」不等于「装不上就跑不了」。把两者压成一个 boolean
  * 之后，Linux 上装好且能跑的部署会被 doctor 固定判红，并指向一条在那台机器上永远修不好
  * 的 `setup --feature core --apply`。
@@ -619,7 +619,7 @@ function coreUnreadyDetail(state: PackState): string {
     // 这一档刻意**不点** setup 命令：`installerSupported()` 为假时它在那些平台上永远修不好，
     // 把命令写进文案再解释说「但没用」只会让人照着敲一遍（判据侧也据此断言这句不出现）。
     return (
-      `${prefix}原因是这台机器不在安装器支持的范围内（只验过 macOS arm64），` +
+      `${prefix}原因是这台机器不在安装器支持的范围内（只验过 macOS arm64 与 Windows x64），` +
       "所以 core 被标成 blocked —— 这不是「没装」，重跑安装计划在那台机器上也修不好。" +
       "修复：把 profile 里 - id: scrapling 的 pythonBin 指到一个装好 scrapling 的解释器，或把 searchProvider 从 scrapling 改回宿主自己的 provider。"
     );
@@ -776,7 +776,7 @@ async function uninstallPack(flags: FlagMap, deps: CliDeps): Promise<number> {
  * @returns 多行计划
  */
 function installPlan(feature: Feature, deps: CliDeps): string {
-  const asset = runtimeManifest.darwinArm64;
+  const asset = runtimeAssetFor() ?? runtimeManifest.darwinArm64;
   const requirements = path.join(deps.repoRoot, "py", "runtime-requirements.txt");
   const lines = [
     `python ${asset.pythonVersion}（清单声明 ${String(asset.sizeBytes)} 字节，sha256 前 12 位 ${asset.sha256.slice(0, 12)}）`,

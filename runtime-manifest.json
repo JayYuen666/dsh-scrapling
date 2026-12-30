@@ -8,6 +8,15 @@
     "sha256": "1484d8e95022ead98930a7adb668a33f318c23e99ac148b416d8b9c31f37fcd9",
     "sizeBytes": 24283713
   },
+  "win32X64": {
+    "platform": "win32",
+    "arch": "x64",
+    "pythonVersion": "3.14.11",
+    "release": "20261215",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-x86_64-pc-windows-msvc-install_only.tar.gz",
+    "sha256": "39653187e85c3a2adb2367e20129da5f8a643625ff2d4b39296d865d9ce088e9",
+    "sizeBytes": 51811021
+  },
   "documents": {
     "requirements": "py/documents-requirements.txt",
     "distribution": "pypdf",
@@ -16,7 +25,6 @@
   },
   "unsupported": {
     "darwin-x64": "not verified on this host",
-    "linux-x64": "not verified on this host",
-    "win32-x64": "pending CI verification"
+    "linux-x64": "not verified on this host"
   }
 }

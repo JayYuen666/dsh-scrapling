@@ -78,13 +78,13 @@ async function run(command, args, options = {}) {
  * 主流程。
  */
 async function main() {
-  // 本探承诺的范围是「在本仓唯一支持的平台上证装出去能用」：托管包的判据按 darwin/arm64 走
-  // （lib/installer.ts），换了架构时后面那条 packs.core 断言会红成 missing 与 blocked 的差异，
-  // 从回执里看不出是 runner 镜像换了。平台先判，红在第一行。
-  assert.equal(
-    `${process.platform}/${process.arch}`,
-    "darwin/arm64",
-    "出货探针要跑在 macOS arm64 上：那是本仓唯一有已验证运行时资产的平台",
+  // 本探承诺的范围是「在本仓已验资产的平台上证装出去能用」：托管包的判据只认 darwin/arm64
+  // 与 win32/x64（lib/runtime.ts），换了平台时后面那条 packs.core 断言会红成 missing 与
+  // blocked 的差异，从回执里看不出是 runner 镜像换了。平台先判，红在第一行。
+  const hostPlatform = `${process.platform}/${process.arch}`;
+  assert.ok(
+    hostPlatform === "darwin/arm64" || hostPlatform === "win32/x64",
+    `出货探针要跑在 macOS arm64 或 Windows x64 上（当前 ${hostPlatform}）：只有这两档有已验证的运行时资产`,
   );
   const root = await mkdtemp(path.join(os.tmpdir(), "dsh-install-probe-"));
   try {

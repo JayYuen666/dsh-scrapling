@@ -29,7 +29,7 @@ export interface RuntimeResolution {
   assetNote?: string | undefined;
 }
 
-/** 已验证的托管 Python 资产；只收 macOS arm64。 */
+/** 已验证的托管 Python 资产。 */
 export interface RuntimeAsset {
   platform: string;
   arch: string;
@@ -49,6 +49,7 @@ export interface RuntimeDocumentsPack {
 
 export interface RuntimeManifest {
   darwinArm64: RuntimeAsset;
+  win32X64: RuntimeAsset;
   documents: RuntimeDocumentsPack;
   unsupported: Record<string, string>;
 }
@@ -62,23 +63,29 @@ const SHA256_HEX = /^[0-9a-f]{64}$/u;
  *  故只收形如 `3.14.11` 的三段数字：`../x` 或带分隔符的值会让 `path.join` 落到 dataDir 之外。 */
 const PYTHON_VERSION = /^\d+\.\d+\.\d+$/u;
 
-const RUNTIME_ASSET_SCHEMA = z.object({
-  // 这两枚收成字面值：写宽了（比如只校验「是个字符串」）的话，清单里写
-  // `platform: "linux"` 照样能装 —— darwinArm64 这一格就只认这两个值，
-  // 写错在加载期就炸，而不是把一份 linux 资产装进 macOS 的 runtime 目录。
-  platform: z.literal("darwin"),
-  arch: z.literal("arm64"),
-  pythonVersion: z.string().regex(PYTHON_VERSION, "pythonVersion 必须是三段数字的版本号"),
-  release: z.string(),
-  // `z.url()` 只校验形态，不限定协议与主机：明文 HTTP 下载可执行解释器，
-  // 或 `file:///…` 直接读本机文件都算「合法 URL」。安装器把这一位原样交给 curl / io.download，
-  // 所以协议必须在清单这一层就收死（https 一个）。
-  url: z
-    .url({ protocol: /^https$/u })
-    .describe("托管资产只允许 https 下载：http/file 会让安装器去取明文或本机文件"),
-  sha256: z.string().regex(SHA256_HEX, "sha256 必须是 64 位小写十六进制"),
-  sizeBytes: z.int().positive(),
-});
+const HTTPS_PROTOCOL = /^https$/u;
+const WIN32_PLATFORM = "win32";
+const WIN32_PYTHON = "python.exe";
+
+function runtimeAssetSchema(platform: string, arch: string): z.ZodType<RuntimeAsset> {
+  return z.object({
+    // 这两枚收成字面值：写宽了（比如只校验「是个字符串」）的话，清单里写
+    // `platform: "linux"` 照样能装 —— 每一格只认自己那两个值，
+    // 写错在加载期就炸，而不是把一份 linux 资产装进 macOS / Windows 的 runtime 目录。
+    platform: z.literal(platform),
+    arch: z.literal(arch),
+    pythonVersion: z.string().regex(PYTHON_VERSION, "pythonVersion 必须是三段数字的版本号"),
+    release: z.string(),
+    // `z.url()` 只校验形态，不限定协议与主机：明文 HTTP 下载可执行解释器，
+    // 或 `file:///…` 直接读本机文件都算「合法 URL」。安装器把这一位原样交给 curl / io.download，
+    // 所以协议必须在清单这一层就收死（https 一个）。
+    url: z
+      .url({ protocol: HTTPS_PROTOCOL })
+      .describe("托管资产只允许 https 下载：http/file 会让安装器去取明文或本机文件"),
+    sha256: z.string().regex(SHA256_HEX, "sha256 必须是 64 位小写十六进制"),
+    sizeBytes: z.int().positive(),
+  });
+}
 
 const DOCUMENTS_PACK_SCHEMA = z.object({
   requirements: z.literal("py/documents-requirements.txt"),
@@ -88,7 +95,8 @@ const DOCUMENTS_PACK_SCHEMA = z.object({
 });
 
 const RUNTIME_MANIFEST_SCHEMA: z.ZodType<RuntimeManifest> = z.object({
-  darwinArm64: RUNTIME_ASSET_SCHEMA,
+  darwinArm64: runtimeAssetSchema("darwin", "arm64"),
+  win32X64: runtimeAssetSchema(WIN32_PLATFORM, "x64"),
   documents: DOCUMENTS_PACK_SCHEMA,
   unsupported: z.record(z.string(), z.string()),
 });
@@ -168,6 +176,9 @@ export const runtimeManifest: RuntimeManifest = {
   get darwinArm64() {
     return loadRuntimeManifest().darwinArm64;
   },
+  get win32X64() {
+    return loadRuntimeManifest().win32X64;
+  },
   get documents() {
     return loadRuntimeManifest().documents;
   },
@@ -176,16 +187,45 @@ export const runtimeManifest: RuntimeManifest = {
   },
 };
 
-/** 托管 Python 在 dataDir 下的固定位置。 */
-export function managedPythonPath(dataDir: string): string {
-  return path.join(
-    dataDir,
-    "runtime",
-    "python",
-    runtimeManifest.darwinArm64.pythonVersion,
-    "bin",
-    "python3",
-  );
+/** 本机（或指定平台）对应的已验托管资产；没有验证过的平台返回 undefined。 */
+export function runtimeAssetFor(
+  platform: string = process.platform,
+  arch: string = process.arch,
+): RuntimeAsset | undefined {
+  const darwin =
+    platform === "darwin" && arch === "arm64" ? runtimeManifest.darwinArm64 : undefined;
+  const win32 =
+    platform === WIN32_PLATFORM && arch === "x64" ? runtimeManifest.win32X64 : undefined;
+  return darwin ?? win32;
+}
+
+/** 托管归档解开后解释器相对于 `python/` 根目录的位置（Windows 没有 `bin/python3`）。 */
+export function pythonArchiveBinary(asset: RuntimeAsset): string {
+  return asset.platform === WIN32_PLATFORM ? WIN32_PYTHON : "bin/python3";
+}
+
+/** venv 的解释器相对于 venv 根目录的位置。 */
+export function venvPythonBinary(platform: string = process.platform): string {
+  return platform === WIN32_PLATFORM
+    ? path.join("Scripts", WIN32_PYTHON)
+    : path.join("bin", "python3");
+}
+
+/** 托管解释器所在版本目录；darwin 归档根部是 `bin/python3`，win32 是 `python.exe`。 */
+export function managedPythonDir(dataDir: string, asset?: RuntimeAsset): string {
+  const target = asset ?? runtimeAssetFor() ?? runtimeManifest.darwinArm64;
+  return path.join(dataDir, "runtime", "python", target.pythonVersion);
+}
+
+/**
+ * 托管 Python 在 dataDir 下的固定位置。
+ *
+ * @param dataDir - 数据目录
+ * @param asset - 指定资产；缺省取当前平台的已验资产，未验平台仍回 darwinArm64 以保留既有调用
+ */
+export function managedPythonPath(dataDir: string, asset?: RuntimeAsset): string {
+  const target = asset ?? runtimeAssetFor() ?? runtimeManifest.darwinArm64;
+  return path.join(managedPythonDir(dataDir, target), pythonArchiveBinary(target));
 }
 
 /**
@@ -208,15 +248,7 @@ export function managedPythonPath(dataDir: string): string {
  */
 export function managedVenvPythonPath(dataDir: string): string {
   const venv = path.join(dataDir, "runtime", "venv");
-  // Windows 的 `venv` 只造 `python.exe` / `python<ver>.exe` / `pythonw*.exe` 这几种名字：
-  // CPython 的 `venv/__init__.py` 里 `link_sources` 的键是 `python.exe`、`python{exe_d}.exe`、
-  // `python{exe_t}.exe` 与 `pythonw*`，**没有 `python3.exe`** —— 那边不沿 POSIX 的
-  // `python` / `python3` / `python3.N` 三后缀习惯。照 POSIX 的名字拼会得到一个永远不存在的
-  // 路径，`executable()` 判假后回落到裸托管解释器（那里一个包都没有），症状与「托管 venv
-  // 没装」一模一样。同文件 `repoPythonPath` 用的就是 `Scripts/python.exe`。
-  return process.platform === "win32"
-    ? path.join(venv, "Scripts", "python.exe")
-    : path.join(venv, "bin", "python3");
+  return path.join(venv, venvPythonBinary());
 }
 
 /**
@@ -312,7 +344,7 @@ function unsupportedNote(): string | undefined {
  * 解析这次用哪个 Python。
  *
  * 顺序固定：显式配置 → 托管 venv → 裸托管解释器 → 仓内 `_env/.venv` → PATH。托管那两档
- * 只在 macOS arm64 有已验证资产，其他平台不猜路径。
+ * 只在已验资产的平台（macOS arm64、Windows x64）探，其他平台不猜路径。
  *
  * **为什么托管档先看 venv 而不是裸解释器**：`setup --feature core --apply` 落地的是两件东西
  * —— `runtime/python/<版本>/` 的托管 CPython，以及由它 `-m venv` 出来的 `runtime/venv`，
@@ -333,7 +365,8 @@ export function resolveRuntime(options: {
   if (explicit.length > 0) {
     return { pythonPath: explicit, via: "configured", version: "unknown" };
   }
-  if (process.platform === "darwin" && process.arch === "arm64" && options.dataDir.length > 0) {
+  const asset = runtimeAssetFor();
+  if (asset !== undefined && options.dataDir.length > 0) {
     const venv = managedVenvPythonPath(options.dataDir);
     if (executable(venv)) {
       // venv 的路径不带版本号（`runtime/venv`），所以版本必须问它自己：`pyvenv.cfg` 里
@@ -342,7 +375,7 @@ export function resolveRuntime(options: {
       return {
         pythonPath: venv,
         via: "managed-venv",
-        version: venvVersionOf(options.dataDir) ?? runtimeManifest.darwinArm64.pythonVersion,
+        version: venvVersionOf(options.dataDir) ?? asset.pythonVersion,
       };
     }
     const bare = managedPythonPath(options.dataDir);
@@ -350,7 +383,7 @@ export function resolveRuntime(options: {
       return {
         pythonPath: bare,
         via: "managed",
-        version: runtimeManifest.darwinArm64.pythonVersion,
+        version: asset.pythonVersion,
       };
     }
   }

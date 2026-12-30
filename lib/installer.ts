@@ -26,9 +26,13 @@ import type { FileHandle } from "node:fs/promises";
 import type { RuntimeAsset } from "./runtime.ts";
 import {
   executable,
+  managedPythonDir,
   managedPythonPath,
   managedVenvPythonPath,
+  pythonArchiveBinary,
+  runtimeAssetFor,
   runtimeManifest,
+  venvPythonBinary,
 } from "./runtime.ts";
 import type { PackState, RuntimePack } from "./runtime-shape.ts";
 import { redactUrlSecrets } from "./url-policy.ts";
@@ -61,9 +65,9 @@ function safeStderr(text: string): string {
   return redactUrlSecrets(text);
 }
 
-/** 首批只支持 macOS arm64；其他平台没有已验证的 Python/浏览器资产，不猜路径。 */
+/** 只支持清单里有已验 Python 资产的平台；其他平台不猜路径。 */
 function installerSupported(): boolean {
-  return process.platform === "darwin" && process.arch === "arm64";
+  return runtimeAssetFor() !== undefined;
 }
 
 // 只认完整 Chromium 的可执行文件。headless shell 不算：实测它的组件不足，
@@ -862,29 +866,32 @@ export async function installPython(
       const layout = path.join(extractDir, "python");
       // 判「归档里有没有解释器」用 `executable` 而不是 `exists`：同名目录也能过 F_OK，
       // 而它装过去之后 `resolveRuntime` 会拒绝使用 —— 那时报出来的错与「归档不全」无关。
-      const source = executable(path.join(layout, "bin", "python3")) ? layout : extractDir;
+      const source = executable(path.join(layout, pythonArchiveBinary(asset))) ? layout : extractDir;
       // 落盘位置与校验都归 `managedPythonPath`（它读的是清单里的版本号）。`asset` 是入参，
       // 与清单可以脱钩：装了别的版本时归档会被解到**清单版本**的目录，而返回值却报
       // `asset.pythonVersion` ⇒ 版本说一套、文件在另一套，`ensurePython` 再查清单路径
       // 就会重复下载并把两个版本混进同一个布局。
-      if (asset.pythonVersion !== runtimeManifest.darwinArm64.pythonVersion) {
+      const expected = runtimeAssetFor(asset.platform, asset.arch);
+      if (expected === undefined || asset.pythonVersion !== expected.pythonVersion) {
         throw new InstallError(
           "INSTALL_FAILED",
-          `python asset version ${asset.pythonVersion} is not the manifest version ${runtimeManifest.darwinArm64.pythonVersion}`,
+          `python asset ${asset.platform}/${asset.arch} ${asset.pythonVersion} does not match the manifest`,
         );
       }
-      const target = path.dirname(path.dirname(managedPythonPath(dataDir)));
+      const pythonPath = managedPythonPath(dataDir, asset);
+      // 目标目录来自 `managedPythonDir`：darwin 的解释器在 `<version>/bin/python3`，
+      // win32 在 `<version>/python.exe`，按 dirname 层数退会装错一层（真机 smoke 抓到）。
+      const target = managedPythonDir(dataDir, asset);
       await mkdir(path.dirname(target), { recursive: true });
       const staging = `${target}.new-${randomUUID()}`;
       try {
-        // 必须解引用：python-build-standalone 的 `python3` 是相对软链，原样 cp 会让目标
+        // 必须解引用：python-build-standalone 的 POSIX `python3` 是相对软链，原样 cp 会让目标
         // 指进临时解压目录 —— 那个目录在 finally 里被删，托管解释器当场变成断链（真机 smoke 抓到）。
         await cp(source, staging, { recursive: true, dereference: true });
       } catch (error) {
         await rm(staging, { recursive: true, force: true }).catch(() => null);
         throw error;
       }
-      const pythonPath = managedPythonPath(dataDir);
       await replaceDirectory({
         runtimeDir: path.join(dataDir, "runtime"),
         target,
@@ -892,11 +899,14 @@ export async function installPython(
         label: "managed python",
         afterPromote: () => {
           if (!executable(pythonPath)) {
-            throw new InstallError("INSTALL_FAILED", "python archive did not contain bin/python3");
+            throw new InstallError(
+              "INSTALL_FAILED",
+              `python archive did not contain ${pythonArchiveBinary(asset)}`,
+            );
           }
         },
       });
-      return { pythonPath, version: runtimeManifest.darwinArm64.pythonVersion };
+      return { pythonPath, version: asset.pythonVersion };
     } finally {
       await rm(tmpRoot, { recursive: true, force: true }).catch(() => null);
       // 只在空了的时候撤掉 .tmp；别的安装可能正占着它。
@@ -1070,7 +1080,7 @@ export async function installCore(options: {
           `venv failed: ${safeStderr(created.stderr).slice(0, 400)}`,
         );
       }
-      const stagingPython = path.join(staging, "bin", "python3");
+      const stagingPython = path.join(staging, venvPythonBinary());
       const offlineArgs =
         options.assets === undefined
           ? []
@@ -1102,7 +1112,10 @@ export async function installCore(options: {
         );
       }
       // 先把 shebang 改在暂存目录里：这一步失败时旧 venv 还一动不动。
-      await rewriteShebangs(staging, staging, venv);
+      // Windows 的 venv 用 .exe 启动器，没有 `#!` 脚本，跳过重写。
+      if (process.platform !== "win32") {
+        await rewriteShebangs(staging, staging, venv);
+      }
       await replaceDirectory({
         runtimeDir,
         target: venv,
@@ -1347,7 +1360,7 @@ async function ensurePython(
   asset: RuntimeAsset,
   assets?: string,
 ): Promise<string> {
-  const managed = managedPythonPath(dataDir);
+  const managed = managedPythonPath(dataDir, asset);
   if (executable(managed)) {
     return managed;
   }
@@ -1372,11 +1385,11 @@ export async function installCapabilityPack(
   if (!installerSupported()) {
     throw new InstallError(
       "INSTALL_PACK_BLOCKED",
-      `runtime packs are verified on macOS arm64 only; this host is ${process.platform}/${process.arch}`,
+      `runtime packs are verified on darwin/arm64 and win32/x64 only; this host is ${process.platform}/${process.arch}`,
     );
   }
   const { dataDir, repoRoot, io, signal, onProgress, assets } = options;
-  const asset = options.asset ?? runtimeManifest.darwinArm64;
+  const asset = options.asset ?? runtimeAssetFor() ?? runtimeManifest.darwinArm64;
   if (assets !== undefined && !(await exists(path.join(assets, "wheels")))) {
     throw new InstallError(
       "INSTALL_OFFLINE_ASSETS",

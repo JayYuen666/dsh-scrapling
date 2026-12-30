@@ -11,11 +11,14 @@ import {
   parseRuntimeManifest,
   readManifestText,
   resolveRuntime,
+  runtimeAssetFor,
   runtimeManifest,
   venvVersionOf,
 } from "../lib/runtime.ts";
 
 const created: string[] = [];
+const MANAGED_VENV = "managed-venv";
+const WIN32_PYTHON = "python.exe";
 
 function tempDir(): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), "dsh-runtime-"));
@@ -33,6 +36,16 @@ function fakeExecutable(file: string): void {
 function manifestWith(patch: Record<string, unknown>): string {
   return JSON.stringify({
     darwinArm64: { ...runtimeManifest.darwinArm64, ...patch },
+    win32X64: runtimeManifest.win32X64,
+    unsupported: {},
+  });
+}
+
+/** 在已验清单的基础上改 win32X64 的一处字段，供 Windows 资产形态校验用例。 */
+function win32ManifestWith(patch: Record<string, unknown>): string {
+  return JSON.stringify({
+    darwinArm64: runtimeManifest.darwinArm64,
+    win32X64: { ...runtimeManifest.win32X64, ...patch },
     unsupported: {},
   });
 }
@@ -78,7 +91,7 @@ describe("resolveRuntime", () => {
     // 都报 managed 时日志与设置卡读不出选中的是哪一支。
     expect(resolveRuntime({ pythonBin: "", dataDir, repoRoot })).toStrictEqual({
       pythonPath: managedVenvPythonPath(dataDir),
-      via: "managed-venv",
+      via: MANAGED_VENV,
       version: runtimeManifest.darwinArm64.pythonVersion,
     });
   });
@@ -95,9 +108,8 @@ describe("resolveRuntime", () => {
   });
 
   it("win32 上托管 venv 落在 Scripts/python.exe（venv 不造 python3.exe）", () => {
-    // 安装器本身只在 darwin/arm64 落地（`installerSupported`），所以这条分支在真机上走不到；
-    // 留着它是因为布局函数被 CLI 的 `--status` 与设置卡共用，那边不判平台。判据是自己拼的
-    // 路径而不是复用函数，层级写错才会红。
+    // 布局函数被 CLI 的 `--status` 与设置卡共用，那边不判平台；判据是自己拼的路径
+    // 而不是复用函数，层级写错才会红。
     // 名字是 `python.exe` 不是 `python3.exe`：CPython 的 `venv/__init__.py` 里 `link_sources`
     // 的键只有 `python.exe` / `python{exe_d}.exe` / `python{exe_t}.exe` / `pythonw*.exe`，
     // Windows 那边不走 POSIX 的 `python` / `python3` 三后缀那套。
@@ -105,7 +117,7 @@ describe("resolveRuntime", () => {
     const restore = mockPlatform("win32", "x64");
     try {
       expect(managedVenvPythonPath(dataDir)).toBe(
-        path.join(dataDir, "runtime", "venv", "Scripts", "python.exe"),
+        path.join(dataDir, "runtime", "venv", "Scripts", WIN32_PYTHON),
       );
     } finally {
       restore();
@@ -125,7 +137,7 @@ describe("resolveRuntime", () => {
 
     expect(resolveRuntime({ pythonBin: "", dataDir, repoRoot })).toMatchObject({
       pythonPath: managedVenvPythonPath(dataDir),
-      via: "managed-venv",
+      via: MANAGED_VENV,
       version: "3.13.7",
     });
   });
@@ -231,7 +243,7 @@ describe("resolveRuntime", () => {
     }
   });
 
-  it("win32 上交回 python（与 py-launcher 的 PATH_PYTHON 同名）", () => {
+  it("win32 上没有托管文件时交回 python（与 py-launcher 的 PATH_PYTHON 同名）", () => {
     // 与同组其它用例走同一套 mockPlatform：它同时管 platform 与 arch，恢复的是进 mock
     // 之前那一份描述符（也就是 beforeAll 装的 darwin/arm64 getter）。用
     // `vi.spyOn(process, "platform", "get")` 只会盖住 platform，arch 仍停在 arm64，
@@ -244,18 +256,61 @@ describe("resolveRuntime", () => {
         pythonPath: "python",
         via: "path",
         version: "unknown",
-        // 落到 PATH 时把清单为这台机器写下的原因一并交回：`unsupported` 那一格此前
-        // 谁都不读，等于一条校验了却永不生效的字段。
-        assetNote: runtimeManifest.unsupported["win32-x64"],
       });
     } finally {
       restore();
     }
   });
 
+  it("win32/x64 上托管 venv 优先于裸解释器，且路径落在 Scripts/python.exe", () => {
+    // Windows 的 venv 不造 python3.exe，只造 Scripts/python.exe；裸托管解释器则是
+    // runtime/python/3.14.11/python.exe。两支都可执行时必须选带 wheel 的 venv。
+    const dataDir = tempDir();
+    const repoRoot = tempDir();
+    const restore = mockPlatform("win32", "x64");
+    try {
+      fakeExecutable(managedPythonPath(dataDir));
+      fakeExecutable(managedVenvPythonPath(dataDir));
+
+      expect(managedPythonPath(dataDir)).toBe(
+        path.join(dataDir, "runtime", "python", "3.14.11", WIN32_PYTHON),
+      );
+      expect(resolveRuntime({ pythonBin: "", dataDir, repoRoot })).toStrictEqual({
+        pythonPath: managedVenvPythonPath(dataDir),
+        via: MANAGED_VENV,
+        version: runtimeManifest.win32X64.pythonVersion,
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  it("win32/x64 的裸托管解释器在 venv 不在时仍然可用", () => {
+    const dataDir = tempDir();
+    const restore = mockPlatform("win32", "x64");
+    try {
+      fakeExecutable(managedPythonPath(dataDir));
+
+      expect(resolveRuntime({ pythonBin: "", dataDir, repoRoot: tempDir() })).toStrictEqual({
+        pythonPath: managedPythonPath(dataDir),
+        via: "managed",
+        version: runtimeManifest.win32X64.pythonVersion,
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  it("runtimeAssetFor 只认清单里验过的两档平台", () => {
+    expect(runtimeAssetFor("darwin", "arm64")).toBe(runtimeManifest.darwinArm64);
+    expect(runtimeAssetFor("win32", "x64")).toBe(runtimeManifest.win32X64);
+    expect(runtimeAssetFor("linux", "x64")).toBeUndefined();
+    expect(runtimeAssetFor("darwin", "x64")).toBeUndefined();
+  });
+
   it("win32 上仓内 venv 落在 Scripts/python.exe", () => {
     const repoRoot = tempDir();
-    const python = path.join(repoRoot, "_env", ".venv", "Scripts", "python.exe");
+    const python = path.join(repoRoot, "_env", ".venv", "Scripts", WIN32_PYTHON);
     fakeExecutable(python);
     const restore = mockPlatform("win32", "x64");
     try {
@@ -351,6 +406,12 @@ describe("resolveRuntime", () => {
     }
   });
 
+  it("win32X64 资产的 platform / arch 只认 win32 与 x64", () => {
+    for (const patch of [{ platform: "linux" }, { arch: "arm64" }, { platform: "" }]) {
+      expect(() => parseRuntimeManifest(win32ManifestWith(patch))).toThrow(/win32X64|platform|arch/u);
+    }
+  });
+
   it("sizeBytes 必须是正整数：0、负数、小数都算坏清单", () => {
     // 它决定「下载体积对不上」那一条判据，写成 0 或小数等于把判据关掉。
     for (const value of [0, -1, 1.5]) {
@@ -361,6 +422,7 @@ describe("resolveRuntime", () => {
   it("unsupported 的值必须是字符串：平台名到原因的映射写成数字也算坏", () => {
     const text = JSON.stringify({
       darwinArm64: runtimeManifest.darwinArm64,
+      win32X64: runtimeManifest.win32X64,
       documents: runtimeManifest.documents,
       unsupported: { "win32-x64": 2 },
     });
@@ -400,6 +462,7 @@ describe("resolveRuntime", () => {
     ]) {
       const text = JSON.stringify({
         darwinArm64: runtimeManifest.darwinArm64,
+        win32X64: runtimeManifest.win32X64,
         unsupported: runtimeManifest.unsupported,
         documents: { ...runtimeManifest.documents, ...patch },
       });
@@ -413,5 +476,17 @@ describe("resolveRuntime", () => {
       "1484d8e95022ead98930a7adb668a33f318c23e99ac148b416d8b9c31f37fcd9",
     );
     expect(runtimeManifest.darwinArm64.pythonVersion).toBe("3.14.11");
+  });
+
+  it("manifest 钉死 Windows x64 的哈希与版本", () => {
+    expect(runtimeManifest.win32X64).toMatchObject({
+      platform: "win32",
+      arch: "x64",
+      pythonVersion: "3.14.11",
+      sizeBytes: 51_811_021,
+    });
+    expect(runtimeManifest.win32X64.sha256).toBe(
+      "39653187e85c3a2adb2367e20129da5f8a643625ff2d4b39296d865d9ce088e9",
+    );
   });
 });

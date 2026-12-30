@@ -8,6 +8,13 @@
 
 ## 0.3.4
 
+### Windows x64 托管能力包
+
+#### Added
+
+- **Windows x64 进入已验托管平台。** `runtime-manifest.json` 新增 `win32X64` 资产（CPython 3.14.11 / release 20261215，URL、体积与 SHA256 钉死），安装器、解释器解析、CLI 安装计划与设置卡文案按平台选资产；Windows 归档根部是 `python.exe`、venv 是 `Scripts/python.exe`，跳过 POSIX shebang 重写，`py/runtime-requirements.txt` 为 `mcp` 补上 `pywin32` 的环境标记钉版 wheel。
+- **两份 README 与 `THIRD_PARTY_NOTICES.md` 同步；Windows x64 真机离线冒烟通过**（托管 Python + `core` 包 + 51 个钉版 wheel），单测补 Windows 布局、资产解析与平台白名单用例。
+
 ### dsh `0.4.0-rc.1` 与 Scrapling 0.5.4 契约修复
 
 #### Changed

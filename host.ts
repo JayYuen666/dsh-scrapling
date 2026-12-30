@@ -132,7 +132,7 @@ export type WaitSelectorState = "attached" | "detached" | "hidden" | "visible";
  */
 export interface Config {
   // ---- 环境定位（用户可改）----
-  /** Python 解释器名或绝对路径；留空则依次探托管 venv、裸托管解释器（这两档仅 macOS arm64）、仓内 `_env/.venv` 与 PATH。 */
+  /** Python 解释器名或绝对路径；留空则依次探托管 venv、裸托管解释器（这两档仅 macOS arm64 / Windows x64）、仓内 `_env/.venv` 与 PATH。 */
   pythonBin: Volatile<string>;
   /**
    * 选中的解释器起不来时是否直接拒绝加载（true）还是降级为「所有工具不可用」。
@@ -1158,14 +1158,14 @@ export interface PythonChoice {
  * 定下这次用哪个 Python。
  *
  * 解析本体在 `lib/runtime.ts` 的 `resolveRuntime`：显式配置 → 托管 venv → 裸托管解释器（这两档
- * 只在 macOS arm64 上尝试）→ 仓内 `_env/.venv`（`py:setup` 建的那份；POSIX 认可执行位，
+ * 只在 macOS arm64 / Windows x64 上尝试）→ 仓内 `_env/.venv`（`py:setup` 建的那份；POSIX 认可执行位，
  * Windows 认文件存在）→ PATH（POSIX 是 `python3`，Windows 是 `python`）。这里只把 runtime
  * 那一层的 `repo` / `path` 标签翻成 `_env/.venv` / `PATH`，其余原样透传（`managed-venv` 与 `managed` 必须分开报，
  * 见 {@link PythonChoice.via}）。
  *
  * @param configured - 设置卡上的 `pythonBin`；空白表示没表态
  * @param packageRoot - 包根目录（`host.js` 所在的那一层）
- * @param dataDir - 数据目录；托管两档（仅 macOS arm64）从它下面探 `runtime/venv` 与 `runtime/python`
+ * @param dataDir - 数据目录；托管两档（仅 macOS arm64 / Windows x64）从它下面探 `runtime/venv` 与 `runtime/python`
  * @returns 选中的解释器与来源
  */
 export function resolvePythonBin(

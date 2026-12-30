@@ -131,6 +131,24 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 const created: string[] = [];
 
+// 本文件的解压夹具按 macOS arm64 的 POSIX 布局写（`python/bin/python3`、
+// `runtime/venv/bin/python3`）。在 Windows 跑这些用例时钉一次 darwin/arm64，
+// 路径布局才与夹具对得上；显式验 win32 或其他平台的用例各自再套一层 mockPlatform。
+function withDarwinFixturePlatform(): {
+  beforeAll: () => void;
+  afterAll: () => void;
+} {
+  let restore: (() => void) | undefined;
+  return {
+    beforeAll: () => {
+      restore = mockPlatform("darwin", "arm64");
+    },
+    afterAll: () => {
+      restore?.();
+    },
+  };
+}
+
 /**
  * 回收本文件登记的临时目录。
  *
@@ -614,6 +632,12 @@ describe("createCurlDownloader", () => {
 });
 
 describe("installPython", () => {
+  const platform = withDarwinFixturePlatform();
+
+  beforeAll(platform.beforeAll);
+
+  afterAll(platform.afterAll);
+
   it("哈希不符时报 INSTALL_HASH_MISMATCH 且不留临时目录", async () => {
     const dataDir = tempDir();
     const io = fakeIO({ download: downloadTo(new Uint8Array([1, 2, 3])) });
@@ -844,7 +868,8 @@ describe("installPython", () => {
     expect(existsSync(result.pythonPath)).toBe(true);
   });
 
-  it("复制时解开软链，临时目录删掉后解释器仍可用", async () => {
+  // Windows 建符号链接需要开发者模式或管理员权限，CI 上不一定有；POSIX 平台照常验这条。
+  it.skipIf(process.platform === "win32")("复制时解开软链，临时目录删掉后解释器仍可用", async () => {
     const dataDir = tempDir();
     const bytes = new TextEncoder().encode("archive");
     const asset = { ...runtimeManifest.darwinArm64, sha256: sha256(bytes) };
@@ -1837,7 +1862,7 @@ describe("packStates", () => {
     restorePlatform?.();
   });
 
-  it("非 macOS arm64：七个包全 blocked，安装被拒并点名平台", async () => {
+  it("非已验平台：七个包全 blocked，安装被拒并点名平台", async () => {
     const restore = mockPlatform("linux", "x64");
     try {
       const states = await packStates(tempDir());
@@ -1852,6 +1877,17 @@ describe("packStates", () => {
 
       expect((error as InstallError).code).toBe("INSTALL_PACK_BLOCKED");
       expect((error as InstallError).message).toContain("linux/x64");
+    } finally {
+      restore();
+    }
+  });
+
+  it("win32/x64 是已验平台：空目录报 missing 而不是 blocked", async () => {
+    const restore = mockPlatform("win32", "x64");
+    try {
+      const states = await packStates(tempDir());
+
+      expect(new Set(Object.values(states))).toStrictEqual(new Set(["missing"]));
     } finally {
       restore();
     }
@@ -2210,6 +2246,12 @@ describe("errorCodeOf", () => {
 });
 
 describe("uninstallCapabilityPack", () => {
+  const platform = withDarwinFixturePlatform();
+
+  beforeAll(platform.beforeAll);
+
+  afterAll(platform.afterAll);
+
   it("卸 core 删 venv、只摘 core 状态，保留 browser 标记与 adaptive 数据", async () => {
     const dataDir = tempDir();
     readyCore(dataDir);
@@ -2319,6 +2361,10 @@ describe("uninstallCapabilityPack", () => {
 });
 
 describe("installer failure boundaries", () => {
+  const platform = withDarwinFixturePlatform();
+
+  beforeAll(platform.beforeAll);
+
   afterEach(() => {
     fsGate.failRm = "";
     fsGate.failStat = "";
@@ -2330,6 +2376,8 @@ describe("installer failure boundaries", () => {
     vi.unstubAllGlobals();
     drainCreatedDirs();
   });
+
+  afterAll(platform.afterAll);
 
   it("下载文件读不到时报告 INSTALL_FAILED，而不是当成空归档", async () => {
     fsGate.failStat = ARCHIVE_NAME;
