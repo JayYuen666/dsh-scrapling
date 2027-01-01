@@ -21,6 +21,7 @@ import path from "node:path";
 import { readFile } from "node:fs/promises";
 import { Context } from "@deepseek-ai/cordis";
 import { describe, expect, it } from "vitest";
+import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 
 const REPO = path.resolve(import.meta.dirname, "..");
 
@@ -427,19 +428,27 @@ async function readWith(options: {
     root.provide("svc", { marker: "provided" });
   }
   let outcome = "";
-  await root.use({
-    name: "probe-reader",
-    inject: options.inject,
-    apply: (ctx: Context) => {
-      // type-escape: 契约用例要按任意服务名读 ctx 上的桩值，宿主 Context 没有按名字索引的静态面
-      const bag = ctx as unknown as Record<string, { marker: string } | undefined>;
-      try {
-        outcome = `value:${String(bag[options.read]?.marker)}`;
-      } catch (error) {
-        outcome = `threw:${(error as Error).message}`;
-      }
-    },
-  });
+  try {
+    await root.use({
+      name: "probe-reader",
+      inject: options.inject,
+      apply: (ctx: Context) => {
+        // type-escape: 契约用例要按任意服务名读 ctx 上的桩值，宿主 Context 没有按名字索引的静态面
+        const bag = ctx as unknown as Record<string, { marker: string } | undefined>;
+        try {
+          outcome = `value:${String(bag[options.read]?.marker)}`;
+        } catch (error) {
+          outcome = `threw:${(error as Error).message}`;
+        }
+      },
+    });
+  } catch (error) {
+    // alpha.2 起 await ctx.use 在必需注入缺席时以 FiberError(PENDING) 拒绝；apply 未执行。
+    if (isRecord(error) && error["code"] === "PENDING") {
+      return outcome;
+    }
+    throw error;
+  }
   return outcome;
 }
 

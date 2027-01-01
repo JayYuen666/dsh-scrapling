@@ -19,8 +19,8 @@ DEFAULT_MAX_CONTENT_CHARS = 200_000
 MIN_CONTENT_CHARS = 128
 MAX_CONTENT_CHARS = 8 * 1024 * 1024
 MAX_FRAME_BYTES = 8 * 1024 * 1024
-BUDGETED_METHODS = frozenset({"select", "locate", "links", "search.discover"})
-_ARRAY_KEYS = ("rawNextCandidates", "nextCandidates", "links", "matches", "rows", "hits")
+BUDGETED_METHODS = frozenset({"select", "locate", "links", "search.discover", "search.images"})
+_ARRAY_KEYS = ("rawNextCandidates", "nextCandidates", "links", "matches", "rows", "sources", "hits")
 
 
 def _dump(frame: dict[str, Any]) -> str:

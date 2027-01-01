@@ -1,11 +1,18 @@
 import { once } from "node:events";
 import { WebError } from "@deepseek-ai/dsh-web";
+import type {
+  WebSearchImageRegion,
+  WebSearchQueryImage,
+  WebSearchSourceImage,
+} from "@deepseek-ai/dsh-web";
 import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import type { Reader } from "./config-reader.ts";
 
 export const DEEPSEEK_SEARCH_ENDPOINT = "https://api.deepseek.com/v1/tools/search";
 export const DEEPSEEK_MAX_RESULTS = 50;
 export const DEEPSEEK_SEARCH_REQUESTS_PER_SECOND = 5;
+
+const IMAGE_UNREACHABLE_PATTERN = /unable to fetch image/iu;
 
 async function abortableDelay(ms: number, signal: AbortSignal | undefined): Promise<void> {
   const timeout = AbortSignal.timeout(ms);
@@ -92,6 +99,10 @@ export interface DeepSeekHit {
   readonly publishedAt?: string;
 }
 
+export interface DeepSeekImageHit extends DeepSeekHit {
+  readonly image: WebSearchSourceImage;
+}
+
 export function isDeepSeekAuth(value: unknown): value is DeepSeekAuthLike {
   return (
     typeof value === "object" &&
@@ -169,33 +180,92 @@ function invalidResponse(): WebError {
   return new WebError("DeepSeek search returned an invalid response", "SCRAPLING_SEARCH_FAILED");
 }
 
+interface DeepSeekPageItem extends Record<string, unknown> {
+  readonly url: string;
+  readonly title: string;
+  readonly snippet: string;
+  readonly summary?: string;
+  readonly date: string | null;
+}
+
+function isDeepSeekPageItem(item: unknown): item is DeepSeekPageItem {
+  return (
+    isRecord(item) &&
+    typeof item["url"] === "string" &&
+    item["url"].length > 0 &&
+    typeof item["title"] === "string" &&
+    typeof item["snippet"] === "string" &&
+    (item["summary"] === undefined || typeof item["summary"] === "string") &&
+    (item["date"] === null || typeof item["date"] === "string")
+  );
+}
+
+function pageHitOf(item: DeepSeekPageItem): DeepSeekHit {
+  const { url, title, snippet, summary, date } = item;
+  return {
+    url,
+    ...(title.length > 0 ? { title } : {}),
+    ...(snippet.length > 0 ? { snippet } : {}),
+    ...(typeof summary === "string" && summary.length > 0 ? { summary } : {}),
+    ...(typeof date === "string" && date.length > 0 ? { publishedAt: date } : {}),
+  };
+}
+
 function hitsOf(response: unknown): DeepSeekHit[] {
   if (!isRecord(response) || !Array.isArray(response["results"])) {
     throw invalidResponse();
   }
   return response["results"].map((item: unknown) => {
-    if (
-      !isRecord(item) ||
-      typeof item["url"] !== "string" ||
-      item["url"].length === 0 ||
-      typeof item["title"] !== "string" ||
-      typeof item["snippet"] !== "string" ||
-      (item["summary"] !== undefined && typeof item["summary"] !== "string") ||
-      (item["date"] !== null && typeof item["date"] !== "string")
-    ) {
+    if (!isDeepSeekPageItem(item)) {
       throw invalidResponse();
     }
-    return {
-      url: item["url"],
-      ...(item["title"].length > 0 ? { title: item["title"] } : {}),
-      ...(item["snippet"].length > 0 ? { snippet: item["snippet"] } : {}),
-      ...(typeof item["summary"] === "string" && item["summary"].length > 0
-        ? { summary: item["summary"] }
-        : {}),
-      ...(typeof item["date"] === "string" && item["date"].length > 0
-        ? { publishedAt: item["date"] }
-        : {}),
-    };
+    return pageHitOf(item);
+  });
+}
+
+function invalidImageResponse(): WebError {
+  return new WebError(
+    "DeepSeek image search returned an invalid response",
+    "SCRAPLING_SEARCH_FAILED",
+  );
+}
+
+function optionalText(value: unknown): string | undefined {
+  if (value !== undefined && value !== null && value !== "" && typeof value !== "string") {
+    throw invalidImageResponse();
+  }
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function sourceImage(value: unknown): WebSearchSourceImage | undefined {
+  if (!isRecord(value)) {
+    throw invalidImageResponse();
+  }
+  const hosted = optionalText(value["url"]);
+  const origin = optionalText(value["originurl"]);
+  const thumbnailUrl = optionalText(value["thumbnail_url"]);
+  const alt = optionalText(value["image_alt"]);
+  const url = hosted ?? origin;
+  return url === undefined
+    ? undefined
+    : {
+        url,
+        ...(thumbnailUrl === undefined ? {} : { thumbnailUrl }),
+        ...(origin === undefined || origin === url ? {} : { originUrl: origin }),
+        ...(alt === undefined ? {} : { alt }),
+      };
+}
+
+function imageHitsOf(response: unknown): DeepSeekImageHit[] {
+  if (!isRecord(response) || !Array.isArray(response["results"])) {
+    throw invalidImageResponse();
+  }
+  return response["results"].flatMap((item: unknown) => {
+    if (!isDeepSeekPageItem(item)) {
+      throw invalidImageResponse();
+    }
+    const image = sourceImage(item["image"]);
+    return image === undefined ? [] : [{ ...pageHitOf(item), image }];
   });
 }
 
@@ -212,22 +282,21 @@ function requestSignal(
   return AbortSignal.any([signal, revoked]);
 }
 
-interface SendRequestOptions {
+interface PostRequestOptions {
   readonly deps: DeepSeekSearchDeps;
   readonly authorization: DeepSeekAuthorizationLike;
-  readonly query: string;
-  readonly count: number;
+  readonly body: Record<string, unknown>;
   readonly signal: AbortSignal | undefined;
   readonly callerSignal: AbortSignal | undefined;
 }
 
-async function sendRequest(options: SendRequestOptions): Promise<Response> {
-  const { deps, authorization, query, count, signal, callerSignal } = options;
+async function postRequest(options: PostRequestOptions): Promise<Response> {
+  const { deps, authorization, body, signal, callerSignal } = options;
   const init: RequestInit = {
     method: "POST",
     redirect: "error",
     headers: { ...authorization.headers, "content-type": "application/json" },
-    body: JSON.stringify({ query, count, need_content: false }),
+    body: JSON.stringify(body),
     ...(signal === undefined ? {} : { signal }),
   };
   try {
@@ -243,9 +312,76 @@ async function sendRequest(options: SendRequestOptions): Promise<Response> {
   }
 }
 
+function regionPayload(region: WebSearchImageRegion): Record<string, number> {
+  return {
+    x_min: region.xMin,
+    y_min: region.yMin,
+    x_max: region.xMax,
+    y_max: region.yMax,
+  };
+}
+
+function queryImagePayload(image: WebSearchQueryImage): Record<string, unknown> {
+  const { region } = image;
+  const source =
+    image.kind === "url"
+      ? { url: image.url }
+      : {
+          base64: Buffer.from(
+            image.data.buffer,
+            image.data.byteOffset,
+            image.data.byteLength,
+          ).toString("base64"),
+        };
+  if (region === undefined) {
+    return source;
+  }
+  return { ...source, region: regionPayload(region) };
+}
+
+function imageRequestBody(
+  query: string | undefined,
+  image: WebSearchQueryImage | undefined,
+  count: number,
+): Record<string, unknown> {
+  const text = query === undefined || query.length === 0 ? {} : { query };
+  if (image === undefined) {
+    return { type: "text_to_image", ...text, count, need_content: false };
+  }
+  return {
+    type: "image_to_image",
+    image: queryImagePayload(image),
+    ...text,
+    count,
+    need_content: false,
+  };
+}
+
+async function rejectionDetail(response: Response): Promise<string | undefined> {
+  let named: unknown;
+  try {
+    const parsed: unknown = await response.json();
+    if (isRecord(parsed)) {
+      const { error } = parsed;
+      if (typeof error === "string") {
+        named = error;
+      } else if (isRecord(error)) {
+        named = error["message"];
+      } else {
+        named = parsed["message"];
+      }
+    }
+  } catch {
+    // gates-allow: 非 JSON 错误正文不携带可识别文本，按普通 HTTP 失败处理。
+    named = undefined;
+  }
+  return typeof named === "string" && named.length > 0 ? named : undefined;
+}
+
 async function ensureOk(
   response: Response,
   authorization: DeepSeekAuthorizationLike,
+  imageUrl?: string,
 ): Promise<void> {
   if (response.ok) {
     return;
@@ -260,6 +396,15 @@ async function ensureOk(
   }
   if (response.status === 429) {
     throw new WebError("DeepSeek search is rate limited", "SEARCH_RATE_LIMIT");
+  }
+  if (response.status === 400 && imageUrl !== undefined) {
+    const detail = await rejectionDetail(response);
+    if (detail !== undefined && IMAGE_UNREACHABLE_PATTERN.test(detail)) {
+      throw new WebError(
+        `DeepSeek could not fetch the query image from its URL: ${detail}`,
+        "WEB_SEARCH_IMAGE_UNREACHABLE",
+      );
+    }
   }
   throw new WebError(`DeepSeek search returned HTTP ${response.status}`, "SCRAPLING_SEARCH_FAILED");
 }
@@ -299,11 +444,14 @@ export async function discoverDeepSeek(
   if (authorization === undefined) {
     throw new WebError("DeepSeek authentication is not configured", "SEARCH_AUTH");
   }
-  const response = await sendRequest({
+  const response = await postRequest({
     deps,
     authorization,
-    query,
-    count: Math.min(maxResults + offset, DEEPSEEK_MAX_RESULTS),
+    body: {
+      query,
+      count: Math.min(maxResults + offset, DEEPSEEK_MAX_RESULTS),
+      need_content: false,
+    },
     signal: requestSignal(signal, authorization.revoked),
     callerSignal: signal,
   });
@@ -312,5 +460,48 @@ export async function discoverDeepSeek(
   return {
     hits: hits.slice(offset, offset + maxResults),
     truncated: maxResults + offset > DEEPSEEK_MAX_RESULTS || hits.length > offset + maxResults,
+  };
+}
+
+export interface DeepSeekImageSearchRequest {
+  readonly query?: string | undefined;
+  readonly image?: WebSearchQueryImage | undefined;
+}
+
+export async function discoverDeepSeekImages(
+  deps: DeepSeekSearchDeps,
+  request: DeepSeekImageSearchRequest,
+  options: DeepSeekDiscoveryOptions,
+): Promise<{ hits: DeepSeekImageHit[]; truncated: boolean }> {
+  const { maxResults, route, signal } = options;
+  if (deps.deepseekAuth === undefined) {
+    throw new WebError("DeepSeek authentication is unavailable", "SEARCH_AUTH");
+  }
+  const endpoint = endpointOf(deps);
+  signal?.throwIfAborted();
+  await deps.rateLimiter?.wait(signal);
+  const authorization = await deps.deepseekAuth.authorize(requestFor(endpoint, route), signal);
+  if (authorization === undefined) {
+    throw new WebError("DeepSeek authentication is not configured", "SEARCH_AUTH");
+  }
+  const query =
+    request.query === undefined || request.query.length === 0 ? undefined : request.query;
+  const count = Math.min(maxResults, DEEPSEEK_MAX_RESULTS);
+  const response = await postRequest({
+    deps,
+    authorization,
+    body: imageRequestBody(query, request.image, count),
+    signal: requestSignal(signal, authorization.revoked),
+    callerSignal: signal,
+  });
+  await ensureOk(
+    response,
+    authorization,
+    request.image?.kind === "url" ? request.image.url : undefined,
+  );
+  const hits = imageHitsOf(await decodeResponse(response));
+  return {
+    hits: hits.slice(0, maxResults),
+    truncated: maxResults > DEEPSEEK_MAX_RESULTS || hits.length > maxResults,
   };
 }

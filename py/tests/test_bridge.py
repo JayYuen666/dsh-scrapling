@@ -150,6 +150,124 @@ BING_JUNK_HTML = b"""<!doctype html><html><body>
 # 形状不对的 Tavily 回包：一条不是对象、一条没有 url、一条 url 是空串，加一条正常的。
 TAVILY_JUNK_PAYLOAD = b'{"results":[{"url":"https://a.test/1","title":"A"},42,{"title":"no url"},{"url":""}]}'
 
+# 搜图夹具：每条后端都带正常条目、重复/坏条目与可选字段缺席的条目，用来核对归一化。
+TAVILY_IMAGES_PAYLOAD = json.dumps(
+    {
+        "results": [
+            {
+                "url": "https://pages.test/one",
+                "title": "One",
+                "content": "First page",
+                "images": [
+                    {"url": "https://images.test/one.jpg", "description": "Alt one"},
+                    7,
+                ],
+            },
+            {"url": "https://pages.test/two", "images": "not-a-list"},
+            "junk",
+            {"url": "https://pages.test/three", "images": [{"url": "", "description": "missing"}]},
+        ],
+        "images": [
+            {"url": "https://images.test/one.jpg", "description": "duplicate"},
+            {"url": "https://images.test/two.jpg", "description": "Standalone two"},
+            7,
+        ],
+    }
+).encode()
+BRAVE_IMAGES_PAYLOAD = json.dumps(
+    {
+        "results": [
+            {
+                "url": "https://brave-pages.test/one",
+                "title": "Brave One",
+                "description": "Desc one",
+                "page_age": "2026-11-20T10:00:00Z",
+                "thumbnail": {"src": "https://thumbs.brave.test/one.jpg"},
+                "properties": {"url": "https://origin.brave.test/one.jpg"},
+            },
+            {
+                "url": "https://brave-pages.test/two",
+                "title": "Brave Two",
+                "thumbnail": {
+                    "src": "https://thumbs.brave.test/one.jpg",
+                    "original": "https://origin.brave.test/two.jpg",
+                },
+            },
+            {
+                "url": "https://brave-pages.test/three",
+                "title": "Brave Three",
+                "thumbnail": {"src": "https://thumbs.brave.test/three.jpg"},
+            },
+            {"url": "https://brave-pages.test/bad", "title": "Bad", "thumbnail": {}},
+            42,
+        ]
+    }
+).encode()
+SERPER_IMAGES_PAYLOAD = json.dumps(
+    {
+        "images": [
+            {
+                "title": "Serper One",
+                "imageUrl": "https://cdn.serper.test/one.jpg",
+                "thumbnailUrl": "https://thumbs.serper.test/one.jpg",
+                "source": "pixabay.com",
+                "link": "https://serper-pages.test/one",
+            },
+            {"title": "Serper Two", "imageUrl": "https://cdn.serper.test/two.jpg"},
+            {"title": "Bad", "imageUrl": "ftp://bad"},
+            7,
+        ]
+    }
+).encode()
+BING_IMAGES_HTML = (
+    b"<!doctype html><html><body>\n"
+    b'<a class="iusc">no attr</a>\n'
+    b'<a class="iusc" m="">empty attr</a>\n'
+    b'<a class="iusc" m="not json">bad json</a>\n'
+    b'<a class="iusc" m="[1,2]">list json</a>\n'
+    b'<a class="iusc" m=\'{"purl":"https://gone.test/x"}\'>no image</a>\n'
+    b'<a class="iusc" m=\'{"purl":"https://bp.test/one","t":"Bing One","desc":"Bing Desc",'
+    b'"murl":"https://img.bing.test/one.jpg","turl":"https://th.bing.test/one.jpg"}\'>valid</a>\n'
+    b'<a class="iusc" m=\'{"murl":"https://img.bing.test/two.jpg","turl":"https://th.bing.test/two.jpg",'
+    b'"t":"Bing Two"}\'>no page</a>\n'
+    b'<a class="iusc" m=\'{"purl":"https://bp.test/three","turl":"https://th.bing.test/three.jpg"}\'>thumb</a>\n'
+    b"</body></html>"
+)
+DDG_IMAGE_PROBE_HTML = b'<html><body><input type="hidden" name="vqd" value="image-vqd"></body></html>'
+DDG_IMAGE_REGEX_PROBE = b"<html><script>var vqd='regex-vqd-1';</script></html>"
+DDG_IMAGES_PAYLOAD = json.dumps(
+    {
+        "results": [
+            {
+                "title": "DDG One",
+                "image": "https://images.ddg.test/one.jpg",
+                "thumbnail": "https://thumbs.ddg.test/one.jpg",
+                "url": "https://ddg-pages.test/one",
+                "source": "ddg.example",
+            },
+            {"title": "DDG Two", "image": "https://images.ddg.test/two.jpg"},
+            {},
+            7,
+        ]
+    }
+).encode()
+SEARXNG_IMAGES_PAYLOAD = json.dumps(
+    {
+        "results": [
+            {
+                "title": "Searx One",
+                "img_src": "https://images.searx.test/one.jpg",
+                "thumbnail_src": "https://thumbs.searx.test/one.jpg",
+                "url": "https://searx-pages.test/one",
+                "content": "Snippet one",
+            },
+            {"title": "Searx Two", "img_src": "https://images.searx.test/two.jpg"},
+            {},
+            7,
+        ]
+    }
+).encode()
+
 # POST 版本的接口调用：网络摘要必须保留上游记录的 POST 方法，不能从其他字段推断。
 POST_PAGE = b"""<!doctype html><html><head><title>POST Page</title></head>
 <body><div id="app">LOADING_PLACEHOLDER</div>
@@ -422,9 +540,65 @@ _SEEN_LOCK = threading.Lock()
 class Handler(http.server.BaseHTTPRequestHandler):
     """只回 SPA 骨架页；其余路径回一张占位图片；写方法把请求本身回显成 JSON。"""
 
+    def _image_get(self, route: str, query: dict[str, Any]) -> bool:
+        """搜图夹具路由；命中时写完响应并返回 True。"""
+        if route == "/" and query.get("iax") == "images":
+            with _SEEN_LOCK:
+                _SEEN_LIMITS.append({"backend": "duckduckgo-images-probe", "query": query})
+            q = query.get("q", "")
+            if q == "probe429":
+                self.send_response(429)
+                self.end_headers()
+                return True
+            if q == "novqd":
+                self._send(DDG_EMPTY, "text/html; charset=utf-8")
+                return True
+            if q == "regexvqd":
+                self._send(DDG_IMAGE_REGEX_PROBE, "text/html; charset=utf-8")
+                return True
+            self._send(DDG_IMAGE_PROBE_HTML, "text/html; charset=utf-8")
+            return True
+        if route == "/i.js":
+            with _SEEN_LOCK:
+                _SEEN_LIMITS.append({"backend": "duckduckgo-images", "query": query})
+            if query.get("q") == "js429":
+                self.send_response(429)
+                self.end_headers()
+                return True
+            if query.get("q") == "empty":
+                self._send(b'{"results":[]}', "application/json")
+                return True
+            self._send(DDG_IMAGES_PAYLOAD, "application/json")
+            return True
+        if route in ("/res/v1/images/search", "/brave/images/search"):
+            with _SEEN_LOCK:
+                _SEEN_LIMITS.append({"backend": "brave-images", "query": query})
+            self._send(BRAVE_IMAGES_PAYLOAD, "application/json")
+            return True
+        if route == "/brave401/images/search":
+            self.send_response(401)
+            self.end_headers()
+            return True
+        if route == "/bing/images/search":
+            with _SEEN_LOCK:
+                _SEEN_LIMITS.append({"backend": "bing-images", "query": query})
+            self._send(BING_IMAGES_HTML, "text/html; charset=utf-8")
+            return True
+        if route == "/bingempty/images/search":
+            self._send(b"<html><body>no image rows</body></html>", "text/html; charset=utf-8")
+            return True
+        if route == "/bing429/images/search":
+            self.send_response(429)
+            self.end_headers()
+            return True
+        return False
+
     def do_GET(self) -> None:  # BaseHTTPRequestHandler 的命名约定
         """回一页、一张图、一段接口 JSON，或回显请求本身。"""
         route = self.path.partition("?")[0]
+        query = dict(parse_qsl(self.path.partition("?")[2]))
+        if self._image_get(route, query):
+            return
         if route == "/echo":
             self._echo()
             return
@@ -497,7 +671,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if route in ("/searxng", "/searxng/search"):
             with _SEEN_LOCK:
-                _SEEN_LIMITS.append({"backend": "searxng", "query": dict(parse_qsl(self.path.partition("?")[2]))})
+                _SEEN_LIMITS.append({"backend": "searxng", "query": query})
+            if query.get("categories") == "images":
+                if query.get("q") == "img-unresponsive":
+                    self._send(b'{"results":[],"unresponsive_engines":[["bing","timeout"]]}', "application/json")
+                    return
+                if query.get("q") == "img-noengines":
+                    self._send(b'{"results":[]}', "application/json")
+                    return
+                self._send(SEARXNG_IMAGES_PAYLOAD, "application/json")
+                return
             self._send(SEARXNG_PAYLOAD, "application/json")
             return
         if route == "/ddg":
@@ -557,6 +740,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # BaseHTTPRequestHandler 的命名约定
         """回显这次 POST，或在接口路径上回固定 JSON。"""
         route = self.path.partition("?")[0]
+        if route in ("/tavilyimages", "/tavilyimagesnone", "/tavilyimagesbadresults", "/tavilyimagesbadtop"):
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length).decode(errors="replace") if length else ""
+            with _SEEN_LOCK:
+                _SEEN_LIMITS.append({"backend": "tavily-images", "body": json.loads(raw or "{}")})
+            if route == "/tavilyimagesnone":
+                self._send(b"{}", "application/json")
+            elif route == "/tavilyimagesbadresults":
+                self._send(b'{"results":"x"}', "application/json")
+            elif route == "/tavilyimagesbadtop":
+                self._send(b'{"results":[],"images":"x"}', "application/json")
+            else:
+                self._send(TAVILY_IMAGES_PAYLOAD, "application/json")
+            return
+        if route in ("/serper/images", "/serper429/images"):
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length).decode(errors="replace") if length else ""
+            if route == "/serper429/images":
+                self.send_response(429)
+                self.end_headers()
+                return
+            with _SEEN_LOCK:
+                _SEEN_LIMITS.append({"backend": "serper-images", "body": json.loads(raw or "{}")})
+            self._send(SERPER_IMAGES_PAYLOAD, "application/json")
+            return
         if route == "/api/data":
             self._send(XHR_PAYLOAD, "application/json", {"Set-Cookie": "sid=secret"})
             return
@@ -6470,6 +6678,454 @@ def run_search_backends(base: str) -> None:
     )
 
 
+def run_search_images(base: str) -> None:
+    """六条发现后端的图片搜索结果形状、截断、校验与错误分支（本地 stub）。"""
+    sys.path.insert(0, str(PY_DIR))
+    try:
+        import adapters
+        import search
+    finally:
+        sys.path.remove(str(PY_DIR))
+
+    def images(**kwargs: Any) -> dict[str, Any]:
+        return adapters.search_images({"query": "q", **kwargs})
+
+    # 参数校验与 auto 解析分支
+    expect_error("BAD_ARGS", lambda: search.search_images(cast(Any, ["not", "dict"])))
+    expect_error(
+        "BAD_ARGS",
+        lambda: images(backend="bing", image={"kind": "url", "url": "https://x.test/i.jpg"}),
+    )
+    expect_error("BAD_ARGS", lambda: images(backend="unknown"))
+    expect_error("BAD_ARGS", lambda: images(backend="bing", query="   "))
+    expect_error("BAD_ARGS", lambda: images(backend="bing", query="x" * 401))
+    expect_error("BAD_ARGS", lambda: images(backend="bing", maxResults=0))
+    expect_error("BAD_ARGS", lambda: images(backend="bing", timeoutSeconds=0))
+    expect_error("SEARCH_BACKEND_MISSING", lambda: images())
+    auto_tav = images(backend="auto", apiKey="k", apiEndpoint=base + "/tavilyimages")
+    check(
+        "auto 搜图优先 Tavily",
+        auto_tav.get("backend") == "tavily" and len(auto_tav["sources"]) == 2,
+        repr(auto_tav)[:240],
+    )
+    auto_searx = images(backend="auto", searxngEndpoint=base + "/searxng")
+    check(
+        "auto 搜图其次 SearXNG",
+        auto_searx.get("backend") == "searxng" and len(auto_searx["sources"]) == 2,
+        repr(auto_searx)[:240],
+    )
+    auto_bing = images(backend="auto", publicFallback=True, bingEndpoint=base + "/bing/search")
+    check(
+        "auto 搜图公共回退 Bing",
+        auto_bing.get("backend") == "bing" and len(auto_bing["sources"]) == 3,
+        repr(auto_bing)[:240],
+    )
+
+    # 归一化辅助：无地址丢弃、主地址回退到缩略图、页面地址回退到图片地址、可选字段缺席。
+    check("image entry 无可用图片地址返回 None", search._image_entry(page="https://p.test", image="bad") is None)
+    fallback = search._image_entry(
+        page="bad",
+        image="",
+        thumbnail="https://th.test/1.jpg",
+        origin="https://origin.test/1.jpg",
+        published="2026-11-20",
+    )
+    check(
+        "image entry 回退缩略图并保留 origin 与日期",
+        fallback
+        == {
+            "url": "https://th.test/1.jpg",
+            "publishedAt": "2026-11-20",
+            "image": {
+                "url": "https://th.test/1.jpg",
+                "originUrl": "https://origin.test/1.jpg",
+            },
+        },
+        repr(fallback),
+    )
+    expect_error(
+        "SEARCH_FAILED",
+        lambda: search._collect_image_sources(
+            "not-a-list",
+            backend="probe",
+            limit=1,
+            mapper=lambda _item: None,
+        ),
+    )
+
+    # Tavily：嵌套 results[].images 与顶层 images 去重合并、独立图片回退、形状错误。
+    _SEEN_LIMITS.clear()
+    tav = images(backend="tavily", apiKey="k", apiEndpoint=base + "/tavilyimages")
+    check(
+        "tavily 搜图合并嵌套与顶层图片",
+        tav
+        == {
+            "backend": "tavily",
+            "sources": [
+                {
+                    "url": "https://pages.test/one",
+                    "title": "One",
+                    "snippet": "First page",
+                    "image": {"url": "https://images.test/one.jpg", "alt": "Alt one"},
+                },
+                {
+                    "url": "https://images.test/two.jpg",
+                    "snippet": "Standalone two",
+                    "image": {"url": "https://images.test/two.jpg", "alt": "Standalone two"},
+                },
+            ],
+            "truncated": False,
+        },
+        repr(tav),
+    )
+    seen_tav = [entry for entry in _SEEN_LIMITS if entry["backend"] == "tavily-images"]
+    check(
+        "tavily 搜图请求带 include_images",
+        len(seen_tav) == 1
+        and seen_tav[0]["body"].get("include_images") is True
+        and seen_tav[0]["body"].get("include_image_descriptions") is True,
+        repr(seen_tav),
+    )
+    tav_cap = images(backend="tavily", apiKey="k", apiEndpoint=base + "/tavilyimages", maxResults=1)
+    check(
+        "tavily 搜图按 maxResults 截断",
+        len(tav_cap["sources"]) == 1 and tav_cap["truncated"] is True,
+        repr(tav_cap),
+    )
+    tav_over = images(backend="tavily", apiKey="k", apiEndpoint=base + "/tavilyimages", maxResults=21)
+    check("tavily 搜图超过 20 条标截断", tav_over["truncated"] is True, repr(tav_over))
+    tav_none = images(backend="tavily", apiKey="k", apiEndpoint=base + "/tavilyimagesnone")
+    check("tavily 搜图空对象回空列表", tav_none["sources"] == [] and tav_none["truncated"] is False, repr(tav_none))
+    expect_error(
+        "SEARCH_FAILED",
+        lambda: images(backend="tavily", apiKey="k", apiEndpoint=base + "/tavilyimagesbadresults"),
+    )
+    expect_error(
+        "SEARCH_FAILED",
+        lambda: images(backend="tavily", apiKey="k", apiEndpoint=base + "/tavilyimagesbadtop"),
+    )
+    expect_error("SEARCH_AUTH", lambda: images(backend="tavily", apiEndpoint=base + "/tavilyimages"))
+    expect_error("SEARCH_AUTH", lambda: images(backend="tavily", apiKey="k", apiEndpoint=base + "/tavily401"))
+
+    # Brave：URL 推导（带 /web/search 后缀与自定义路径）、字段映射、上限 20、401。
+    _SEEN_LIMITS.clear()
+    brave = images(backend="brave", apiKey="k", braveEndpoint=base + "/res/v1/web/search")
+    check(
+        "brave 搜图映射三源",
+        brave
+        == {
+            "backend": "brave",
+            "sources": [
+                {
+                    "url": "https://brave-pages.test/one",
+                    "title": "Brave One",
+                    "snippet": "Desc one",
+                    "publishedAt": "2026-11-20T10:00:00Z",
+                    "image": {
+                        "url": "https://origin.brave.test/one.jpg",
+                        "thumbnailUrl": "https://thumbs.brave.test/one.jpg",
+                        "alt": "Brave One",
+                    },
+                },
+                {
+                    "url": "https://brave-pages.test/two",
+                    "title": "Brave Two",
+                    "image": {
+                        "url": "https://origin.brave.test/two.jpg",
+                        "thumbnailUrl": "https://thumbs.brave.test/one.jpg",
+                        "alt": "Brave Two",
+                    },
+                },
+                {
+                    "url": "https://brave-pages.test/three",
+                    "title": "Brave Three",
+                    "image": {"url": "https://thumbs.brave.test/three.jpg", "alt": "Brave Three"},
+                },
+            ],
+            "truncated": False,
+        },
+        repr(brave),
+    )
+    seen_brave = [entry for entry in _SEEN_LIMITS if entry["backend"] == "brave-images"]
+    check(
+        "brave 搜图请求走 images 端点",
+        len(seen_brave) == 1 and seen_brave[0]["query"].get("count") == "8",
+        repr(seen_brave),
+    )
+    brave_cap = images(backend="brave", apiKey="k", braveEndpoint=base + "/res/v1/web/search", maxResults=1)
+    check(
+        "brave 搜图按 maxResults 截断",
+        len(brave_cap["sources"]) == 1 and brave_cap["truncated"] is True,
+        repr(brave_cap),
+    )
+    brave_over = images(backend="brave", apiKey="k", braveEndpoint=base + "/res/v1/web/search", maxResults=21)
+    check("brave 搜图超过 20 条标截断", brave_over["truncated"] is True, repr(brave_over))
+    brave_custom = images(backend="brave", apiKey="k", braveEndpoint=base + "/brave")
+    check("brave 搜图自定义端点追加图片路径", len(brave_custom["sources"]) == 3, repr(brave_custom)[:160])
+    expect_error("SEARCH_AUTH", lambda: images(backend="brave", braveEndpoint=base + "/res/v1/web/search"))
+    expect_error(
+        "SEARCH_AUTH",
+        lambda: images(backend="brave", apiKey="k", braveEndpoint=base + "/brave401/web/search"),
+    )
+
+    # Serper：/search -> /images 推导、回退页面地址、429。
+    _SEEN_LIMITS.clear()
+    serp = images(backend="serper", apiKey="k", serperEndpoint=base + "/serper/search")
+    check(
+        "serper 搜图映射两源",
+        serp
+        == {
+            "backend": "serper",
+            "sources": [
+                {
+                    "url": "https://serper-pages.test/one",
+                    "title": "Serper One",
+                    "snippet": "pixabay.com",
+                    "image": {
+                        "url": "https://cdn.serper.test/one.jpg",
+                        "thumbnailUrl": "https://thumbs.serper.test/one.jpg",
+                        "alt": "Serper One",
+                    },
+                },
+                {
+                    "url": "https://cdn.serper.test/two.jpg",
+                    "title": "Serper Two",
+                    "image": {"url": "https://cdn.serper.test/two.jpg", "alt": "Serper Two"},
+                },
+            ],
+            "truncated": False,
+        },
+        repr(serp),
+    )
+    seen_serp = [entry for entry in _SEEN_LIMITS if entry["backend"] == "serper-images"]
+    check(
+        "serper 搜图请求路径与条数",
+        len(seen_serp) == 1
+        and seen_serp[0]["body"].get("q") == "q"
+        and seen_serp[0]["body"].get("num") == 8
+        and seen_serp[0]["body"].get("page") == 1,
+        repr(seen_serp),
+    )
+    serp_cap = images(backend="serper", apiKey="k", serperEndpoint=base + "/serper/search", maxResults=1)
+    check(
+        "serper 搜图按 maxResults 截断", len(serp_cap["sources"]) == 1 and serp_cap["truncated"] is True, repr(serp_cap)
+    )
+    expect_error(
+        "SEARCH_RATE_LIMIT",
+        lambda: images(backend="serper", apiKey="k", serperEndpoint=base + "/serper429/search"),
+    )
+
+    # Bing：a.iusc 解析、无结果说明、429。
+    _SEEN_LIMITS.clear()
+    bing_img = images(backend="bing", bingEndpoint=base + "/bing/search")
+    check(
+        "bing 搜图解析 a.iusc",
+        bing_img
+        == {
+            "backend": "bing",
+            "sources": [
+                {
+                    "url": "https://bp.test/one",
+                    "title": "Bing One",
+                    "snippet": "Bing Desc",
+                    "image": {
+                        "url": "https://img.bing.test/one.jpg",
+                        "thumbnailUrl": "https://th.bing.test/one.jpg",
+                        "alt": "Bing Desc",
+                    },
+                },
+                {
+                    "url": "https://img.bing.test/two.jpg",
+                    "title": "Bing Two",
+                    "image": {
+                        "url": "https://img.bing.test/two.jpg",
+                        "thumbnailUrl": "https://th.bing.test/two.jpg",
+                    },
+                },
+                {
+                    "url": "https://bp.test/three",
+                    "image": {"url": "https://th.bing.test/three.jpg"},
+                },
+            ],
+            "truncated": False,
+        },
+        repr(bing_img),
+    )
+    seen_bing = [entry for entry in _SEEN_LIMITS if entry["backend"] == "bing-images"]
+    check(
+        "bing 搜图请求带分页与语言",
+        len(seen_bing) == 1
+        and seen_bing[0]["query"].get("count") == "8"
+        and seen_bing[0]["query"].get("first") == "1"
+        and seen_bing[0]["query"].get("setlang") == "en",
+        repr(seen_bing),
+    )
+    bing_cap = images(backend="bing", bingEndpoint=base + "/bing/search", maxResults=1)
+    check(
+        "bing 搜图按 maxResults 截断", len(bing_cap["sources"]) == 1 and bing_cap["truncated"] is True, repr(bing_cap)
+    )
+    bing_empty = images(backend="bing", bingEndpoint=base + "/bingempty/search")
+    check(
+        "bing 搜图无结果带说明",
+        bing_empty["sources"] == [] and "a.iusc" in str(bing_empty.get("note")),
+        repr(bing_empty),
+    )
+    expect_error(
+        "SEARCH_RATE_LIMIT",
+        lambda: images(backend="bing", bingEndpoint=base + "/bing429/search"),
+    )
+
+    # DuckDuckGo：vqd 表单/脚本两种取法、无结果说明、429 与缺少 vqd。
+    _SEEN_LIMITS.clear()
+    ddg = images(backend="duckduckgo", duckduckgoEndpoint=base + "/ddg")
+    check(
+        "duckduckgo 搜图映射两源",
+        ddg
+        == {
+            "backend": "duckduckgo",
+            "sources": [
+                {
+                    "url": "https://ddg-pages.test/one",
+                    "title": "DDG One",
+                    "snippet": "ddg.example",
+                    "image": {
+                        "url": "https://images.ddg.test/one.jpg",
+                        "thumbnailUrl": "https://thumbs.ddg.test/one.jpg",
+                        "alt": "DDG One",
+                    },
+                },
+                {
+                    "url": "https://images.ddg.test/two.jpg",
+                    "title": "DDG Two",
+                    "image": {"url": "https://images.ddg.test/two.jpg", "alt": "DDG Two"},
+                },
+            ],
+            "truncated": False,
+        },
+        repr(ddg),
+    )
+    seen_probe = [entry for entry in _SEEN_LIMITS if entry["backend"] == "duckduckgo-images-probe"]
+    seen_js = [entry for entry in _SEEN_LIMITS if entry["backend"] == "duckduckgo-images"]
+    check(
+        "duckduckgo 搜图先探 vqd 再请求 i.js",
+        len(seen_probe) == 1
+        and seen_probe[0]["query"].get("iax") == "images"
+        and len(seen_js) == 1
+        and seen_js[0]["query"].get("vqd") == "image-vqd",
+        repr(seen_probe) + repr(seen_js),
+    )
+    ddg_regex = images(backend="duckduckgo", query="regexvqd", duckduckgoEndpoint=base + "/ddg")
+    js_regex = [entry for entry in _SEEN_LIMITS if entry["backend"] == "duckduckgo-images"][-1]
+    check(
+        "duckduckgo 搜图从脚本取 vqd",
+        len(ddg_regex["sources"]) == 2 and js_regex["query"].get("vqd") == "regex-vqd-1",
+        repr(js_regex),
+    )
+    check(
+        "duckduckgo vqd 直接解析表单与脚本",
+        search._ddg_image_vqd('<input type="hidden" name="vqd" value="v1">') == "v1"
+        and search._ddg_image_vqd("<script>vqd='v-2'</script>") == "v-2"
+        and search._ddg_image_vqd("<html></html>") == "",
+        "",
+    )
+    ddg_empty = images(backend="duckduckgo", query="empty", duckduckgoEndpoint=base + "/ddg")
+    check(
+        "duckduckgo 搜图无结果带说明",
+        ddg_empty["sources"] == [] and "captcha" in str(ddg_empty.get("note")),
+        repr(ddg_empty),
+    )
+    ddg_cap = images(backend="duckduckgo", duckduckgoEndpoint=base + "/ddg", maxResults=1)
+    check(
+        "duckduckgo 搜图按 maxResults 截断",
+        len(ddg_cap["sources"]) == 1 and ddg_cap["truncated"] is True,
+        repr(ddg_cap),
+    )
+    expect_error(
+        "SEARCH_FAILED",
+        lambda: images(backend="duckduckgo", query="novqd", duckduckgoEndpoint=base + "/ddg"),
+    )
+    expect_error(
+        "SEARCH_RATE_LIMIT",
+        lambda: images(backend="duckduckgo", query="probe429", duckduckgoEndpoint=base + "/ddg"),
+    )
+    expect_error(
+        "SEARCH_RATE_LIMIT",
+        lambda: images(backend="duckduckgo", query="js429", duckduckgoEndpoint=base + "/ddg"),
+    )
+
+    # SearXNG：images 类别、字段映射、无结果说明、403。
+    _SEEN_LIMITS.clear()
+    searx = images(backend="searxng", searxngEndpoint=base + "/searxng")
+    check(
+        "searxng 搜图映射两源",
+        searx
+        == {
+            "backend": "searxng",
+            "sources": [
+                {
+                    "url": "https://searx-pages.test/one",
+                    "title": "Searx One",
+                    "snippet": "Snippet one",
+                    "image": {
+                        "url": "https://images.searx.test/one.jpg",
+                        "thumbnailUrl": "https://thumbs.searx.test/one.jpg",
+                        "alt": "Searx One",
+                    },
+                },
+                {
+                    "url": "https://images.searx.test/two.jpg",
+                    "title": "Searx Two",
+                    "image": {"url": "https://images.searx.test/two.jpg", "alt": "Searx Two"},
+                },
+            ],
+            "truncated": False,
+        },
+        repr(searx),
+    )
+    seen_searx = [entry for entry in _SEEN_LIMITS if entry["backend"] == "searxng"]
+    check(
+        "searxng 搜图请求带 images 类别",
+        len(seen_searx) == 1
+        and seen_searx[0]["query"].get("categories") == "images"
+        and seen_searx[0]["query"].get("format") == "json",
+        repr(seen_searx),
+    )
+    searx_cap = images(backend="searxng", searxngEndpoint=base + "/searxng", maxResults=1)
+    check(
+        "searxng 搜图按 maxResults 截断",
+        len(searx_cap["sources"]) == 1 and searx_cap["truncated"] is True,
+        repr(searx_cap),
+    )
+    searx_busy = images(backend="searxng", query="img-unresponsive", searxngEndpoint=base + "/searxng")
+    check(
+        "searxng 搜图无结果点名不可用引擎",
+        searx_busy["sources"] == [] and "unresponsive engines" in str(searx_busy.get("note")),
+        repr(searx_busy),
+    )
+    searx_plain = images(backend="searxng", query="img-noengines", searxngEndpoint=base + "/searxng")
+    check(
+        "searxng 搜图无结果给通用说明",
+        searx_plain["sources"] == [] and "json format" in str(searx_plain.get("note")),
+        repr(searx_plain),
+    )
+    expect_error(
+        "SEARCH_AUTH",
+        lambda: images(backend="searxng", searxngEndpoint=base + "/searxng403"),
+    )
+
+    # 后端 handler 抛非 SearchError 时翻译成 SEARCH_FAILED（故障注入，不是依赖替身）。
+    original_bing_images = search._bing_images
+
+    def broken_bing_images(_args: dict[str, Any], _query: str, _limit: int, _timeout: float) -> dict[str, Any]:
+        raise RuntimeError("boom")
+
+    cast(Any, search)._bing_images = broken_bing_images
+    try:
+        expect_error("SEARCH_FAILED", lambda: images(backend="bing", bingEndpoint=base + "/bing/search"))
+    finally:
+        cast(Any, search)._bing_images = original_bing_images
+
+
 def run_search_wire(sidecar: Sidecar, base: str) -> None:
     """search.discover 走真 bridge 帧：命中与错误码都原样过桥。"""
     frame = sidecar.call(
@@ -6486,6 +7142,24 @@ def run_search_wire(sidecar: Sidecar, base: str) -> None:
         "wire search auth",
         bad.get("ok") is False and bad.get("error", {}).get("code") == "SEARCH_AUTH",
         repr(bad)[:240],
+    )
+    image_frame = sidecar.call(
+        "search.images",
+        {"backend": "bing", "query": "q", "bingEndpoint": base + "/bing/search"},
+    )
+    check(
+        "wire search images",
+        image_frame.get("ok") is True and len(image_frame.get("result", {}).get("sources", [])) == 3,
+        repr(image_frame)[:240],
+    )
+    bad_image = sidecar.call(
+        "search.images",
+        {"backend": "tavily", "query": "q", "image": {"kind": "url", "url": "https://x.test/i.jpg"}},
+    )
+    check(
+        "wire search images rejects query image",
+        bad_image.get("ok") is False and bad_image.get("error", {}).get("code") == "BAD_ARGS",
+        repr(bad_image)[:240],
     )
 
 
@@ -13698,6 +14372,8 @@ def main() -> int:
             print("\n== 检索层的错误形状 ==")
             run_search_shapes(base)
             run_search_backends(base)
+            print("\n== 搜图（六条后端夹具）==")
+            run_search_images(base)
         finally:
             guard.configure(allowed_hosts=saved_search_hosts)
         print("\n== 检索发现（真 bridge 帧）==")

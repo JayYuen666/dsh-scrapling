@@ -44,7 +44,7 @@ describe("bindAnswerModelSlot", () => {
         slot = bindAnswerModelSlot(child);
       },
     });
-    await ctx.fiber.await();
+    await ctx.fiber;
 
     expect(slot).toBeDefined();
 

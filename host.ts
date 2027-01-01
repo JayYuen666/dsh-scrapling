@@ -1708,6 +1708,43 @@ function deepseekAuthOf(ctx: Context): DeepSeekAuthLike | undefined {
   return isDeepSeekAuth(value) ? value : undefined;
 }
 
+/**
+ * 读取当前发起请求所属会话的模型路线 id。
+ *
+ * alpha.2 起 `WebSearchRequest` 不再携带 `llmProvider`；官方 DeepSeek 搜索 provider 从
+ * `agents.currentInitiator()` 的会话请求上下文取同一枚路线。服务缺席、方法抛错或字段不是
+ * 非空字符串时返回 undefined，让鉴权按不指定路线选择凭据。
+ *
+ * @param ctx - 宿主上下文
+ * @returns 路线 id 或 undefined
+ */
+function serviceFieldOf(value: unknown, key: string): unknown {
+  return isRecord(value) ? value[key] : undefined;
+}
+
+export function currentLlmProviderOf(ctx: Context): string | undefined {
+  let provider: unknown;
+  try {
+    const agents: unknown = ctx.get("agents");
+    const initiator = serviceFieldOf(agents, "currentInitiator");
+    const current: unknown =
+      isRecord(agents) && typeof initiator === "function"
+        ? Reflect.apply(initiator, agents, [])
+        : undefined;
+    const session = serviceFieldOf(current, "session");
+    const requestContext = serviceFieldOf(session, "requestContext");
+    const route: unknown =
+      isRecord(session) && typeof requestContext === "function"
+        ? Reflect.apply(requestContext, session, [])
+        : undefined;
+    provider = serviceFieldOf(route, "provider");
+  } catch {
+    // gates-allow: [silent-catch] 当前模型路线是可选增强，服务缺席或调用抛错时按不指定路线降级
+    provider = undefined;
+  }
+  return typeof provider === "string" && provider.length > 0 ? provider : undefined;
+}
+
 function searchProviderOf(
   ctx: Context,
   config: Config,
@@ -1725,6 +1762,7 @@ function searchProviderOf(
     duckduckgoEndpoint: config.duckduckgoEndpoint,
     deepseekAuth: deepseekAuthOf(ctx),
     deepseekEndpoint: () => config.deepseekSearchEndpoint,
+    currentLlmProvider: () => currentLlmProviderOf(ctx),
     fetchImpl: globalThis.fetch,
     renderTopN: config.searchRenderTopN,
     urlGate,
@@ -2434,15 +2472,7 @@ export function usageGuidanceOf(
  * 事。抽成独立函数是为了让 `apply` 的语句数留在 lint 上限内，不是为了复用。
  */
 function claimSingleInstance(ctx: Context & SettingsFace): boolean {
-  // `ctx.get` 要箭头包一层（成员的 `this` 不能丢）；`ctx.reflect` 直接传对象本身：再包一层
-  // `{ provide }` 会让「这台上下文根本没有注册口」伪装成「有注册口但 provide 抛错」，让路判据
-  // 当场误判成「已有一份在册」而把插件整个关掉。
-  if (
-    claimInstance(
-      { get: (key: string): unknown => ctx.get(key), reflect: ctx.reflect },
-      INSTANCE_LOCK_KEY,
-    )
-  ) {
+  if (claimInstance(ctx, INSTANCE_LOCK_KEY)) {
     return true;
   }
   ctx.logger.warn(

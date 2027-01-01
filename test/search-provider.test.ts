@@ -4,6 +4,7 @@
 // 按抓取策略读取结果页以及正文截断。覆盖重点：策略分支、错误码、密钥不回显、闸门与正文失败语义。
 
 import { describe, expect, it, vi } from "vitest";
+import { WebError } from "@deepseek-ai/dsh-web";
 import {
   DEFAULT_SEARCH_TOTAL_BUDGET_BYTES,
   SEARCH_CACHE_MAX_ENTRIES,
@@ -22,9 +23,12 @@ import { SidecarError } from "../lib/sidecar-error.ts";
 const PAGE_A = "https://a.test/1";
 const PAGE_B = "https://b.test/2";
 const PAGE_C = "https://c.test/3";
+const GATE_REJECTED_TEXT = "1 rejected by the URL gate";
+const QUERY_IMAGE_URL = "https://query.test/q.png";
 const SEARCH_FAILED = "SCRAPLING_SEARCH_FAILED";
 const NO_BODY_REASON = "came back with no body";
 const DISCOVER = "search.discover";
+const DISCOVER_IMAGES = "search.images";
 const API_ENDPOINT = "https://api.tavily.test/search";
 const BING_ENDPOINT = "https://bing.test/search";
 /** SearXNG 自建实例地址：几处用例都要它，值只写一次。 */
@@ -57,6 +61,7 @@ interface SidecarOptions {
   readonly discovery?: unknown;
   readonly capabilities?: Record<string, unknown>;
   readonly onDiscover?: (params: Record<string, unknown>) => unknown;
+  readonly onImages?: (params: Record<string, unknown>) => unknown;
   readonly onFetch?: (method: string, params: Record<string, unknown>) => unknown;
   readonly calls?: SidecarCall[];
 }
@@ -88,6 +93,9 @@ function makeSidecar(options: SidecarOptions = {}): SidecarClient {
           options.onDiscover?.(params) ??
             options.discovery ?? { backend: "bing", hits: options.hits ?? [] },
         );
+      }
+      if (method === DISCOVER_IMAGES) {
+        return Promise.resolve(options.onImages?.(params) ?? { backend: "bing", sources: [] });
       }
       return Promise.resolve(
         options.onFetch?.(method, params) ?? {
@@ -210,6 +218,21 @@ async function failureOf(run: () => Promise<unknown>): Promise<Error & { code?: 
     return error as Error & { code?: string };
   }
   throw new Error("expected this call to fail, but it resolved");
+}
+
+function deepseekImageProvider(
+  fetchImpl: typeof fetch,
+): ReturnType<typeof createWebSearchProvider> {
+  return createWebSearchProvider({
+    ...deps({ backend: "deepseek", renderTopN: 0, currentLlmProvider: () => DEEPSEEK_ROUTE }),
+    deepseekAuth: {
+      candidates: () => [],
+      authorize: () =>
+        Promise.resolve({ kind: "api-key", endpoint: DEEPSEEK_ENDPOINT, headers: {} }),
+    },
+    deepseekEndpoint: () => DEEPSEEK_ENDPOINT,
+    fetchImpl,
+  });
 }
 
 describe("search provider 可用性", () => {
@@ -1130,7 +1153,12 @@ describe("search provider 检索与按策略读取", () => {
       );
     };
     const provider = createWebSearchProvider({
-      ...deps({ backend: "deepseek", sidecar: makeSidecar({ calls }), renderTopN: 0 }),
+      ...deps({
+        backend: "deepseek",
+        sidecar: makeSidecar({ calls }),
+        renderTopN: 0,
+        currentLlmProvider: () => DEEPSEEK_ROUTE,
+      }),
       deepseekAuth: auth,
       deepseekEndpoint: () => DEEPSEEK_ENDPOINT,
       fetchImpl,
@@ -1139,7 +1167,6 @@ describe("search provider 检索与按策略读取", () => {
     const result = await provider.search({
       query: "dsh scrapling",
       maxResults: 2,
-      llmProvider: DEEPSEEK_ROUTE,
     });
 
     expect(calls).toStrictEqual([]);
@@ -1319,7 +1346,7 @@ describe("search provider 检索与按策略读取", () => {
       ).search({ query: "q" }),
     );
 
-    expect(error.message).toContain("1 rejected by the URL gate");
+    expect(error.message).toContain(GATE_REJECTED_TEXT);
     expect(error.message).toContain("1 were not usable URLs");
   });
 
@@ -1664,5 +1691,619 @@ describe("search provider 错误与取消", () => {
     });
 
     expect(calls[1]?.url).toBe(new URL("/relative", API_ENDPOINT).toString());
+  });
+});
+
+describe("search provider 图片搜索", () => {
+  const IMG_A = "https://img.test/a.jpg";
+  const IMG_B = "https://img.test/b.jpg";
+  const THUMB_A = "https://img.test/a.thumb.jpg";
+  const ORIGIN_A = "https://origin.test/a.png";
+  const IMAGE_SIGNAL = new AbortController().signal;
+
+  it("非 deepseek 走 search.images：请求参数、按实际后端归一相对地址、解析字段与截断", async () => {
+    const calls: SidecarCall[] = [];
+    const sidecar = makeSidecar({
+      calls,
+      onImages: () => ({
+        backend: "searxng",
+        sources: [
+          {
+            url: "/page/1",
+            title: "Poster",
+            snippet: "short",
+            summary: "long",
+            publishedAt: "2026-01-01",
+            image: { url: IMG_A, thumbnailUrl: THUMB_A, originUrl: ORIGIN_A, alt: "Alt" },
+          },
+          { url: PAGE_B, image: { url: IMG_B, thumbnailUrl: 7, originUrl: "", alt: "" } },
+          { url: PAGE_C, image: { url: "http://[" } },
+          7,
+          { url: "", image: { url: IMG_A } },
+          { url: PAGE_A, image: "x" },
+          { url: PAGE_A, image: { url: "" } },
+        ],
+        truncated: true,
+        note: "ignored when sources exist",
+      }),
+    });
+    const provider = createWebSearchProvider(
+      deps({
+        sidecar,
+        backend: "searxng",
+        searxngEndpoint: "https://searx.test/base",
+        renderTopN: 0,
+      }),
+    );
+
+    const result = await provider.searchImages(
+      { query: "  poster  ", maxResults: 5 },
+      IMAGE_SIGNAL,
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      method: DISCOVER_IMAGES,
+      signal: IMAGE_SIGNAL,
+      timeoutMs: 25_000,
+      params: {
+        backend: "searxng",
+        query: "poster",
+        maxResults: 5,
+        apiKey: "",
+        apiEndpoint: API_ENDPOINT,
+        bingEndpoint: BING_ENDPOINT,
+        braveEndpoint: "https://api.search.brave.com/res/v1/web/search",
+        serperEndpoint: "https://google.serper.dev/search",
+        duckduckgoEndpoint: "https://html.duckduckgo.com/html/",
+        searxngEndpoint: "https://searx.test/base",
+        publicFallback: false,
+        timeoutSeconds: 25,
+      },
+    });
+    expect(calls[0]?.params).not.toHaveProperty("image");
+    expect(result).toStrictEqual({
+      sources: [
+        {
+          url: "https://searx.test/page/1",
+          title: "Poster",
+          snippet: "short",
+          summary: "long",
+          publishedAt: "2026-01-01",
+          image: { url: IMG_A, thumbnailUrl: THUMB_A, originUrl: ORIGIN_A, alt: "Alt" },
+        },
+        { url: PAGE_B, image: { url: IMG_B } },
+      ],
+      truncated: true,
+    });
+  });
+
+  it("sidecar 图片回包没有字符串 backend 时按配置后端取基准端点", async () => {
+    const sidecar = makeSidecar({
+      onImages: () => ({
+        sources: [{ url: "/page/1", image: { url: IMG_A } }],
+      }),
+    });
+    const provider = createWebSearchProvider(deps({ sidecar, backend: "bing", renderTopN: 0 }));
+
+    const result = await provider.searchImages({ query: "q" });
+
+    expect(result).toStrictEqual({
+      sources: [{ url: "https://bing.test/page/1", image: { url: IMG_A } }],
+      truncated: false,
+    });
+  });
+
+  it("brave / serper 只递自家 key，并按上报后端取基准端点", async () => {
+    const plain: SearchProviderDeps = deps({
+      backend: "brave",
+      braveApiKey: BRAVE_KEY,
+      serperApiKey: SERPER_KEY,
+      apiKey: TAVILY_KEY,
+      renderTopN: 0,
+    });
+    const braveCalls: SidecarCall[] = [];
+    await createWebSearchProvider({
+      ...plain,
+      sidecar: makeSidecar({
+        calls: braveCalls,
+        onImages: () => ({
+          backend: "brave",
+          sources: [{ url: "/p", image: { url: IMG_A } }],
+          truncated: false,
+        }),
+      }),
+    }).searchImages({ query: "q" });
+
+    expect(braveCalls[0]?.params["apiKey"]).toBe(BRAVE_KEY);
+
+    const serperCalls: SidecarCall[] = [];
+    const serper = await createWebSearchProvider({
+      ...plain,
+      backend: () => "serper",
+      sidecar: makeSidecar({
+        calls: serperCalls,
+        onImages: () => ({
+          backend: "serper",
+          sources: [{ url: "/p", image: { url: IMG_B } }],
+          truncated: false,
+        }),
+      }),
+    }).searchImages({ query: "q" });
+
+    expect(serperCalls[0]?.params["apiKey"]).toBe(SERPER_KEY);
+    expect(serper.sources[0]?.url).toBe("https://google.serper.dev/p");
+  });
+
+  it("非 deepseek 带查询图直接拒绝，且不调用 sidecar", async () => {
+    const calls: SidecarCall[] = [];
+    const error = await failureOf(() =>
+      createWebSearchProvider(
+        deps({ sidecar: makeSidecar({ calls }), backend: "bing" }),
+      ).searchImages({
+        image: { kind: "url", url: IMG_A },
+        query: "similar",
+      }),
+    );
+
+    expect(error.code).toBe("WEB_IMAGE_SEARCH_UNSUPPORTED");
+    expect(error.message).toContain('searchBackend to "deepseek"');
+    expect(calls).toStrictEqual([]);
+  });
+
+  it("空查询与非法 maxResults 在发现前拒绝", async () => {
+    const calls: SidecarCall[] = [];
+    const provider = createWebSearchProvider(
+      deps({ sidecar: makeSidecar({ calls }), renderTopN: 0 }),
+    );
+    const empty = await failureOf(() => provider.searchImages({ query: "   " }));
+
+    expect(empty.code).toBe(SEARCH_FAILED);
+    expect(empty.message).toContain("empty query");
+
+    const invalid = [0, -2, 1.5];
+    const errors = await Promise.all(
+      invalid.map((maxResults) =>
+        failureOf(() => provider.searchImages({ query: "q", maxResults })),
+      ),
+    );
+
+    expect(errors.map((error) => error.code)).toStrictEqual(invalid.map(() => SEARCH_FAILED));
+    expect(errors.every((error) => error.message.includes("maxResults"))).toBe(true);
+    expect(calls).toStrictEqual([]);
+  });
+
+  it("sidecar 返回非对象、缺 sources、空结果带 note 与非 SEARCH_* 错误分别映射", async () => {
+    const nonObject = await failureOf(() =>
+      createWebSearchProvider(
+        deps({ sidecar: makeSidecar({ onImages: () => ["not", "object"] }) }),
+      ).searchImages({ query: "q" }),
+    );
+
+    expect(nonObject.code).toBe(SEARCH_FAILED);
+    expect(nonObject.message).toContain("image search returned object");
+
+    const noSources = await failureOf(() =>
+      createWebSearchProvider(
+        deps({ sidecar: makeSidecar({ onImages: () => ({ backend: "bing" }) }) }),
+      ).searchImages({ query: "q" }),
+    );
+
+    expect(noSources.code).toBe(SEARCH_FAILED);
+    expect(noSources.message).toContain("sources");
+
+    const noted = await failureOf(() =>
+      createWebSearchProvider(
+        deps({
+          sidecar: makeSidecar({
+            onImages: () => ({ backend: "bing", sources: [], note: "captcha wall" }),
+          }),
+        }),
+      ).searchImages({ query: "q" }),
+    );
+
+    expect(noted.code).toBe(SEARCH_FAILED);
+    expect(noted.message).toContain("captcha");
+
+    const empty = await createWebSearchProvider(
+      deps({
+        sidecar: makeSidecar({ onImages: () => ({ backend: "bing", sources: [] }) }),
+      }),
+    ).searchImages({ query: "q" });
+
+    expect(empty).toStrictEqual({ sources: [], truncated: false });
+
+    const preserved = await failureOf(() =>
+      createWebSearchProvider(
+        deps({
+          sidecar: makeSidecar({
+            onImages: () => Promise.reject(new SidecarError("SEARCH_RATE_LIMIT", "slow down")),
+          }),
+        }),
+      ).searchImages({ query: "q" }),
+    );
+
+    expect(preserved.code).toBe("SEARCH_RATE_LIMIT");
+    expect(preserved.message).toBe("slow down");
+
+    const webError = new WebError("already shaped", "SEARCH_AUTH");
+    const original = await failureOf(() =>
+      createWebSearchProvider(
+        deps({ sidecar: makeSidecar({ onImages: () => Promise.reject(webError) }) }),
+      ).searchImages({ query: "q" }),
+    );
+
+    expect(original).toBe(webError);
+
+    const failed = await failureOf(() =>
+      createWebSearchProvider(
+        deps({
+          sidecar: makeSidecar({
+            onImages: () => Promise.reject(new SidecarError("SIDECAR_CLOSED", "pipe gone")),
+          }),
+        }),
+      ).searchImages({ query: "q" }),
+    );
+
+    expect(failed.code).toBe(SEARCH_FAILED);
+
+    const plain = await failureOf(() =>
+      createWebSearchProvider(
+        deps({ sidecar: makeSidecar({ onImages: () => Promise.reject(new Error("plain boom")) }) }),
+      ).searchImages({ query: "q" }),
+    );
+
+    expect(plain.code).toBe(SEARCH_FAILED);
+    expect(plain.message).toContain("plain boom");
+  });
+
+  it("发现阶段被取消时原样抛出", async () => {
+    const controller = new AbortController();
+    const failure = new Error("pipe gone during image search");
+    const error = await failureOf(() =>
+      createWebSearchProvider(
+        deps({
+          sidecar: makeSidecar({
+            onImages: () => {
+              controller.abort();
+              return Promise.reject(failure);
+            },
+          }),
+        }),
+      ).searchImages({ query: "q" }, controller.signal),
+    );
+
+    expect(error).toBe(failure);
+    expect(error.code).toBeUndefined();
+  });
+
+  it("deepseek 直连文搜图并保留图片字段，所有地址过闸", async () => {
+    const calls: SidecarCall[] = [];
+    const fetchCalls: { input: string; init: RequestInit }[] = [];
+    const seen: string[] = [];
+    const normalized = new Map<string, string>([
+      [PAGE_A, "https://a.test/normalized-page"],
+      [IMG_A, "https://img.test/normalized-image.jpg"],
+      [THUMB_A, "https://img.test/normalized-thumb.jpg"],
+      [ORIGIN_A, "https://origin.test/normalized-origin.png"],
+    ]);
+    const provider = createWebSearchProvider({
+      ...deps({
+        backend: "deepseek",
+        sidecar: makeSidecar({ calls }),
+        renderTopN: 0,
+        currentLlmProvider: () => DEEPSEEK_ROUTE,
+      }),
+      deepseekAuth: {
+        candidates: () => [],
+        authorize: () =>
+          Promise.resolve({ kind: "api-key", endpoint: DEEPSEEK_ENDPOINT, headers: {} }),
+      },
+      deepseekEndpoint: () => DEEPSEEK_ENDPOINT,
+      fetchImpl: (input, init) => {
+        if (typeof input !== "string") {
+          return Promise.reject(new TypeError("expected string endpoint"));
+        }
+        fetchCalls.push({ input, init: init ?? {} });
+        return Promise.resolve(
+          Response.json({
+            results: [
+              {
+                url: PAGE_A,
+                title: "Poster",
+                snippet: "short",
+                summary: "long",
+                date: "2026-06-01",
+                image: {
+                  url: IMG_A,
+                  thumbnail_url: THUMB_A,
+                  originurl: ORIGIN_A,
+                  image_alt: "Alt",
+                },
+              },
+              { url: PAGE_B, title: "Dropped", snippet: "", date: null, image: { url: null } },
+            ],
+          }),
+        );
+      },
+      urlGate: async (url) => {
+        seen.push(url);
+        const replacement = normalized.get(url);
+        return replacement ?? url;
+      },
+    });
+
+    const result = await provider.searchImages({ query: "  poster ", maxResults: 3 });
+
+    expect(calls).toStrictEqual([]);
+    expect(fetchCalls).toHaveLength(1);
+    expect(fetchCalls[0]?.input).toBe(DEEPSEEK_ENDPOINT);
+
+    const body = fetchCalls[0]?.init.body;
+    if (typeof body !== "string") {
+      throw new TypeError("expected JSON request body");
+    }
+
+    expect(JSON.parse(body)).toStrictEqual({
+      type: "text_to_image",
+      query: "poster",
+      count: 3,
+      need_content: false,
+    });
+    expect(seen).toStrictEqual([PAGE_A, IMG_A, THUMB_A, ORIGIN_A]);
+    expect(result).toStrictEqual({
+      sources: [
+        {
+          url: "https://a.test/normalized-page",
+          title: "Poster",
+          snippet: "short",
+          summary: "long",
+          publishedAt: "2026-06-01",
+          image: {
+            url: "https://img.test/normalized-image.jpg",
+            thumbnailUrl: "https://img.test/normalized-thumb.jpg",
+            originUrl: "https://origin.test/normalized-origin.png",
+            alt: "Alt",
+          },
+        },
+      ],
+      truncated: false,
+    });
+  });
+
+  it("deepseek 以图搜图透传 URL / Base64 / 区域 / 查询，并处理不可达查询图", async () => {
+    const bodies: unknown[] = [];
+    const record =
+      (status = 200, payload?: unknown): typeof fetch =>
+      (_input, init) => {
+        if (typeof init?.body === "string") {
+          bodies.push(JSON.parse(init.body));
+        }
+        return Promise.resolve(
+          Response.json(payload === undefined ? { results: [] } : payload, { status }),
+        );
+      };
+
+    const urlProvider = deepseekImageProvider(record());
+    await urlProvider.searchImages({
+      query: "night",
+      image: {
+        kind: "url",
+        url: QUERY_IMAGE_URL,
+        region: { xMin: 0, yMin: 0, xMax: 0.5, yMax: 1 },
+      },
+      maxResults: 4,
+    });
+    const data = new Uint8Array([1, 2, 3]);
+    await deepseekImageProvider(record()).searchImages({ image: { kind: "bytes", data } });
+
+    expect(bodies).toStrictEqual([
+      {
+        type: "image_to_image",
+        image: {
+          url: QUERY_IMAGE_URL,
+          region: { x_min: 0, y_min: 0, x_max: 0.5, y_max: 1 },
+        },
+        query: "night",
+        count: 4,
+        need_content: false,
+      },
+      {
+        type: "image_to_image",
+        image: { base64: "AQID" },
+        count: 10,
+        need_content: false,
+      },
+    ]);
+
+    const unreachable = await failureOf(() =>
+      deepseekImageProvider(
+        record(400, { error: { message: "unable to fetch image from 'image.url'" } }),
+      ).searchImages({ image: { kind: "url", url: QUERY_IMAGE_URL } }),
+    );
+
+    expect(unreachable.code).toBe("WEB_SEARCH_IMAGE_UNREACHABLE");
+  });
+
+  it("deepseek 图片搜索保留鉴权失败与调用方取消", async () => {
+    const unauthorized = await failureOf(() =>
+      createWebSearchProvider({
+        ...deps({ backend: "deepseek", renderTopN: 0 }),
+        deepseekAuth: { candidates: () => [], authorize: () => Promise.resolve(undefined) },
+        deepseekEndpoint: () => DEEPSEEK_ENDPOINT,
+        fetchImpl: () => Promise.resolve(Response.json({ results: [] })),
+      }).searchImages({ query: "q" }),
+    );
+
+    expect(unauthorized.code).toBe("SEARCH_AUTH");
+
+    const controller = new AbortController();
+    const aborting = createWebSearchProvider({
+      ...deps({ backend: "deepseek", renderTopN: 0 }),
+      deepseekAuth: {
+        candidates: () => [],
+        authorize: () =>
+          Promise.resolve({ kind: "api-key", endpoint: DEEPSEEK_ENDPOINT, headers: {} }),
+      },
+      deepseekEndpoint: () => DEEPSEEK_ENDPOINT,
+      fetchImpl: () => {
+        controller.abort();
+        return Promise.reject(new DOMException("aborted", "AbortError"));
+      },
+    });
+
+    await expect(aborting.searchImages({ query: "q" }, controller.signal)).rejects.toThrow(
+      /aborted/u,
+    );
+  });
+
+  it("图片结果全部不可引用时按原因分别计数并报错", async () => {
+    const sidecar = makeSidecar({
+      onImages: () => ({
+        backend: "bing",
+        sources: [
+          { url: PAGE_A, image: { url: IMG_A } },
+          { url: "http://[", image: { url: IMG_B } },
+          { url: PAGE_C, image: { url: "http://[" } },
+        ],
+        truncated: false,
+      }),
+    });
+    const error = await failureOf(() =>
+      createWebSearchProvider(
+        deps({ sidecar, renderTopN: 0, urlGate: blockList([PAGE_A]) }),
+      ).searchImages({ query: "q" }),
+    );
+
+    expect(error.code).toBe(SEARCH_FAILED);
+    expect(error.message).toContain("none of the 3 image results could be cited");
+    expect(error.message).toContain(GATE_REJECTED_TEXT);
+    expect(error.message).toContain("2 were not usable URLs");
+  });
+
+  it("可选缩略图被安全闸门拒绝时整条结果丢弃，拼不成 URL 时只丢该字段", async () => {
+    const rejected = await failureOf(() =>
+      createWebSearchProvider(
+        deps({
+          sidecar: makeSidecar({
+            onImages: () => ({
+              backend: "bing",
+              sources: [{ url: PAGE_A, image: { url: IMG_A, thumbnailUrl: THUMB_A } }],
+              truncated: false,
+            }),
+          }),
+          renderTopN: 0,
+          urlGate: blockList([THUMB_A]),
+        }),
+      ).searchImages({ query: "q" }),
+    );
+
+    expect(rejected.code).toBe(SEARCH_FAILED);
+    expect(rejected.message).toContain(GATE_REJECTED_TEXT);
+
+    const kept = await createWebSearchProvider(
+      deps({
+        sidecar: makeSidecar({
+          onImages: () => ({
+            backend: "bing",
+            sources: [
+              {
+                url: PAGE_A,
+                image: {
+                  url: IMG_A,
+                  thumbnailUrl: "http://[",
+                  originUrl: "http://[",
+                  alt: "Alt",
+                },
+              },
+            ],
+            truncated: false,
+          }),
+        }),
+        renderTopN: 0,
+      }),
+    ).searchImages({ query: "q" });
+
+    expect(kept.sources).toStrictEqual([{ url: PAGE_A, image: { url: IMG_A, alt: "Alt" } }]);
+  });
+
+  it("图片按归一后的 origin 或图片地址去重，并在 maxResults 前封顶过闸数量", async () => {
+    const sharedOrigin = "https://img.test/shared-origin.jpg";
+    const mapped = new Map<string, string>([
+      [IMG_A, "https://img.test/shared.jpg"],
+      [ORIGIN_A, sharedOrigin],
+      ["https://origin2.test/shared.png", sharedOrigin],
+      [PAGE_A, "https://a.test/page"],
+      [PAGE_B, "https://b.test/page"],
+    ]);
+    const seen: string[] = [];
+    const deduped = await createWebSearchProvider(
+      deps({
+        sidecar: makeSidecar({
+          onImages: () => ({
+            backend: "bing",
+            sources: [
+              {
+                url: PAGE_A,
+                image: { url: IMG_A, thumbnailUrl: IMG_A, originUrl: ORIGIN_A },
+              },
+              {
+                url: PAGE_B,
+                image: { url: IMG_B, originUrl: "https://origin2.test/shared.png" },
+              },
+            ],
+            truncated: false,
+          }),
+        }),
+        renderTopN: 0,
+        urlGate: async (url) => {
+          seen.push(url);
+          return mapped.get(url) ?? url;
+        },
+      }),
+    ).searchImages({ query: "q" });
+
+    expect(seen).toContain(PAGE_A);
+    expect(seen).toContain(IMG_A);
+    expect(deduped.sources).toStrictEqual([
+      {
+        url: "https://a.test/page",
+        image: { url: "https://img.test/shared.jpg", originUrl: sharedOrigin },
+      },
+    ]);
+
+    const fanoutSeen: string[] = [];
+    const many = Array.from({ length: 150 }, (_unused, index) => ({
+      url: `https://h.test/${index}`,
+      image: { url: `https://img.test/${index}.jpg` },
+    }));
+    const capped = await createWebSearchProvider(
+      deps({
+        sidecar: makeSidecar({
+          onImages: () => ({ backend: "bing", sources: many, truncated: false }),
+        }),
+        renderTopN: 0,
+        urlGate: passGate(fanoutSeen),
+      }),
+    ).searchImages({ query: "q", maxResults: 3 });
+
+    expect(fanoutSeen).toHaveLength(200);
+    expect(capped.sources).toHaveLength(3);
+    expect(capped.truncated).toBe(true);
+
+    const sidecarTruncated = await createWebSearchProvider(
+      deps({
+        sidecar: makeSidecar({
+          onImages: () => ({
+            backend: "bing",
+            sources: [{ url: PAGE_A, image: { url: IMG_A } }],
+            truncated: true,
+          }),
+        }),
+        renderTopN: 0,
+      }),
+    ).searchImages({ query: "q", maxResults: 10 });
+
+    expect(sidecarTruncated.truncated).toBe(true);
   });
 });

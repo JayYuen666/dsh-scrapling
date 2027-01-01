@@ -16,14 +16,22 @@
 // 返回 false —— 只开开关不会误接管 web_search，也不会把查询词悄悄发给公共引擎（spec D10）。
 import { WebError } from "@deepseek-ai/dsh-web";
 import type {
+  WebImageSearchRequest,
+  WebImageSearchResult,
   WebSearchProvider,
   WebSearchRequest,
   WebSearchResult,
   WebSearchSource,
+  WebSearchSourceImage,
 } from "@deepseek-ai/dsh-web";
 import { isRecord } from "@jayyuen66/dsh-plugin-shared/tool";
 import type { Reader } from "./config-reader.ts";
-import { DeepSeekRateLimiter, deepseekReady, discoverDeepSeek } from "./deepseek-search.ts";
+import {
+  DeepSeekRateLimiter,
+  deepseekReady,
+  discoverDeepSeek,
+  discoverDeepSeekImages,
+} from "./deepseek-search.ts";
 import type { DeepSeekAuthLike } from "./deepseek-search.ts";
 import { fetchWithStrategy } from "./fetch-strategy.ts";
 import type { WebFetchStrategy } from "./fetch-strategy.ts";
@@ -219,6 +227,13 @@ export interface SearchProviderDeps {
   readonly urlGate: (url: string) => Promise<string | undefined>;
   readonly deepseekAuth?: DeepSeekAuthLike | undefined;
   readonly deepseekEndpoint: Reader<string>;
+  /**
+   * 当前发起检索的模型路线 id（alpha.2 起请求对象不再携带 `llmProvider`）。
+   *
+   * 宿主经 `agents.currentInitiator()` 的会话请求上下文读取；空值表示取不到路线，
+   * DeepSeek 鉴权仍按不指定路线选择凭据。
+   */
+  readonly currentLlmProvider?: (() => string | undefined) | undefined;
   readonly fetchImpl: typeof fetch;
 }
 
@@ -229,6 +244,10 @@ export interface ParsedSearchHit {
   readonly snippet?: string;
   readonly summary?: string;
   readonly publishedAt?: string;
+}
+
+export interface ParsedImageHit extends ParsedSearchHit {
+  readonly image: WebSearchSourceImage;
 }
 
 /**
@@ -261,10 +280,10 @@ function noteOf(payload: Record<string, unknown>): string | undefined {
  * @returns 同一个回包，收窄成对象
  * @throws WebError - 回包不是对象（协议声明的一定是）
  */
-function payloadOf(payload: unknown): Record<string, unknown> {
+function payloadOf(payload: unknown, what = "search discovery"): Record<string, unknown> {
   if (!isRecord(payload)) {
     throw new WebError(
-      `search discovery returned ${typeof payload} instead of an object`,
+      `${what} returned ${typeof payload} instead of an object`,
       "SCRAPLING_SEARCH_FAILED",
     );
   }
@@ -300,6 +319,61 @@ function hitsOf(payload: Record<string, unknown>): ParsedSearchHit[] {
         ...(typeof snippet === "string" && snippet.length > 0 ? { snippet } : {}),
         ...(typeof summary === "string" && summary.length > 0 ? { summary } : {}),
         ...(typeof publishedAt === "string" && publishedAt.length > 0 ? { publishedAt } : {}),
+      },
+    ];
+  });
+}
+
+function optionalImageText(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+/**
+ * 从 sidecar 的 `search.images` 回包里挑出可用图片条目。
+ *
+ * 页面与图片地址都必须是非空字符串；可选图片字段类型不对时忽略该字段，不把整条丢掉。
+ *
+ * @param payload - sidecar 的 result（`payloadOf` 已确认为对象）
+ * @returns 命中的图片条目
+ * @throws WebError - 回包里没有 `sources` 数组
+ */
+function imageHitsOf(payload: Record<string, unknown>): ParsedImageHit[] {
+  if (!Array.isArray(payload["sources"])) {
+    throw new WebError("image search returned no sources array", "SCRAPLING_SEARCH_FAILED");
+  }
+  return payload["sources"].flatMap((item) => {
+    if (!isRecord(item)) {
+      return [];
+    }
+    const { url, image: rawImage } = item;
+    if (typeof url !== "string" || url.length === 0 || !isRecord(rawImage)) {
+      return [];
+    }
+    const imageUrl = rawImage["url"];
+    if (typeof imageUrl !== "string" || imageUrl.length === 0) {
+      return [];
+    }
+    const thumbnailUrl = optionalImageText(rawImage["thumbnailUrl"]);
+    const originUrl = optionalImageText(rawImage["originUrl"]);
+    const alt = optionalImageText(rawImage["alt"]);
+    const image: WebSearchSourceImage = {
+      url: imageUrl,
+      ...(thumbnailUrl === undefined ? {} : { thumbnailUrl }),
+      ...(originUrl === undefined ? {} : { originUrl }),
+      ...(alt === undefined ? {} : { alt }),
+    };
+    const title = optionalImageText(item["title"]);
+    const snippet = optionalImageText(item["snippet"]);
+    const summary = optionalImageText(item["summary"]);
+    const publishedAt = optionalImageText(item["publishedAt"]);
+    return [
+      {
+        url,
+        ...(title === undefined ? {} : { title }),
+        ...(snippet === undefined ? {} : { snippet }),
+        ...(summary === undefined ? {} : { summary }),
+        ...(publishedAt === undefined ? {} : { publishedAt }),
+        image,
       },
     ];
   });
@@ -428,6 +502,85 @@ async function discover(
       // 一部分」当成完整结果。非布尔值一律按 false，不把外部回包当可信类型。
       truncated: payload["truncated"] === true,
     };
+  } catch (error: unknown) {
+    if (signal?.aborted === true) {
+      throw error;
+    }
+    if (error instanceof WebError) {
+      throw error;
+    }
+    if (error instanceof SidecarError && error.code.startsWith("SEARCH_")) {
+      throw new WebError(error.message, error.code);
+    }
+    throw new WebError(String(error), "SCRAPLING_SEARCH_FAILED");
+  }
+}
+
+interface ImageDiscoveryResult {
+  readonly hits: ParsedImageHit[];
+  readonly base: string;
+  readonly note: string | undefined;
+  readonly truncated: boolean;
+}
+
+function imageResultOf(payload: Record<string, unknown>): ImageDiscoveryResult {
+  return {
+    hits: imageHitsOf(payload),
+    base: "",
+    note: noteOf(payload),
+    truncated: payload["truncated"] === true,
+  };
+}
+
+async function discoverImages(
+  deps: SearchProviderDeps,
+  request: WebImageSearchRequest,
+  options: Omit<DiscoverOptions, "offset">,
+): Promise<ImageDiscoveryResult> {
+  const { maxResults, route, signal, rateLimiter } = options;
+  const backend = deps.backend();
+  const query = request.query?.trim() ?? "";
+  const timeoutMs = searchCallTimeoutMs(deps.timeoutMs());
+  try {
+    if (backend === "deepseek") {
+      const result = await discoverDeepSeekImages(
+        { ...deps, rateLimiter },
+        { query, ...(request.image === undefined ? {} : { image: request.image }) },
+        {
+          maxResults,
+          route,
+          signal,
+        },
+      );
+      return {
+        hits: result.hits,
+        base: deps.deepseekEndpoint(),
+        note: undefined,
+        truncated: result.truncated,
+      };
+    }
+    const raw = await deps.sidecar.call(
+      "search.images",
+      {
+        backend,
+        query,
+        maxResults,
+        apiKey: selectKey(deps),
+        apiEndpoint: deps.apiEndpoint,
+        bingEndpoint: deps.bingEndpoint,
+        braveEndpoint: deps.braveEndpoint,
+        serperEndpoint: deps.serperEndpoint,
+        duckduckgoEndpoint: deps.duckduckgoEndpoint,
+        searxngEndpoint: deps.searxngEndpoint(),
+        publicFallback: deps.publicFallback(),
+        timeoutSeconds: timeoutMs / 1000,
+      },
+      { ...(signal === undefined ? {} : { signal }), timeoutMs },
+    );
+    const payload = payloadOf(raw, "image search");
+    const reported = typeof payload["backend"] === "string" ? payload["backend"] : backend;
+    const result = imageResultOf(payload);
+    return { ...result, base: endpointOf(deps, reported) };
   } catch (error: unknown) {
     if (signal?.aborted === true) {
       throw error;
@@ -590,6 +743,63 @@ async function toSource(
       ...(hit.publishedAt === undefined ? {} : { publishedAt: hit.publishedAt }),
     },
   };
+}
+
+type ImageSourceOutcome =
+  | { readonly kind: "ok"; readonly source: CitedImageSource }
+  | { readonly kind: "unparsable" }
+  | { readonly kind: "rejected" };
+
+async function gateOne(
+  raw: string,
+  endpoint: string,
+  gate: (url: string) => Promise<string | undefined>,
+): Promise<string | undefined> {
+  const url = canonicalizeSearchUrl(raw, endpoint);
+  const normalized = url.length === 0 ? undefined : await gate(url);
+  const resolved = typeof normalized === "string" ? normalized : url;
+  return url.length === 0 ? undefined : resolved;
+}
+
+async function toImageSource(
+  hit: ParsedImageHit,
+  endpoint: string,
+  gate: (url: string) => Promise<string | undefined>,
+): Promise<ImageSourceOutcome> {
+  try {
+    const page = await gateOne(hit.url, endpoint, gate);
+    const imageUrl = await gateOne(hit.image.url, endpoint, gate);
+    if (page === undefined || imageUrl === undefined) {
+      return { kind: "unparsable" };
+    }
+    const thumbnailUrl =
+      hit.image.thumbnailUrl === undefined
+        ? undefined
+        : await gateOne(hit.image.thumbnailUrl, endpoint, gate);
+    const originUrl =
+      hit.image.originUrl === undefined
+        ? undefined
+        : await gateOne(hit.image.originUrl, endpoint, gate);
+    const image: WebSearchSourceImage = {
+      url: imageUrl,
+      ...(thumbnailUrl === undefined || thumbnailUrl === imageUrl ? {} : { thumbnailUrl }),
+      ...(originUrl === undefined || originUrl === imageUrl ? {} : { originUrl }),
+      ...(hit.image.alt === undefined ? {} : { alt: hit.image.alt }),
+    };
+    return {
+      kind: "ok",
+      source: {
+        url: page,
+        ...(hit.title === undefined ? {} : { title: hit.title }),
+        ...(hit.snippet === undefined ? {} : { snippet: hit.snippet }),
+        ...(hit.summary === undefined ? {} : { summary: hit.summary }),
+        ...(hit.publishedAt === undefined ? {} : { publishedAt: hit.publishedAt }),
+        image,
+      },
+    };
+  } catch {
+    return { kind: "rejected" };
+  }
 }
 
 /** search 只消费正文；完整静态回包只要求对象与字符串正文，不检查 url/status。 */
@@ -762,6 +972,10 @@ export interface ScraplingSearchProvider extends WebSearchProvider {
     request: WebSearchRequest & { readonly offset?: number },
     signal?: AbortSignal,
   ) => Promise<WebSearchResult>;
+  readonly searchImages: (
+    request: WebImageSearchRequest,
+    signal?: AbortSignal,
+  ) => Promise<WebImageSearchResult>;
 }
 
 interface CachedDiscoveryInput {
@@ -795,6 +1009,114 @@ async function discoverCached(input: CachedDiscoveryInput): Promise<DiscoveryRes
   return value;
 }
 
+type CitedImageSource = WebSearchSource & { readonly image: WebSearchSourceImage };
+
+interface CitedImageOutcome {
+  readonly sources: CitedImageSource[];
+  readonly candidates: number;
+  readonly rejected: number;
+  readonly unparsable: number;
+}
+
+async function citedImageSources(
+  hits: readonly ParsedImageHit[],
+  base: string,
+  gate: (url: string) => Promise<string | undefined>,
+): Promise<CitedImageOutcome> {
+  const candidates = hits.slice(0, MAX_SOURCES);
+  const cited = await Promise.all(candidates.map((hit) => toImageSource(hit, base, gate)));
+  const seen = new Set<string>();
+  const sources = cited.flatMap((outcome) => {
+    if (outcome.kind !== "ok") {
+      return [];
+    }
+    const key = outcome.source.image.originUrl ?? outcome.source.image.url;
+    if (seen.has(key)) {
+      return [];
+    }
+    seen.add(key);
+    return [outcome.source];
+  });
+  return {
+    sources,
+    candidates: candidates.length,
+    rejected: cited.filter((outcome) => outcome.kind === "rejected").length,
+    unparsable: cited.filter((outcome) => outcome.kind === "unparsable").length,
+  };
+}
+
+interface ImageSearchInput {
+  readonly maxResults: number;
+  readonly request: WebImageSearchRequest;
+}
+
+function normalizedImageSearchInput(
+  backend: string,
+  request: WebImageSearchRequest,
+): ImageSearchInput {
+  if (request.image !== undefined && backend !== "deepseek") {
+    throw new WebError(
+      `image-to-image search is not supported by the ${backend} backend; ` +
+        'switch searchBackend to "deepseek" or provide a text query instead',
+      "WEB_IMAGE_SEARCH_UNSUPPORTED",
+    );
+  }
+  const query = request.query?.trim() ?? "";
+  if (request.image === undefined && query.length === 0) {
+    throw new WebError("empty query", "SCRAPLING_SEARCH_FAILED");
+  }
+  const maxResults = boundResults(request.maxResults);
+  const bound = request.maxResults === undefined ? {} : { maxResults: request.maxResults };
+  const normalized: WebImageSearchRequest =
+    request.image === undefined
+      ? { query, ...bound }
+      : {
+          ...(query.length === 0 ? {} : { query }),
+          image: request.image,
+          ...bound,
+        };
+  return { maxResults, request: normalized };
+}
+
+async function searchImagesOf(
+  deps: SearchProviderDeps,
+  rateLimiter: DeepSeekRateLimiter,
+  request: WebImageSearchRequest,
+  signal: AbortSignal | undefined,
+): Promise<WebImageSearchResult> {
+  const input = normalizedImageSearchInput(deps.backend(), request);
+  const {
+    hits,
+    base,
+    note,
+    truncated: discoveryTruncated,
+  } = await discoverImages(deps, input.request, {
+    maxResults: input.maxResults,
+    route: deps.currentLlmProvider?.(),
+    signal,
+    rateLimiter,
+  });
+  if (hits.length === 0 && note !== undefined) {
+    throw new WebError(note, "SCRAPLING_SEARCH_FAILED");
+  }
+  const { sources, candidates, rejected, unparsable } = await citedImageSources(
+    hits,
+    base,
+    deps.urlGate,
+  );
+  if (sources.length === 0 && candidates > 0) {
+    throw new WebError(
+      `none of the ${String(candidates)} image results could be cited: ` +
+        `${String(rejected)} rejected by the URL gate, ` +
+        `${String(unparsable)} were not usable URLs`,
+      "SCRAPLING_SEARCH_FAILED",
+    );
+  }
+  const bounded = hits.length > input.maxResults || sources.length > input.maxResults;
+  const kept = bounded ? sources.slice(0, input.maxResults) : sources;
+  return { sources: kept, truncated: discoveryTruncated || bounded };
+}
+
 export function createWebSearchProvider(deps: SearchProviderDeps): ScraplingSearchProvider {
   const cache: DiscoveryCache = new Map();
   const rateLimiter = new DeepSeekRateLimiter();
@@ -802,8 +1124,8 @@ export function createWebSearchProvider(deps: SearchProviderDeps): ScraplingSear
     id: SEARCH_PROVIDER_ID,
     title: "Scrapling",
     description: {
-      en: "Search through configurable discovery backends (Tavily, Brave, Serper, SearXNG, DeepSeek), then read the top results with Scrapling's static-first fetch strategy.",
-      zh: "检索走可配置的发现后端（Tavily、Brave、Serper、SearXNG、DeepSeek），前几条结果按 Scrapling 静态优先的策略抓回正文。",
+      en: "Search text or images through configurable discovery backends (Tavily, Brave, Serper, SearXNG, DeepSeek); text searches read the top results with Scrapling's static-first fetch strategy, and DeepSeek also supports image-to-image queries.",
+      zh: "文搜与图搜走可配置的发现后端（Tavily、Brave、Serper、SearXNG、DeepSeek）；文搜的前几条结果按 Scrapling 静态优先的策略抓回正文，图搜中只有 DeepSeek 支持以图搜图。",
     },
 
     /**
@@ -897,7 +1219,7 @@ export function createWebSearchProvider(deps: SearchProviderDeps): ScraplingSear
         query,
         limit: maxResults,
         offset,
-        route: request.llmProvider,
+        route: deps.currentLlmProvider?.(),
         signal,
       });
       // 抓 HTML 的后端（Bing / DuckDuckGo）一条都没抓到时，会带一句说明：是版式变了，
@@ -976,6 +1298,21 @@ export function createWebSearchProvider(deps: SearchProviderDeps): ScraplingSear
         // 宿主 WebSearchResult.truncated 只表示来源数被 maxResults 截断，正文截断由 content 承担。
         truncated: discoveryTruncated || bounded,
       };
+    },
+
+    /**
+     * 搜图：DeepSeek 走文本或查询图（含区域裁剪）；其余发现后端只支持文字描述搜图，
+     * 带查询图的请求会明确拒绝并提示切换 DeepSeek。
+     *
+     * @param request - 图片搜索请求
+     * @param signal - 取消信号
+     * @returns 归一后的图片搜索结果
+     */
+    async searchImages(
+      request: WebImageSearchRequest,
+      signal?: AbortSignal,
+    ): Promise<WebImageSearchResult> {
+      return searchImagesOf(deps, rateLimiter, request, signal);
     },
   };
 }

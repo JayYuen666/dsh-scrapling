@@ -10,10 +10,10 @@
 //
 // · **shared 不再内联**。历史上本仓把 `@jayyuen66/dsh-plugin-shared` 从外部化名单里删掉，
 //   理由是"shared 把 cordis / dsh-tools / dsh-jobs 声明成 dependencies，hoisted profile 会
-//   物化第二份，TOOL_RUNTIME_SCHEDULER 是普通 Symbol，身份按模块实例计算"。那条理由在
-//   shared 0.1.3 起就不成立了：它的 dependencies 只剩 `@deepseek-ai/dsh-fs-patch`（无状态
-//   纯解析器），其余宿主包全部移到 peer/dev。各消费仓 external shared 后已在宿主
-//   0.2.3-alpha.3 实测跑通，本仓随之对齐。
+//   物化第二份，TOOL_RUNTIME_SCHEDULER 是普通 Symbol，身份按模块实例计算"。shared 的宿主
+//   包后来按官方口径分组：无状态工具（`dsh-fs-patch`、`dsh-output-retention`、
+//   `dsh-typert-protocol`）作为普通 dependency 随 shared 安装，需要共享实例的宿主包留在
+//   peer/dev。各消费仓 external shared 后已在宿主 0.2.3-alpha.3 实测跑通，本仓随之对齐。
 // · **`/tool` 按具名外部导入拆开**。shared 的 `./tool` 是给源码用的 barrel，运行期由
 //   toolImportTransform 改写成 `internal/tool/<module>` 的具名导入（`dist/tool-map.json`
 //   是改名表）：各插件不再各自打包 shared（同一版本时 Node 只加载一次），同时产物里不出现

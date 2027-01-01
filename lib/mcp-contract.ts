@@ -52,14 +52,15 @@ export const MCP_CLIENT_PACKAGE = "@deepseek-ai/dsh-mcp-client";
  * npm 的 `latest` 不一定对应当前宿主支持窗口；客户端对宿主各包的 peer 是**逐字同版**。
  * 版本差一个预发布时可能出现安装完成但运行时不匹配，因此默认使用字面版本。
  *
- * 当前宿主支持窗口是 `^0.4.1-alpha.1`，默认钉版为 `0.4.1-alpha.1`，也是该范围的下界。
+ * 当前宿主支持窗口是 `^0.4.1-alpha.2`，默认钉版为 `0.4.1-alpha.2`，也是该范围的下界。
  * 旧预发布版本保留在放行名单中，供被 `allow-version` 显式放行的旧宿主使用。
  */
-export const MCP_DEFAULT_CLIENT_PIN = "0.4.1-alpha.1";
+export const MCP_DEFAULT_CLIENT_PIN = "0.4.1-alpha.2";
 
 /** 客户端允许的钉法：当前宿主线的同版客户端、获豁免旧宿主的同版客户端，或 npm 的 `next` 标签。
  *
- *  当前宿主窗口是 `^0.4.1-alpha.1`；默认值 `0.4.1-alpha.1` 是窗口下界。`0.4.0-rc.2`、
+ *  当前宿主窗口是 `^0.4.1-alpha.2`；默认值 `0.4.1-alpha.2` 是窗口下界。`0.4.1-alpha.1`、
+ *  `0.4.0-rc.2`、
  *  `0.4.0-rc.1`、`0.4.0-alpha.3`、`0.4.0-alpha.2`、`0.4.0-alpha.1`、`0.3.0-rc.5`、
  *  `0.3.0-rc.4`、`0.3.0-rc.2`、
  *  `0.2.3-alpha.4`、`0.2.3-alpha.3`、`0.2.2-rc.5`、`0.2.2-rc.1` 留在名单里：旧 profile
@@ -71,6 +72,7 @@ export const MCP_DEFAULT_CLIENT_PIN = "0.4.1-alpha.1";
  *  server 的 beta 线；稳定性优先的部署应使用默认的字面版本，doctor 也会在发现不匹配时点名。 */
 const MCP_CLIENT_PIN_VALUES = [
   MCP_DEFAULT_CLIENT_PIN,
+  "0.4.1-alpha.1",
   "0.4.0-rc.2",
   "0.4.0-rc.1",
   "0.4.0-alpha.3",

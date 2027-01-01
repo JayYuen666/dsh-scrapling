@@ -129,7 +129,10 @@ THE SOFTWARE.
 
 | 依赖 | 版本 | 许可 | 引入方 |
 | --- | --- | --- | --- |
-| `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.3.11） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
+| `@jayyuen66/dsh-plugin-shared` | catalog（根 ^0.3.12） | MIT | 设置卡的共享组件供应行与 shared 子路径 |
+| `@deepseek-ai/dsh-output-retention` | 0.4.1-alpha.2 | MIT | 无状态文本留存工具，`host.js` 按值导入 |
+| `@deepseek-ai/dsh-typert-protocol` | 0.4.1-alpha.2 | MIT | 无状态 Remote 元数据声明库，`host.js` 按值导入 |
+| `@deepseek-ai/schemastery` | 3.21.1-alpha.3 | MIT | 宿主 fork 的运行时校验器，设置 schema 按值导入 |
 | `scrapling` | 0.5.4 | BSD-3-Clause | Python sidecar |
 | `pypdf` | 7.4.2 | BSD-3-Clause | 可选 `documents` 能力包的 PDF 文本读取 |
 | `browserforge` | 2.1.0 | MIT | Scrapling 静态抓取的浏览器头生成 |
@@ -171,25 +174,21 @@ THE SOFTWARE.
 
 | 包 | 声明范围 |
 | --- | --- |
-| `@deepseek-ai/dsh` | ^0.4.1-alpha.1 |
-| `@deepseek-ai/dsh-auxiliary-model` | ^0.4.1-alpha.1 |
-| `@deepseek-ai/dsh-error` | ^0.4.1-alpha.1 |
-| `@deepseek-ai/dsh-llm` | ^0.4.1-alpha.1 |
-| `@deepseek-ai/dsh-output-retention` | ^0.4.1-alpha.1 |
-| `@deepseek-ai/dsh-tools` | ^0.4.1-alpha.1 |
-| `@deepseek-ai/dsh-typert-protocol` | ^0.4.1-alpha.1 |
-| `@deepseek-ai/dsh-web` | ^0.4.1-alpha.1 |
-| `@deepseek-ai/schemastery` | ^3.21.1-alpha.1 |
+| `@deepseek-ai/dsh` | ^0.4.1-alpha.2 |
+| `@deepseek-ai/dsh-auxiliary-model` | ^0.4.1-alpha.2 |
+| `@deepseek-ai/dsh-error` | ^0.4.1-alpha.2 |
+| `@deepseek-ai/dsh-tools` | ^0.4.1-alpha.2 |
+| `@deepseek-ai/dsh-web` | ^0.4.1-alpha.2 |
 | `react` | ^19.3.1 |
 | `react-dom` | ^19.3.1 |
 
 产物里 `host.js` 运行期按值 import 的是七枚：`@deepseek-ai/dsh-auxiliary-model`、
 `@deepseek-ai/dsh-error`、`@deepseek-ai/dsh-output-retention`、`@deepseek-ai/dsh-tools`、
 `@deepseek-ai/dsh-typert-protocol`、`@deepseek-ai/dsh-web` 与 `@deepseek-ai/schemastery`。
-`@deepseek-ai/dsh` 是宿主版本与装配锚点；`@deepseek-ai/dsh-llm` 虽不在本仓 `host.js` 中按名
-import，但运行期直接依赖 `@deepseek-ai/dsh-auxiliary-model` 把它声明为 peer（`0.4.1-alpha.1`
-版本的 `peerDependencies` 钉 `0.4.1-alpha.1`），共享同一个 LLM 运行时，因此保留为 peer。其余
-`@deepseek-ai/*` 只用于类型检查、集成测试、CLI 与装配校验，精确钉在 `devDependencies`，
+其中 `dsh-output-retention`、`dsh-typert-protocol` 与 `schemastery` 是无状态工具，作为普通
+`dependencies` 安装；`dsh-auxiliary-model`、`dsh-error`、`dsh-tools` 与 `dsh-web` 需要共享宿主
+实例，留在 `peerDependencies`。`@deepseek-ai/dsh` 是宿主版本与装配锚点。其余 `@deepseek-ai/*`
+只用于类型检查、集成测试、CLI 与装配校验（含 `dsh-llm`），精确钉在 `devDependencies`，
 本仓发布产物没有对它们的运行期 import。
 
 ## Client externals

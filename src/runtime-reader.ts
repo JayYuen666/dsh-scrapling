@@ -271,7 +271,7 @@ async function unwrapWire<Value>(
 function buildReader(ctx: RemoteHost): RuntimeReader {
   let mounted: Promise<unknown> | undefined;
   const namespaceOf = async (): Promise<RuntimeNamespace> => {
-    const mounter = remoteMounterOf(ctx, true);
+    const mounter = remoteMounterOf(ctx);
     if (mounter === undefined) {
       throw new Error("运行环境读面不可用：宿主网关没有提供 remote 服务");
     }
@@ -283,7 +283,7 @@ function buildReader(ctx: RemoteHost): RuntimeReader {
       mounted = undefined;
       throw error;
     }
-    const namespace = ctx.get?.(SERVICE_KEY, false);
+    const namespace = ctx.get?.(SERVICE_KEY);
     if (!isNamespace(namespace)) {
       // 挂载已 resolve 但这枚命名空间取不到（网关重启后命名空间被摘掉、服务注册滞后一拍、
       // 或 `isNamespace` 因方法缺失判假）：**同样清缓存**。不清的话 `mounted` 是一条已

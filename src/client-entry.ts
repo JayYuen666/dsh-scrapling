@@ -537,7 +537,7 @@ interface ClientFace {
     bind: (ns: string) => Translate;
   };
   /** 显式读一个可选客户端服务；运行环境读取接口走它取 remote，不写进 inject。 */
-  readonly get?: (name: string, strict?: boolean) => unknown;
+  readonly get?: (name: string) => unknown;
   readonly effect: Context["effect"];
 }
 

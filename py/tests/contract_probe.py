@@ -639,6 +639,47 @@ READ_VARIANTS: dict[str, list[dict[str, Any]]] = {
             "searxngEndpoint": "http://127.0.0.1:1/searxng",
         },
     ],
+    # 搜图与检索共用后端选择与端点读取；同样覆盖 auto 分流与六个显式后端。
+    "search.images": [
+        {"backend": "auto", "query": "q"},
+        {
+            "backend": "auto",
+            "query": "q",
+            "apiKey": "probe-key",
+            "apiEndpoint": "http://127.0.0.1:1/tavily",
+        },
+        {"backend": "auto", "query": "q", "searxngEndpoint": "http://127.0.0.1:1/searxng"},
+        {"backend": "auto", "query": "q", "publicFallback": True, "bingEndpoint": "http://127.0.0.1:1/bing"},
+        {"backend": "bing", "query": "q", "bingEndpoint": "http://127.0.0.1:1/bing/search"},
+        {
+            "backend": "tavily",
+            "query": "q",
+            "apiKey": "probe-key",
+            "apiEndpoint": "http://127.0.0.1:1/tavily",
+        },
+        {
+            "backend": "brave",
+            "query": "q",
+            "apiKey": "probe-key",
+            "braveEndpoint": "http://127.0.0.1:1/res/v1/web/search",
+        },
+        {
+            "backend": "serper",
+            "query": "q",
+            "apiKey": "probe-key",
+            "serperEndpoint": "http://127.0.0.1:1/search",
+        },
+        {
+            "backend": "duckduckgo",
+            "query": "q",
+            "duckduckgoEndpoint": "http://127.0.0.1:1/ddg",
+        },
+        {
+            "backend": "searxng",
+            "query": "q",
+            "searxngEndpoint": "http://127.0.0.1:1/searxng",
+        },
+    ],
     "render": [{"cookies": [{"name": "c", "value": "1"}]}],
     "capture": [{"cookies": [{"name": "c", "value": "1"}]}],
     # session.fetch 的静态分支现在会认 method：基础入参里的 GET + body 是非法组合，会在读到

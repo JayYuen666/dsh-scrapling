@@ -611,7 +611,7 @@ describe("宿主依赖的版本形状（升级防线）", () => {
     expect(offPolicy, "这些 dsh-* peer 与裸 dsh 不是同一条范围").toStrictEqual([]);
   });
 
-  it("host.js 值导入的宿主包，没有一枚被标成 optional peer", async () => {
+  it("host.js 值导入的宿主包都由 dependencies 或非 optional peer 提供", async () => {
     // 为什么这一位承重：`peerDependenciesMeta` 里的 `optional: true` 在 npm 语义下是「这个 peer
     // 可以不装」——实测装一个声明了非 optional peer 的 tarball，npm 会把 peer 一起装进来
     // （`added 5 packages`）；同一份声明改成 optional，干净目录里一条都不装。而 `host.js` 是
@@ -628,16 +628,20 @@ describe("宿主依赖的版本形状（升级防线）", () => {
     );
 
     const { manifest } = surface;
+    const deps = new Set(Object.keys(manifest.dependencies ?? {}));
+    const peer = new Set(Object.keys(manifest.peerDependencies ?? {}));
     const optional = new Set(
       Object.entries(manifest.peerDependenciesMeta ?? {})
         .filter(([, meta]) => meta.optional === true)
         .map(([name]) => name),
     );
-    const offenders = [...imported].filter((name) => optional.has(name)).toSorted();
+    const offenders = [...imported]
+      .filter((name) => !deps.has(name) && (!peer.has(name) || optional.has(name)))
+      .toSorted();
 
     expect(
       offenders,
-      "这些包在产物里是值导入、却标了 optional peer：npm 不会替我们装，装出去就 ERR_MODULE_NOT_FOUND",
+      "这些包在产物里是值导入，却既不在 dependencies 也不是非 optional peer：装出去会 ERR_MODULE_NOT_FOUND",
     ).toStrictEqual([]);
   });
 });

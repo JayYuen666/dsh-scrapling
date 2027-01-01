@@ -396,10 +396,11 @@ async function driveAllTools(): Promise<Record<string, ToolObservation>> {
   // search.discover 的读取会被当成「本侧从不发」。
   const search = recordingSidecar({
     "search.discover": { backend: "bing", hits: [] },
+    "search.images": { backend: "bing", sources: [] },
   });
   // 热改项按契约传读取器（见 lib/config-reader.ts）；这里只要「发得出一次检索」，
   // 所以一律给常量读取器。
-  await createWebSearchProvider({
+  const searchProvider = createWebSearchProvider({
     sidecar: search.client,
     backend: () => "bing",
     apiKey: () => "",
@@ -420,8 +421,13 @@ async function driveAllTools(): Promise<Record<string, ToolObservation>> {
     timeoutMs: () => 30_000,
     fetchStrategy: () => "auto",
     urlGate: async (url: string): Promise<string | undefined> => url,
-  }).search({ query: "probe" });
-  out["web_search provider"] = { calls: search.calls, declared: [] };
+  });
+  await searchProvider.search({ query: "probe" });
+  const searchCalls = [...search.calls];
+  search.calls.length = 0;
+  await searchProvider.searchImages({ query: "probe" });
+  out["web_search provider"] = { calls: searchCalls, declared: [] };
+  out["web_image_search provider"] = { calls: [...search.calls], declared: [] };
   return out;
 }
 

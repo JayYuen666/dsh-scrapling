@@ -11,7 +11,7 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { JobId, JobOutcome, JobOutputRead, JobRegistry, JobSpec } from "@deepseek-ai/dsh-jobs";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
-import { isRecord, markRemote } from "@jayyuen66/dsh-plugin-shared/tool";
+import { hasCordisServiceRegistry, isRecord, markRemote } from "@jayyuen66/dsh-plugin-shared/tool";
 import { errorCodeOf, packStates } from "./installer.ts";
 import type { installCapabilityPack, InstallerIO } from "./installer.ts";
 import { resolveRuntime } from "./runtime.ts";
@@ -84,7 +84,7 @@ function packFromLabel(label: string): RuntimePack | null {
 /**
  * 从作业元数据里取能力包。
  *
- * 钉版的 `@deepseek-ai/dsh-jobs` 0.4.1-alpha.1 的 `JobView` 包含 kind/label/description
+ * 钉版的 `@deepseek-ai/dsh-jobs` 0.4.1-alpha.2 的 `JobView` 包含 kind/label/description
  * 等字段，`JobSpec` 也没有可持久化的元数据槽，因此当前本包
  * 自建作业仍只能把 pack 写进 label。这里按可能的结构化位置做前向兼容：直接的 `pack`，
  * `meta`/`metadata` 里的 `pack`，以及结构化 `operation`（对象）里的 `pack`。
@@ -487,10 +487,9 @@ markRemote(ScraplingRuntimeService.prototype, "installPack");
 markRemote(ScraplingRuntimeService.prototype, "repairPack");
 markRemote(ScraplingRuntimeService.prototype, "cancelJob");
 
-/** 替身上下文没有服务注册口时返回 false：少掉卡片这一栏，不让 apply 当场炸掉。 */
+/** 替身上下文没有公开或符号服务注册口时返回 false：少掉卡片这一栏，不让 apply 当场炸掉。 */
 export function installRuntimeRemote(ctx: Context, deps: RuntimeRemoteDeps): boolean {
-  const reflect: unknown = Reflect.get(ctx, "reflect");
-  if (!isRecord(reflect) || typeof field(reflect, "provide") !== "function") {
+  if (!hasCordisServiceRegistry(ctx)) {
     return false;
   }
   // oxlint-disable-next-line eslint/no-new -- 构造即注册，返回值无意义

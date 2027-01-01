@@ -12,7 +12,7 @@
   <a href="https://github.com/JayYuen666/dsh-scrapling/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/JayYuen666/dsh-scrapling/ci.yml?branch=main&style=flat-square&label=ci" alt="ci" /></a>
   <img src="https://img.shields.io/badge/license-MIT-4c1?style=flat-square" alt="MIT" />
   <img src="https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-4c1?style=flat-square&logo=nodedotjs&logoColor=white" alt="node" />
-  <img src="https://img.shields.io/badge/dsh-%5E0.4.1--alpha.1-658EFF?style=flat-square" alt="dsh" />
+  <img src="https://img.shields.io/badge/dsh-%5E0.4.1--alpha.2-658EFF?style=flat-square" alt="dsh" />
   <a href="https://github.com/deepseek-ai/deepseek-harness"><img src="https://img.shields.io/badge/powered_by_dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white" alt="powered by dsh" /></a>
 </p>
 
@@ -54,7 +54,7 @@ dsh plugin --profile web add @jayyuen66/dsh-scrapling
 卸载用 `dsh plugin --profile web remove @jayyuen66/dsh-scrapling`。包在公共 npm registry 上，安装不需要凭据，也不需要 scoped-registry 配置。
 
 - **需要 Node.js `^24.22.3 || >=26.13.1`。** 这条声明的范围与宿主 Node 支持范围一致（24.x 线为 24.22.3 及以上，或 26.13.1 及以上），不是 Node 22.18 的类型剥离线；宿主能否启动仍由宿主自己的 `engines.node` 决定。
-- **需要宿主 `dsh` 在 `0.4.1-alpha.1` 这条线上或更晚。** 宿主真正读的是 `engines.dsh`（`^0.4.1-alpha.1`），且它单独决定；窗口外的宿主会被拒，需要显式风险授权 `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`。支持窗口是滚动的，这一句里的版本号不是长期承诺。
+- **需要宿主 `dsh` 在 `0.4.1-alpha.2` 这条线上或更晚。** 宿主真正读的是 `engines.dsh`（`^0.4.1-alpha.2`），且它单独决定；窗口外的宿主会被拒，需要显式风险授权 `dsh plugin --profile <p> allow-version <pkg>@<ver> --dsh-version <exact> --accept-risk`。支持窗口是滚动的，这一句里的版本号不是长期承诺。
 - **需要 Python 3.14+ 且装了 Scrapling**——由 `pythonBin` 指定，或按固定链找到（macOS arm64 / Windows x64 的托管 venv → 源码检出的仓内 `_env/.venv` → `PATH` 上的 `python3`/`python`）。选中的是哪一支，装载时会打进日志；缺 Scrapling 时报错里带着可照抄的安装行：
 
 ```sh
@@ -65,12 +65,12 @@ python -m patchright install chromium
 - **为什么是 `rag` 不是 `fetchers`：** `rag` 是 `fetchers` 加 `markdownify`，而默认抽取形态就是 `markdown`——只装 `fetchers` 时第一次抓取会在 Markdown 转换处抛 `ModuleNotFoundError`。
 - **版本范围：** 对照 Scrapling **0.5.4** 开发并验证，途经的接口不是稳定 API 面（`Selector`、`Spider`、`SessionManager` 与转换器的去噪辅助）。上界钉在 `0.6` 以下。
 - **不用安装器，浏览器引擎就归你管。** 可选 CLI 能装好 macOS arm64 / Windows x64 的经验证组合；插件装载时什么都不下载。没有浏览器时它只是不注册依赖浏览器的工具。
-- **`dependencies` 下没有任何 `@deepseek-ai/*`。** 消费 profile 以 `nodeLinker: hoisted` 加 `autoInstallPeers: false` 安装，宿主包在那里会物化成真正的第二份副本，模块级状态与运行中的宿主分家。产物运行期要用的宿主包一律是必需 peer 并保持外部化；`test/publish-manifest.test.ts` 断言没有宿主包正文被打进产物。若某个已加载的运行期包把另一枚宿主包声明为 peer（例如 `dsh-llm` 是 `dsh-auxiliary-model` 的 peer），该传递 peer 同样保留；仅用于类型、测试、本地 CLI 或装配校验的宿主包继续精确钉在 `devDependencies`。
+- **宿主包按官方口径分两组。** 无状态 dsh 运行期工具（`@deepseek-ai/schemastery`、`@deepseek-ai/dsh-output-retention`、`@deepseek-ai/dsh-typert-protocol`）是普通 `dependencies`；需要与宿主共享运行期实例的包（`@deepseek-ai/dsh-auxiliary-model`、`@deepseek-ai/dsh-error`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-web`）、裸 `@deepseek-ai/dsh` 兼容性 peer 与可选 `react` / `react-dom` 放 `peerDependencies`。`test/publish-manifest.test.ts` 断言没有宿主包正文被内联，且产物按值导入的每一枚宿主包都归属上述两组之一。仅用于类型、测试、本地 CLI 或装配校验的宿主包（含 `@deepseek-ai/dsh-llm`）精确钉在 `devDependencies`。
 - **产物是 ESM-only 且不入库**——`prepack` 重建，发出去的字节永远是当前源码的产物。
 
 ### shared 的版本下限
 
-本包声明 `^0.3.11`（shared `0.3.11` 是首个对齐宿主 `0.4.1-alpha.1` 线的版本）。本版从 `./client` 导入 `remoteServiceKey`，该导出自 shared `0.3.8` 起提供；shared `0.3.11` 已发布，伞根 catalog 现为 `^0.3.11`。profile 用 pnpm `overrides` 钉得更低时，会装到一份缺少运行期所导入名字的副本，宿主启动时报 `N entries did not activate` 加 `does not provide an export named ...`——装得上、永不加载，而单仓 CI 看不见这一类。
+本包声明 `^0.3.12`（shared `0.3.12` 是首个对齐宿主 `0.4.1-alpha.2` 线的版本）。本版从 `./client` 导入 `remoteServiceKey`，该导出自 shared `0.3.8` 起提供；shared `0.3.12` 对齐宿主 `0.4.1-alpha.2` 线，伞根 catalog 现为 `^0.3.12`。profile 用 pnpm `overrides` 钉得更低时，会装到一份缺少运行期所导入名字的副本，宿主启动时报 `N entries did not activate` 加 `does not provide an export named ...`——装得上、永不加载，而单仓 CI 看不见这一类。
 
 bundle 顺序也会决定这件事：多个 bundle 插入同名 `dsh-plugin-shared` 行时，由 `dsh.profile.bundles` 里最靠前且声明该依赖的 bundle 决定加载哪份。请让最终拿到的那份不低于本包声明的版本；混装新旧插件时先统一升级。本版起的客户端样式表（`meta.stylesheets`）、`ProgressBar` 与保存回路的 `useInvalidFields.clear({ guard })` 需要 `0.3.4` 或更晚，`scripts/gates.mjs` 用的 `./tool/gates` 也不在 `0.3.3` 里。
 
@@ -203,10 +203,10 @@ dsh-scrapling setup --status
 
 - **`mcp` 模式**的 server 跑在插件自己的宿主进程里、调同一个 sidecar——URL 闸门、会话、作业与 adaptive 存储与原生工具同一套。端点 `http://127.0.0.1:<mcpPort>/mcp`（默认 `39217`），只绑回环；声明体积超 1 MiB 得 `413`，其余路径 `404`。鉴权：设 `DSH_SCRAPLING_MCP_TOKEN` 后每个请求必须带 `Authorization: Bearer <token>`；token 只从环境读。工具就是原生注册的那批 `ToolDefinition`；`scrapling_answer` 不外供（外部客户端没有会话模型），`search` 工具只存在于这个面上。MCP 裸名去掉 `scrapling_` 前缀（`mcp__scrapling__fetch`，依此类推）。
 - **宿主有 `mcpManager` 时**（`web-app` 与 `sdk-app` 组合包挂载）插件装载即注册 server：不需要装 `dsh-mcp-client`、也不需要 profile 条目。升级后仍留着手工条目的，改用动态注册时要把它删掉——否则 manager 拒收重名的 server。
-- **手工接入（CLI/headless）** 需要 `@deepseek-ai/dsh-mcp-client` 钉与宿主逐字同版的构建（默认 `0.4.1-alpha.1`；被豁免的旧宿主用 `0.4.0-rc.2` / `0.4.0-rc.1` / `0.4.0-alpha.3` / `0.4.0-alpha.2` / `0.4.0-alpha.1` / `0.3.0-rc.5` / `0.3.0-rc.4` / `0.3.0-rc.2` / `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1`；`alpha` dist-tag 当前指向 `0.4.1-alpha.1`）：
+- **手工接入（CLI/headless）** 需要 `@deepseek-ai/dsh-mcp-client` 钉与宿主逐字同版的构建（默认 `0.4.1-alpha.2`；被豁免的旧宿主用 `0.4.0-rc.2` / `0.4.0-rc.1` / `0.4.0-alpha.3` / `0.4.0-alpha.2` / `0.4.0-alpha.1` / `0.3.0-rc.5` / `0.3.0-rc.4` / `0.3.0-rc.2` / `0.2.3-alpha.4` / `0.2.3-alpha.3` / `0.2.2-rc.5` / `0.2.2-rc.1`；`alpha` dist-tag 当前指向 `0.4.1-alpha.2`）：
 
 ```bash
-dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.4.1-alpha.1
+dsh plugin --profile <name> add @deepseek-ai/dsh-mcp-client@0.4.1-alpha.2
 ```
 
 ```yaml
@@ -348,7 +348,7 @@ node py-launcher.mjs -m patchright install chromium
 - **Python 3.14 地板是写在多处的一个事实：** 两份 README、ruff target、mypy target、`py/bridge.py` 的运行时硬闸（在任何 Scrapling import 之前退出——stdout 只能是协议帧），再加 CI 的 `python-version` 钉版。
 - 源码是 TypeScript。`host.js` 与 `client.js` 是**构建产物**且刻意是 `.js`：Node 不肯为 `node_modules` 里的包剥离类型，而 dsh 恰恰从那里装载插件。
 - **构建编排在 shared 的四个切面里；本仓只留三份薄脚本。** 三份产物（`host.js`、`client.js`、`bin/dsh-scrapling.mjs`）都**不入库**；产物存在时由 `test/artifacts/*-artifact.test.ts` 逐字节比对，缺席时由 `vitest.config.ts` 把该文件移出收集面（用例正文不自报跳过）。同一个文件也判平台分工：`test/platform/posix/**` 只在可执行位、权限位与 POSIX rename 语义真成立的地方被收集，`test/platform/win32/**` 只在 Windows 上被收集——各自把对方的目录移出收集面，而不是在用例体内跳过。
-- `host.js` 让 shared 保持**外部化**；`bin/dsh-scrapling.mjs` 反向把全部依赖内联（CLI 必须自包含），并带一条结构化断言：没有 `@deepseek-ai/*` 包被打进去。
+- `host.js` 让 shared 保持**外部化**；`bin/dsh-scrapling.mjs` 反向把 CLI 入口可达的全部模块内联（CLI 必须自包含），并带一条结构化断言：没有 `@deepseek-ai/*` 包被打进去。
 - 钉发布形状的门禁：`test/publish-manifest.test.ts` 与 `test/readme-parity.test.ts`（两份 README 点名每个工具与每个部署级旋钮、章节结构同步，且详情文档引用的每张图都存在）。
 - 发布走 [`.github/workflows/publish.yml`](./.github/workflows/publish.yml)（手动触发，OIDC trusted publishing 加 `--provenance`）。
 

@@ -2148,6 +2148,11 @@ def search_discover(args: dict[str, Any]) -> dict[str, Any]:
     return _wrap_search(search.discover, args)
 
 
+def search_images(args: dict[str, Any]) -> dict[str, Any]:
+    """协议入口：文字描述搜图。"""
+    return _wrap_search(search.search_images, args)
+
+
 METHODS = {
     "ping": lambda _args: {"pong": True},
     "capabilities": lambda _args: capabilities(),
@@ -2159,6 +2164,7 @@ METHODS = {
     "links": lambda args: _wrap_extraction(extraction.links, args),
     "document.read": lambda args: document.read(args),
     "search.discover": search_discover,
+    "search.images": search_images,
 }
 
 

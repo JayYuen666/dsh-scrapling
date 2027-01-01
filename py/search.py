@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import math
 import re
 from datetime import timezone
@@ -761,6 +762,448 @@ def _searxng(args: dict[str, Any], query: str, limit: int, offset: int, timeout:
     return result
 
 
+def _image_endpoint(
+    value: Any,
+    default: str,
+    field: str,
+    *,
+    web_suffix: str,
+    image_suffix: str,
+) -> str:
+    """从各家文搜端点推导图片端点的路径；端点不带熟悉后缀时追加图片路径。"""
+    endpoint = _endpoint(value, default, field)
+    parts = urlsplit(endpoint)
+    path = parts.path
+    path = path[: -len(web_suffix)] + image_suffix if path.endswith(web_suffix) else path.rstrip("/") + image_suffix
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
+def _image_entry(
+    *,
+    page: Any,
+    image: Any,
+    title: Any = "",
+    snippet: Any = "",
+    thumbnail: Any = "",
+    origin: Any = "",
+    alt: Any = "",
+    published: Any = "",
+) -> dict[str, Any] | None:
+    """把各后端的一条图片条目归一成宿主图片搜索需要的 source 形状。"""
+    primary = _http_url(image) or _http_url(thumbnail) or _http_url(origin)
+    if not primary:
+        return None
+    page_url = _http_url(page) or primary
+    entry: dict[str, Any] = {"url": page_url}
+    title_text = _clip_text(title, MAX_TITLE_CHARS)
+    if title_text:
+        entry["title"] = title_text
+    snippet_text = _clip_text(snippet, MAX_SNIPPET_CHARS)
+    if snippet_text:
+        entry["snippet"] = snippet_text
+    published_at = _published_at(published)
+    if published_at:
+        entry["publishedAt"] = published_at
+    image_obj: dict[str, Any] = {"url": primary}
+    origin_url = _http_url(origin)
+    if origin_url and origin_url != primary:
+        image_obj["originUrl"] = origin_url
+    thumbnail_url = _http_url(thumbnail)
+    if thumbnail_url and thumbnail_url != primary:
+        image_obj["thumbnailUrl"] = thumbnail_url
+    alt_text = _clip_text(alt, MAX_TITLE_CHARS)
+    if alt_text:
+        image_obj["alt"] = alt_text
+    entry["image"] = image_obj
+    return entry
+
+
+def _image_result(backend: str, sources: list[dict[str, Any]], *, truncated: bool, note: str = "") -> dict[str, Any]:
+    result: dict[str, Any] = {"backend": backend, "sources": sources, "truncated": truncated}
+    if note:
+        result["note"] = note
+    return result
+
+
+def _collect_image_sources(
+    items: Any,
+    *,
+    backend: str,
+    limit: int,
+    mapper: Callable[[dict[str, Any]], dict[str, Any] | None],
+) -> list[dict[str, Any]]:
+    """把图片结果数组逐条归一；形状不对的结果表直接报后端失败。"""
+    if not isinstance(items, list):
+        raise SearchError("SEARCH_FAILED", f"{backend} answered without an image results array")
+    sources: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        entry = mapper(item)
+        if entry is None:
+            continue
+        sources.append(entry)
+        if len(sources) >= limit:
+            break
+    return sources
+
+
+def _brave_image_item(item: dict[str, Any]) -> dict[str, Any] | None:
+    thumbnail = _nested(item, "thumbnail", "src")
+    original = _nested(item, "thumbnail", "original")
+    props = _nested(item, "properties", "url")
+    origin = props if isinstance(props, str) and props else original
+    image = origin if isinstance(origin, str) and origin else thumbnail
+    return _image_entry(
+        page=item.get("url"),
+        title=item.get("title"),
+        snippet=item.get("description"),
+        image=image,
+        thumbnail=thumbnail,
+        origin=origin,
+        alt=item.get("title"),
+        published=item.get("page_age"),
+    )
+
+
+def _brave_images(args: dict[str, Any], query: str, limit: int, timeout: float) -> dict[str, Any]:
+    key = _require_key(args, "brave")
+    endpoint = _image_endpoint(
+        args.get("braveEndpoint"),
+        DEFAULT_BRAVE_ENDPOINT,
+        "braveEndpoint",
+        web_suffix="/web/search",
+        image_suffix="/images/search",
+    )
+    requested = min(limit, BRAVE_MAX_COUNT)
+    response = _request(
+        "GET",
+        endpoint,
+        params={"q": query, "count": requested, "offset": 0},
+        headers={"X-Subscription-Token": key, "Accept": "application/json"},
+        timeout=timeout,
+        backend="brave",
+    )
+    failed = _status_error(int(getattr(response, "status", 0)), "brave", response)
+    if failed is not None:
+        raise failed
+    payload = _json_body(response, "brave")
+    sources = _collect_image_sources(
+        payload.get("results"),
+        backend="brave",
+        limit=requested,
+        mapper=_brave_image_item,
+    )
+    truncated = limit > BRAVE_MAX_COUNT or len(sources) >= limit
+    return _image_result("brave", sources, truncated=truncated)
+
+
+def _tavily_images(args: dict[str, Any], query: str, limit: int, timeout: float) -> dict[str, Any]:
+    key = _require_key(args, "tavily")
+    endpoint = _endpoint(args.get("apiEndpoint"), DEFAULT_TAVILY_ENDPOINT, "apiEndpoint")
+    requested = min(limit, TAVILY_MAX_RESULTS)
+    response = _request(
+        "POST",
+        endpoint,
+        json_body={
+            "query": query,
+            "max_results": requested,
+            "search_depth": "basic",
+            "include_images": True,
+            "include_image_descriptions": True,
+        },
+        headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+        timeout=timeout,
+        backend="tavily",
+    )
+    failed = _status_error(int(getattr(response, "status", 0)), "tavily", response)
+    if failed is not None:
+        raise failed
+    payload = _json_body(response, "tavily")
+    results = payload.get("results")
+    top_images = payload.get("images")
+    if results is not None and not isinstance(results, list):
+        raise SearchError("SEARCH_FAILED", "tavily answered without a results array")
+    if top_images is not None and not isinstance(top_images, list):
+        raise SearchError("SEARCH_FAILED", "tavily answered without an images array")
+    sources: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def push(entry: dict[str, Any] | None) -> None:
+        if entry is None or len(sources) >= requested:
+            return
+        image = entry["image"]
+        key_url = str(image.get("originUrl") or image["url"])
+        if key_url in seen:
+            return
+        seen.add(key_url)
+        sources.append(entry)
+
+    for result in results or []:
+        if not isinstance(result, dict):
+            continue
+        images = result.get("images")
+        if not isinstance(images, list):
+            continue
+        for image in images:
+            if not isinstance(image, dict):
+                continue
+            push(
+                _image_entry(
+                    page=result.get("url"),
+                    title=result.get("title"),
+                    snippet=result.get("content"),
+                    image=image.get("url"),
+                    alt=image.get("description"),
+                )
+            )
+    for image in top_images or []:
+        if not isinstance(image, dict):
+            continue
+        url = image.get("url")
+        description = image.get("description")
+        push(_image_entry(page=url, image=url, snippet=description, alt=description))
+    truncated = limit > TAVILY_MAX_RESULTS or len(sources) >= requested
+    return _image_result("tavily", sources, truncated=truncated)
+
+
+def _serper_image_item(item: dict[str, Any]) -> dict[str, Any] | None:
+    return _image_entry(
+        page=item.get("link"),
+        title=item.get("title"),
+        snippet=item.get("source"),
+        image=item.get("imageUrl"),
+        thumbnail=item.get("thumbnailUrl"),
+        origin=item.get("imageUrl"),
+        alt=item.get("title"),
+    )
+
+
+def _serper_images(args: dict[str, Any], query: str, limit: int, timeout: float) -> dict[str, Any]:
+    key = _require_key(args, "serper")
+    endpoint = _image_endpoint(
+        args.get("serperEndpoint"),
+        DEFAULT_SERPER_ENDPOINT,
+        "serperEndpoint",
+        web_suffix="/search",
+        image_suffix="/images",
+    )
+    requested = min(limit, MAX_SEARCH_RESULTS)
+    response = _request(
+        "POST",
+        endpoint,
+        json_body={"q": query, "num": requested, "page": 1},
+        headers={"X-API-KEY": key, "Content-Type": "application/json", "Accept": "application/json"},
+        timeout=timeout,
+        backend="serper",
+    )
+    failed = _status_error(int(getattr(response, "status", 0)), "serper", response)
+    if failed is not None:
+        raise failed
+    payload = _json_body(response, "serper")
+    sources = _collect_image_sources(
+        payload.get("images"),
+        backend="serper",
+        limit=requested,
+        mapper=_serper_image_item,
+    )
+    return _image_result("serper", sources, truncated=len(sources) >= limit)
+
+
+def _bing_images(args: dict[str, Any], query: str, limit: int, timeout: float) -> dict[str, Any]:
+    endpoint = _image_endpoint(
+        args.get("bingEndpoint"),
+        DEFAULT_BING_ENDPOINT,
+        "bingEndpoint",
+        web_suffix="/search",
+        image_suffix="/images/search",
+    )
+    requested = min(limit, MAX_SEARCH_RESULTS)
+    response = _request(
+        "GET",
+        endpoint,
+        params={"q": query, "first": 1, "count": requested, "setlang": _bing_language(query)},
+        timeout=timeout,
+        backend="bing",
+    )
+    failed = _status_error(int(getattr(response, "status", 0)), "bing", response)
+    if failed is not None:
+        raise failed
+    from scrapling import Selector
+
+    page = Selector(content=response.html_content)
+    sources: list[dict[str, Any]] = []
+    for node in page.css("a.iusc"):
+        raw = node.attrib.get("m")
+        if not isinstance(raw, str) or not raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except TypeError, ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        purl = data.get("purl")
+        target = _bing_target(purl) if isinstance(purl, str) and purl else ""
+        entry = _image_entry(
+            page=target,
+            title=data.get("t"),
+            snippet=data.get("desc"),
+            image=data.get("murl"),
+            thumbnail=data.get("turl"),
+            origin=data.get("murl"),
+            alt=data.get("desc"),
+        )
+        if entry is None:
+            continue
+        sources.append(entry)
+        if len(sources) >= requested:
+            break
+    note = "bing image search returned no a.iusc results; the page layout may have changed" if not sources else ""
+    return _image_result("bing", sources, truncated=len(sources) >= limit, note=note)
+
+
+def _ddg_image_vqd(html: str) -> str:
+    """取图片搜索的 vqd：优先表单 input，退回页面脚本里的 vqd=... 字面量。"""
+    value = _ddg_vqd(html)
+    if value:
+        return value
+    match = re.search(r"""vqd[=:]\s*['"]?([\w-]+)""", html)
+    return match.group(1) if match else ""
+
+
+def _duckduckgo_image_item(item: dict[str, Any]) -> dict[str, Any] | None:
+    return _image_entry(
+        page=item.get("url"),
+        title=item.get("title"),
+        snippet=item.get("source"),
+        image=item.get("image"),
+        thumbnail=item.get("thumbnail"),
+        origin=item.get("image"),
+        alt=item.get("title"),
+    )
+
+
+def _duckduckgo_images(args: dict[str, Any], query: str, limit: int, timeout: float) -> dict[str, Any]:
+    endpoint = _endpoint(args.get("duckduckgoEndpoint"), DEFAULT_DUCKDUCKGO_ENDPOINT, "duckduckgoEndpoint")
+    parts = urlsplit(endpoint)
+    root = urlunsplit((parts.scheme, parts.netloc, "/", "", ""))
+    probe = _request(
+        "GET",
+        root,
+        params={"q": query, "iax": "images", "ia": "images"},
+        timeout=timeout,
+        backend="duckduckgo",
+    )
+    failed = _status_error(int(getattr(probe, "status", 0)), "duckduckgo", probe)
+    if failed is not None:
+        raise failed
+    vqd = _ddg_image_vqd(str(probe.html_content))
+    if not vqd:
+        raise SearchError(
+            "SEARCH_FAILED",
+            "duckduckgo did not expose an image search vqd token; "
+            "it may be showing a captcha or blocking automated traffic",
+        )
+    response = _request(
+        "GET",
+        urlunsplit((parts.scheme, parts.netloc, "/i.js", "", "")),
+        params={"l": "us-en", "o": "json", "q": query, "vqd": vqd, "f": ",,,", "p": 1},
+        timeout=timeout,
+        backend="duckduckgo",
+    )
+    failed = _status_error(int(getattr(response, "status", 0)), "duckduckgo", response)
+    if failed is not None:
+        raise failed
+    payload = _json_body(response, "duckduckgo")
+    sources = _collect_image_sources(
+        payload.get("results"),
+        backend="duckduckgo",
+        limit=limit,
+        mapper=_duckduckgo_image_item,
+    )
+    note = "duckduckgo returned no image results; it may be showing a captcha" if not sources else ""
+    return _image_result("duckduckgo", sources, truncated=len(sources) >= limit, note=note)
+
+
+def _searxng_image_item(item: dict[str, Any]) -> dict[str, Any] | None:
+    return _image_entry(
+        page=item.get("url"),
+        title=item.get("title"),
+        snippet=item.get("content"),
+        image=item.get("img_src"),
+        thumbnail=item.get("thumbnail_src"),
+        origin=item.get("img_src"),
+        alt=item.get("title"),
+    )
+
+
+def _searxng_images(args: dict[str, Any], query: str, limit: int, timeout: float) -> dict[str, Any]:
+    url = _searxng_url(args.get("searxngEndpoint"))
+    response = _request(
+        "GET",
+        url,
+        params={"q": query, "format": "json", "categories": "images", "pageno": 1},
+        timeout=timeout,
+        backend="searxng",
+    )
+    failed = _status_error(int(getattr(response, "status", 0)), "searxng", response)
+    if failed is not None:
+        raise failed
+    payload = _json_body(response, "searxng")
+    sources = _collect_image_sources(
+        payload.get("results"),
+        backend="searxng",
+        limit=limit,
+        mapper=_searxng_image_item,
+    )
+    note = ""
+    if not sources:
+        engines = payload.get("unresponsive_engines")
+        names = ""
+        if isinstance(engines, list) and engines:
+            names = ", ".join(_clip_text(str(item), 80) for item in engines[:5] if _clip_text(str(item), 80))
+        if names:
+            note = f"searxng returned no image results; unresponsive engines: {names}"
+        else:
+            note = "searxng returned no image results; check the instance's json format and engine health"
+    return _image_result("searxng", sources, truncated=len(sources) >= limit, note=note)
+
+
+def search_images(args: dict[str, Any]) -> dict[str, Any]:
+    """按 ``backend`` 用文字描述搜图；查询图搜图只支持 DeepSeek 直连路径。"""
+    if not isinstance(args, dict):
+        raise SearchError("BAD_ARGS", "image search parameters must be an object")
+    if "image" in args and args["image"] is not None:
+        raise SearchError("BAD_ARGS", "image-to-image search is only supported by the deepseek backend")
+    backend = args.get("backend", "auto")
+    if not isinstance(backend, str) or backend not in BACKENDS:
+        raise SearchError("BAD_ARGS", f"unknown search backend: {backend}")
+    query = args.get("query")
+    if not isinstance(query, str) or not query.strip():
+        raise SearchError("BAD_ARGS", "query must be a non-empty string")
+    query = query.strip()
+    if len(query) > MAX_QUERY_CHARS:
+        raise SearchError("BAD_ARGS", f"query must be at most {MAX_QUERY_CHARS} characters")
+    limit = _positive_int(args.get("maxResults"), "maxResults", DEFAULT_SEARCH_RESULTS, maximum=MAX_SEARCH_RESULTS)
+    timeout = _timeout(args.get("timeoutSeconds"))
+    resolved = _resolve_backend(args, backend)
+    handlers = {
+        "tavily": _tavily_images,
+        "bing": _bing_images,
+        "brave": _brave_images,
+        "serper": _serper_images,
+        "duckduckgo": _duckduckgo_images,
+        "searxng": _searxng_images,
+    }
+    try:
+        return handlers[resolved](args, query, limit, timeout)
+    except SearchError:
+        raise
+    except Exception as error:  # noqa: BLE001 —— 坏 HTML/解析器故障也是这条后端的失败，不是协议内部错误
+        raise _translate(error, resolved) from None
+
+
 def _translate(error: Exception, backend: str) -> SearchError:
     name = type(error).__name__.lower()
     text = str(error).lower()
@@ -769,6 +1212,27 @@ def _translate(error: Exception, backend: str) -> SearchError:
     if "timeout" in name or "timed out" in text or "timeout" in text:
         return SearchError("SEARCH_TIMEOUT", f"{backend} timed out")
     return SearchError("SEARCH_FAILED", f"{backend} request failed: {type(error).__name__}")
+
+
+def _resolve_backend(args: dict[str, Any], backend: str) -> str:
+    """解析 auto：只挑部署真的配好了的后端，公共引擎回退默认关闭。"""
+    if backend != "auto":
+        return backend
+    key = args.get("apiKey")
+    searxng_endpoint = args.get("searxngEndpoint")
+    searxng_ready = isinstance(searxng_endpoint, str) and bool(searxng_endpoint.strip())
+    public_fallback = args.get("publicFallback") is True
+    if isinstance(key, str) and key.strip():
+        return "tavily"
+    if searxng_ready:
+        return "searxng"
+    if public_fallback:
+        return "bing"
+    raise SearchError(
+        "SEARCH_BACKEND_MISSING",
+        "no search backend is configured: set a Tavily API key or a SearXNG endpoint, "
+        "or enable searchPublicFallback to allow the public Bing fallback",
+    )
 
 
 def discover(args: dict[str, Any]) -> dict[str, Any]:
@@ -787,27 +1251,7 @@ def discover(args: dict[str, Any]) -> dict[str, Any]:
     limit = _positive_int(args.get("maxResults"), "maxResults", DEFAULT_SEARCH_RESULTS, maximum=MAX_SEARCH_RESULTS)
     offset = _offset(args.get("offset"))
     timeout = _timeout(args.get("timeoutSeconds"))
-    key = args.get("apiKey")
-    resolved = backend
-    if backend == "auto":
-        # auto 只挑「部署真的配好了的」后端。公共引擎回退
-        # （Bing）默认关闭，要部署显式打开 searchPublicFallback；否则这里必须报
-        # SEARCH_BACKEND_MISSING，而不是擅自把查询发给公共站点。
-        searxng_endpoint = args.get("searxngEndpoint")
-        searxng_ready = isinstance(searxng_endpoint, str) and bool(searxng_endpoint.strip())
-        public_fallback = args.get("publicFallback") is True
-        if isinstance(key, str) and key.strip():
-            resolved = "tavily"
-        elif searxng_ready:
-            resolved = "searxng"
-        elif public_fallback:
-            resolved = "bing"
-        else:
-            raise SearchError(
-                "SEARCH_BACKEND_MISSING",
-                "no search backend is configured: set a Tavily API key or a SearXNG endpoint, "
-                "or enable searchPublicFallback to allow the public Bing fallback",
-            )
+    resolved = _resolve_backend(args, backend)
     handlers = {
         "tavily": _tavily,
         "bing": _bing,

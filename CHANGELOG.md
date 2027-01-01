@@ -6,6 +6,23 @@
 标准六类之外的小节（本仓的 `Boundaries` 收各版本的验证范围与能力边界，即哪些平台/档位真跑过、
 哪些只到本地夹具为止）。
 
+## 0.3.6
+
+### dsh `0.4.1-alpha.2` 宿主线适配与图片搜索契约
+
+#### Added
+
+- **接入宿主 Web 图片搜索契约。** `lib/search-provider.ts` 实现 `searchImages(request, signal)`：支持 `deepseek` 直连的 `text_to_image` 文搜图与 `image_to_image` 图搜图（URL / bytes 查询图、区域参数、可选 query、最多 50 条结果），以及 sidecar `search.images` 的 `auto` / `tavily` / `bing` / `brave` / `serper` / `duckduckgo` / `searxng` 图片后端；统一做 URL 过闸、去重、截断与错误分类。非 `deepseek` 后端携带查询图时以 `WEB_IMAGE_SEARCH_UNSUPPORTED` 明确拒绝；`deepseek` 遇到不可达查询图的 HTTP 400 结构化错误映射为 `WEB_SEARCH_IMAGE_UNREACHABLE`。
+- **Python sidecar 图片搜索后端。** `py/search.py` 新增 `search_images` 与六条图片后端实现，`py/adapters.py` 注册 `search.images`，`py/frame_budget.py` 纳入数组键；返回 `sources`、可选 `note`、`truncated` 与 `backend`，非 `deepseek` 传入 `image` 时返回 `BAD_ARGS`。`py/tests/contract_probe.py` 增加 `search.images` 的读取键探针，`test/protocol-conformance.test.ts` 纳入图片搜索调用对表。
+
+#### Changed
+
+- **无状态宿主工具迁入 `dependencies`。** 按官方「无状态 dsh 工具放 dependencies、仅共享实例放 peerDependencies」口径，将 `@deepseek-ai/schemastery`、`@deepseek-ai/dsh-output-retention` 与 `@deepseek-ai/dsh-typert-protocol` 移入 `dependencies`；`@deepseek-ai/dsh-llm` 只服务类型增强与测试，降为 `devDependencies`；peer 表保留 `dsh-auxiliary-model`、`dsh-error`、`dsh-tools`、`dsh-web`、兼容性 `dsh` 与可选 `react`/`react-dom`。门禁测试、双语文档与 `THIRD_PARTY_NOTICES.md` 同步。
+- **宿主线前移到 `0.4.1-alpha.2`。** `engines.dsh`、dsh 家族 peer 与精确 devDependencies 统一到 `0.4.1-alpha.2`，cordis 家族与 schemastery 同步到 `alpha.3` 线；`MCP_DEFAULT_CLIENT_PIN` 改为 `0.4.1-alpha.2`（放行名单保留 `0.4.1-alpha.1` 及更早版本），`MCP_SERVER_VERSION` 与包版本同步到 `0.3.6`。两份 README 与 `THIRD_PARTY_NOTICES.md` 的宿主窗口、MCP 钉版与 shared 下限叙述更新。
+- **适配 `ctx.get` 单参、实例锁与服务注册口。** `host.ts`、`lib/runtime-remote.ts`、`src/runtime-reader.ts`、`src/client-entry.ts` 去掉 `ctx.get` / `remoteMounterOf` 的 strict 第二参并改为按次读取；`claimInstance` 直接接收原始上下文；`installScraplingRemote` 改用 `hasCordisServiceRegistry(ctx)`。
+- **路由提供方改为按次读取。** `host.ts` 的 `currentLlmProviderOf(ctx)` 从 `agents.currentInitiator().session.requestContext().provider` 读取当前模型提供方，并在 `searchProviderOf` 中按次传入，不再在装配时固化。
+- **测试与门禁同步。** `test/answer-slot.test.ts` 改用 `await ctx.fiber`；`test/contract-plugin-surface.test.ts` 按 alpha.2 的 `FiberError(PENDING)` 处理缺 inject 的装载；`test/deepseek-search.test.ts`、`test/search-provider.test.ts`、`test/host.test.ts` 与 `py/tests/test_bridge.py` 覆盖新增图片后端、错误映射、路由读取与 sidecar 协议。
+
 ## 0.3.5
 
 ### Windows x64 托管能力包

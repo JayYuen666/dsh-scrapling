@@ -30,6 +30,7 @@ import {
   crawlFailureDetail,
   createCrawlEventRouter,
   createUrlGate,
+  currentLlmProviderOf,
   urlPolicyOptionsOf,
   guidanceFor,
   inject,
@@ -2781,6 +2782,12 @@ describe("接管 ctx.web 的两个接缝", () => {
 
       await expect(provider.ready("deepseek-official")).resolves.toBe(true);
       expect(requests[0]?.destination.url).toBe(DEEPSEEK_TEST_ENDPOINT);
+
+      if (provider.searchImages === undefined) {
+        throw new Error("search provider must implement searchImages()");
+      }
+
+      await expect(provider.searchImages({ query: "q" })).rejects.toThrow("authentication");
     } finally {
       harness.dispose();
     }
@@ -3551,5 +3558,106 @@ describe("mcp 模式的装配", () => {
 
     await client.close();
     await tearDown(harness);
+  });
+});
+
+function ctxWithGet(get: (serviceName: string) => unknown): Context {
+  // type-escape: 路线探测只读 ctx.get，替身无需其余 Context 成员
+  return { get } as unknown as Context;
+}
+
+describe("currentLlmProviderOf", () => {
+  const routeId = "deepseek-official";
+
+  it("从 currentInitiator 的会话请求上下文读取 provider，并保留方法接收者", () => {
+    const session = {
+      provider: routeId,
+      requestContext() {
+        return { provider: this.provider };
+      },
+    };
+    const agents = {
+      currentInitiator() {
+        return { session };
+      },
+    };
+
+    expect(
+      currentLlmProviderOf(
+        ctxWithGet((serviceName) => (serviceName === "agents" ? agents : undefined)),
+      ),
+    ).toBe(routeId);
+  });
+
+  it("服务缺席或形状不符时返回 undefined", () => {
+    expect(currentLlmProviderOf(ctxWithGet(() => null))).toBeUndefined();
+    expect(currentLlmProviderOf(ctxWithGet(() => "agents"))).toBeUndefined();
+    expect(currentLlmProviderOf(ctxWithGet(() => ({ currentInitiator: 1 })))).toBeUndefined();
+    expect(
+      currentLlmProviderOf(ctxWithGet(() => ({ currentInitiator: () => null }))),
+    ).toBeUndefined();
+    expect(
+      currentLlmProviderOf(ctxWithGet(() => ({ currentInitiator: () => ({ session: "x" }) }))),
+    ).toBeUndefined();
+    expect(
+      currentLlmProviderOf(
+        ctxWithGet(() => ({ currentInitiator: () => ({ session: { requestContext: 1 } }) })),
+      ),
+    ).toBeUndefined();
+    expect(
+      currentLlmProviderOf(
+        ctxWithGet(() => ({
+          currentInitiator: () => ({ session: { requestContext: () => null } }),
+        })),
+      ),
+    ).toBeUndefined();
+    expect(
+      currentLlmProviderOf(
+        ctxWithGet(() => ({
+          currentInitiator: () => ({
+            session: { requestContext: () => ({ provider: "" }) },
+          }),
+        })),
+      ),
+    ).toBeUndefined();
+    expect(
+      currentLlmProviderOf(
+        ctxWithGet(() => ({
+          currentInitiator: () => ({ session: { requestContext: () => ({ provider: 1 }) } }),
+        })),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("读取服务或会话方法抛错时返回 undefined", () => {
+    expect(
+      currentLlmProviderOf(
+        ctxWithGet(() => {
+          throw new Error("service failed");
+        }),
+      ),
+    ).toBeUndefined();
+    expect(
+      currentLlmProviderOf(
+        ctxWithGet(() => ({
+          currentInitiator: () => {
+            throw new Error("no initiator");
+          },
+        })),
+      ),
+    ).toBeUndefined();
+    expect(
+      currentLlmProviderOf(
+        ctxWithGet(() => ({
+          currentInitiator: () => ({
+            session: {
+              requestContext: () => {
+                throw new Error("no request context");
+              },
+            },
+          }),
+        })),
+      ),
+    ).toBeUndefined();
   });
 });
